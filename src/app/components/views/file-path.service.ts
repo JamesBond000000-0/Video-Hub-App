@@ -73,6 +73,28 @@ export class FilePathService {
   }
 
   /**
+   * Build the browser-friendly path to one aligned face crop
+   * (faces/aligned/<faceId>.jpg — written for every kept face at scan
+   * time, unlike the per-group display crops above).
+   */
+  createFaceAlignedPath(folderPath: string, hubName: string, faceId: string): string {
+    const filePath = path.normalize(path.join(
+      folderPath,
+      'vha-' + hubName,
+      'faces',
+      'aligned',
+      faceId + '.jpg'
+    ));
+
+    if (isTauri()) {
+      return convertFileSrc(filePath);
+    }
+
+    return 'file://' + filePath.replace(/\\/g, '/')
+      .replace(/[ \(\)]/g, (match) => { return this.replaceMap[match]; });
+  }
+
+  /**
    * return file name without extension
    * e.g. `video.mp4` => `video`
    */

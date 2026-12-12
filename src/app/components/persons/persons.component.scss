@@ -244,17 +244,6 @@
 }
 
 // Hover face-cycling affordances on person cards.
-.person-pin-btn {
-  background: variables.$gray-05;
-  position: absolute;
-  right: 6px;
-  top: 6px;
-  z-index: 2;
-}
-
-.persons-dark .person-pin-btn {
-  background: variables.$gray-85;
-}
 
 .person-dots {
   display: flex;
@@ -295,6 +284,71 @@
 .persons-dark .merge-bar {
   background: variables.$gray-85;
   border-color: variables.$gray-70;
+}
+
+// Detected-faces viewer (right-click a card): every kept face of the
+// person, so misdetections are visible and any face can be pinned.
+.faces-viewer {
+  background: variables.$gray-05;
+  border: 1px solid variables.$gray-30;
+  border-radius: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+}
+
+.persons-dark .faces-viewer {
+  background: variables.$gray-85;
+  border-color: variables.$gray-70;
+}
+
+.faces-viewer-header {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.faces-viewer-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.face-thumb {
+  -webkit-tap-highlight-color: transparent;
+  align-items: center;
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  gap: 2px;
+  padding: 2px;
+
+  img {
+    border: 1px solid transparent;
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.12);
+    height: 72px;
+    object-fit: cover;
+    width: 72px;
+  }
+
+  @media (hover: hover) {
+    &:hover img {
+      outline: 2px solid variables.$pretty-blue;
+      outline-offset: 1px;
+    }
+  }
+}
+
+.face-thumb-selected img {
+  outline: 2px solid variables.$pretty-blue;
+  outline-offset: 1px;
 }
 
 // Content images get a hairline inset outline in pure black/white.

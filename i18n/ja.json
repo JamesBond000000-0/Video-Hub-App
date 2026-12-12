@@ -637,6 +637,7 @@
     "unnamed": "人物 {{num}}",
     "videosFaces": "ビデオ {{videos}}本 · 顔 {{faces}}件",
     "viewAll": "すべて表示",
-    "useAsThumbnail": "サムネイルに使う"
+    "useAsThumbnail": "サムネイルに使う",
+    "detectedFaces": "検出された顔"
   }
 }

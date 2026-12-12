@@ -486,6 +486,27 @@ fn face_get_index(window: &Window, state: &VhaState) -> Result<(), String> {
   emit_to_angular(window, "face-index-returning", vec![payload])
 }
 
+/// All detected faces of one person (face-get-person-faces): backs
+/// the "detected faces" viewer, which needs per-face records the slim
+/// index payload no longer carries. Replies on
+/// `face-person-faces-returning` with [personId, faces].
+fn face_get_person_faces(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+  let person_id = string_arg(args, 0);
+  let faces = match state.current_hub()? {
+    Some(hub) => {
+      let settings = state.face_settings()?;
+      let store = face::hub_store(&hub.asset_folder, &settings);
+      face::collect_person_faces(store.index(), &person_id)
+    }
+    None => Vec::new(),
+  };
+  emit_to_angular(
+    window,
+    "face-person-faces-returning",
+    vec![Value::String(person_id), Value::Array(faces)],
+  )
+}
+
 fn face_settings_updated(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
   let patch = required_arg(args, 0)?;
   state.update_face_settings(patch)?;
@@ -1165,6 +1186,7 @@ pub fn ipc_send(
     // attributes.
     "face-get-model-status" => face_model_status(&window, &state),
     "face-get-index" => face_get_index(&window, &state),
+    "face-get-person-faces" => face_get_person_faces(&window, &state, &args),
     "face-settings-updated" => face_settings_updated(&window, &state, &args),
     "face-download-models" => face_download_models(&window, &state, &args),
     "face-download-cancel" => face_download_cancel(&state),

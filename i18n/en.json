@@ -559,7 +559,8 @@
     "unnamed": "Person {{num}}",
     "videosFaces": "{{videos}} videos · {{faces}} faces",
     "viewAll": "View all",
-    "useAsThumbnail": "Use as thumbnail"
+    "useAsThumbnail": "Use as thumbnail",
+    "detectedFaces": "Detected faces"
   },
   "TAGS": {
     "add": "Add",

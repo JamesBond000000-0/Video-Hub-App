@@ -305,6 +305,30 @@ fn slim_index(index: &Value) -> Value {
   })
 }
 
+/// Every face record belonging to one person, across videos, with its
+/// video hash attached. Backs the "detected faces" viewer (the slim
+/// payload carries only per-group summaries, so this is fetched on
+/// demand when the viewer opens).
+pub fn collect_person_faces(index: &Value, person_id: &str) -> Vec<Value> {
+  let mut out = Vec::new();
+  let Some(videos) = index.get("videos").and_then(Value::as_object) else {
+    return out;
+  };
+  for (hash, entry) in videos {
+    let Some(faces) = entry.get("faces").and_then(Value::as_array) else {
+      continue;
+    };
+    for face in faces {
+      if face.get("personId").and_then(Value::as_str) == Some(person_id) {
+        let mut record = face.clone();
+        record["videoHash"] = Value::String(hash.clone());
+        out.push(record);
+      }
+    }
+  }
+  out
+}
+
 /// Mirror of FaceStore.load + payload() for read-only use: builds the
 /// `face-index-returning` payload for the hub's faces directory.
 pub fn index_payload(faces_dir: &Path, settings: &Value) -> Value {
@@ -976,6 +1000,17 @@ mod tests {
     store.flush_index().expect("flush");
     assert!(dir.join("index.json").exists(), "flush persists the index");
     fs::remove_dir_all(dir).ok();
+  }
+
+  #[test]
+  fn collect_person_faces_returns_only_that_persons_faces_with_video_hash() {
+    let index = sample_index("buffalo_l-r50");
+    let faces = collect_person_faces(&index, "p000001");
+    assert_eq!(faces.len(), 2);
+    assert_eq!(faces[0]["faceId"], "hashA-0000");
+    assert_eq!(faces[0]["videoHash"], "hashA");
+    assert_eq!(faces[1]["faceId"], "hashA-0001");
+    assert!(collect_person_faces(&index, "p999999").is_empty());
   }
 
   #[test]

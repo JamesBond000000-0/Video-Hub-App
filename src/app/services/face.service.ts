@@ -27,6 +27,15 @@ export interface FaceGroupForDisplay {
   personId: string;             // person this group was clustered into ('' when unclustered)
 }
 
+/** One detected face of a person, as returned by face-get-person-faces. */
+export interface PersonFaceInfo {
+  faceId: string;
+  videoHash: string;
+  t: number;
+  groupId: number;
+  representative: boolean;
+}
+
 /** One (video, within-video group) as used by the manual edit UI (Phase 3). */
 export interface PersonGroupInfo {
   key: string;                  // "<videoHash>#<groupId>" -- the pin/edit unit
@@ -71,6 +80,7 @@ export class FaceService {
   private faceGroupsByVideoMap = new Map<string, FaceGroupForDisplay[]>();
   private sortedSidebarPersons: PersonRecord[] = [];
   private earliestByPersonMap = new Map<string, number>();
+  private personFacesCache = new Map<string, PersonFaceInfo[]>();
 
   private initialized = false;
 
@@ -151,6 +161,10 @@ export class FaceService {
     (window as any).myElectron.receiveFromMain('face-index-updated', () => {
       this.requestIndex();
     });
+
+    (window as any).myElectron.receiveFromMain('face-person-faces-returning', (personId: string, faces: PersonFaceInfo[]) => {
+      this.personFacesCache.set(personId, faces || []);
+    });
   }
 
   /**
@@ -182,6 +196,16 @@ export class FaceService {
 
   requestIndex(): void {
     (window as any).myElectron.sendToMain('face-get-index');
+  }
+
+  /** Fetch every detected face of one person (detected-faces viewer). */
+  requestPersonFaces(personId: string): void {
+    (window as any).myElectron.sendToMain('face-get-person-faces', personId);
+  }
+
+  /** Cached faces of one person (undefined until the reply arrives). */
+  personFaces(personId: string): PersonFaceInfo[] {
+    return this.personFacesCache.get(personId);
   }
 
   requestScanAll(imageElements: ImageElement[]): void {
@@ -232,6 +256,7 @@ export class FaceService {
    * lookups, so change detection never re-scans the index.
    */
   private rebuildDerivedCache(): void {
+    this.personFacesCache.clear();
     this.personByIdMap = new Map(this.persons.map((p) => [p.personId, p]));
     this.sortedSidebarPersons = this.persons
       .filter((p) => !p.hidden)

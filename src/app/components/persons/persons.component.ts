@@ -1,6 +1,8 @@
 import { Component, input, output, type OnDestroy } from '@angular/core';
 
-import { FaceService, type PersonGroupInfo } from '../../services/face.service';
+import { TranslateService } from '@ngx-translate/core';
+
+import { FaceService, type PersonFaceInfo, type PersonGroupInfo } from '../../services/face.service';
 import { ImageElementService } from '../../services/image-element.service';
 import { FilePathService } from '../views/file-path.service';
 
@@ -58,6 +60,7 @@ export class PersonsComponent implements OnDestroy {
   constructor(
     public faceService: FaceService,
     public filePathService: FilePathService,
+    private translate: TranslateService,
     public imageElementService: ImageElementService
   ) { }
 
@@ -174,13 +177,41 @@ export class PersonsComponent implements OnDestroy {
     this.stopCycle();
   }
 
-  /** Pin the currently shown crop as this person's thumbnail. */
-  pinCurrent(event: MouseEvent, person: PersonRecord): void {
-    event.stopPropagation();
-    const faceId = this.currentFaceId(person);
-    if (faceId && faceId !== person.representativeFaceId) {
-      this.faceService.setPersonRepresentative(person.personId, faceId);
+  // --- Detected-faces viewer (right-click a card) -------------------
+  // Shows every face the detector kept for this person (aligned crops
+  // with their seconds), so misdetections are visible and any face can
+  // be pinned as the person's thumbnail with one click.
+  viewerPersonId = '';
+
+  onCardContextMenu(event: MouseEvent, person: PersonRecord): void {
+    event.preventDefault();
+    this.viewerPersonId = person.personId;
+    this.faceService.requestPersonFaces(person.personId);
+    setTimeout(() => {
+      document.querySelector('.faces-viewer')?.scrollIntoView({ behavior: this.reducedMotion ? 'auto' : 'smooth' });
+    }, 60);
+  }
+
+  viewerPerson(): PersonRecord {
+    return this.faceService.personById(this.viewerPersonId);
+  }
+
+  viewerFaces() {
+    return this.faceService.personFaces(this.viewerPersonId) || [];
+  }
+
+  closeFacesViewer(): void {
+    this.viewerPersonId = '';
+  }
+
+  pickFace(faceId: string): void {
+    if (this.viewerPersonId) {
+      this.faceService.setPersonRepresentative(this.viewerPersonId, faceId);
     }
+  }
+
+  faceAlignedPath(faceId: string): string {
+    return this.filePathService.createFaceAlignedPath(this.folderPath(), this.hubName(), faceId);
   }
 
   cropPath(person: PersonRecord): string {
@@ -192,7 +223,7 @@ export class PersonsComponent implements OnDestroy {
   }
 
   personLabel(person: PersonRecord): string {
-    return person.name || ('Person ' + this.faceService.personNumber(person));
+    return person.name || this.translate.instant('PERSONS.unnamed', { num: this.faceService.personNumber(person) });
   }
 
   startEdit(person: PersonRecord): void {
