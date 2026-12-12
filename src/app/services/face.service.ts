@@ -350,29 +350,29 @@ export class FaceService {
   }
 
   /**
-   * Play a video file, seeking to `seconds` when the configured
-   * preferred player supports it (mirrors HomeComponent's player
-   * argument logic: VLC/mpv seconds, MPC milliseconds, PotPlayer
-   * seconds). Without a preferred player this falls back to the OS
-   * default opening (no seek possible).
+   * Play a video file from a detected-face timestamp. This is used
+   * only by the explicit timecode chips, so it always seeks (unlike
+   * HomeComponent's thumbnail-click path, which still honors the
+   * global openAtTimestamp toggle). Seeking mirrors HomeComponent's
+   * player argument logic: VLC/mpv seconds, MPC milliseconds,
+   * PotPlayer seconds. Without a preferred player this falls back to
+   * the OS default opening (no seek possible).
    */
-  playVideoAt(fullPath: string, seconds: number, preferredPlayer: string, playerArgs: string, openAtTimestamp: boolean): void {
+  playVideoAt(fullPath: string, seconds: number, preferredPlayer: string, playerArgs: string, _openAtTimestamp?: boolean): void {
     if (!preferredPlayer) {
       (window as any).myElectron.sendToMain('open-media-file', fullPath);
       return;
     }
     let timestampArgs = '';
-    if (openAtTimestamp) {
-      const player = preferredPlayer.toLowerCase();
-      if (player.includes('vlc')) {
-        timestampArgs = '--start-time=' + seconds.toString();
-      } else if (player.includes('mpc')) {
-        timestampArgs = '/start ' + (1000 * seconds).toString();
-      } else if (player.includes('pot')) {
-        timestampArgs = '/seek=' + seconds.toString();
-      } else if (player.includes('mpv')) {
-        timestampArgs = '--start=' + seconds.toString();
-      }
+    const player = preferredPlayer.toLowerCase();
+    if (player.includes('vlc')) {
+      timestampArgs = '--start-time=' + seconds.toString();
+    } else if (player.includes('mpc')) {
+      timestampArgs = '/start ' + (1000 * seconds).toString();
+    } else if (player.includes('pot')) {
+      timestampArgs = '/seek=' + seconds.toString();
+    } else if (player.includes('mpv')) {
+      timestampArgs = '--start=' + seconds.toString();
     }
     const finalArgs = (timestampArgs + ' ' + (playerArgs || '')).trim();
     (window as any).myElectron.sendToMain('open-media-file-at-timestamp', preferredPlayer, fullPath, finalArgs);
