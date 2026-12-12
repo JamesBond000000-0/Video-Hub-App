@@ -291,22 +291,25 @@ export class PersonsComponent implements OnDestroy {
     return this.filePathService.createFaceAlignedPath(this.folderPath(), this.hubName(), faceId);
   }
 
+  /**
+   * Faces whose 256px display crop does not exist (only group
+   * representatives got one at scan time; a pinned representative
+   * from another face has none). Remembered per face ID so cropPath
+   * serves the aligned crop instead — including after hover-cycling
+   * away and back, where a one-shot <img> fallback would be undone
+   * by the binding re-setting the broken display-crop URL.
+   */
+  private missingDisplayCrops = new Set<string>();
+
   cropPath(person: PersonRecord): string {
-    return this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), this.currentFaceId(person));
+    const faceId = this.currentFaceId(person);
+    return this.missingDisplayCrops.has(faceId) || !this.faceService.hasDisplayCrop(faceId)
+      ? this.faceAlignedPath(faceId)
+      : this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), faceId);
   }
 
-  /**
-   * Display crops exist only for faces that were group representatives
-   * at scan time; a pinned representative from another face has none.
-   * Fall back to its aligned crop (which exists for every face) rather
-   * than showing a broken image.
-   */
   onCropError(event: Event, person: PersonRecord): void {
-    const img = event.target as HTMLImageElement;
-    if (!img.dataset['fallback']) {
-      img.dataset['fallback'] = '1';
-      img.src = this.faceAlignedPath(this.currentFaceId(person));
-    }
+    this.missingDisplayCrops.add(this.currentFaceId(person));
   }
 
   groupCropPath(group: PersonGroupInfo): string {
