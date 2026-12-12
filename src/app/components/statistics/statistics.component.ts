@@ -78,9 +78,9 @@ export class StatisticsComponent implements OnInit, OnDestroy {
   serverInfo: ServerDetails;
   serverRunning = false;
 
-  // The remote-control server and folder watching have no Tauri port
-  // yet; their sections are hidden under Tauri instead of offering
-  // buttons that cannot work.
+  // The remote-control server section has no Tauri port yet and stays
+  // hidden under Tauri; folder watching is ported (per-source watch
+  // toggle sends start/stop-watching-folder through the bridge).
   isTauriApp = isTauri();
 
   objectKeys = Object.keys; // to use in template

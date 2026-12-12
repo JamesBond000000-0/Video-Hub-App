@@ -1,5 +1,5 @@
 import type { OnInit} from '@angular/core';
-import { Component, Input, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Input, input, output } from '@angular/core';
 
 import { FilePathService } from '../file-path.service';
 
@@ -11,6 +11,7 @@ import type { RightClickEmit, VideoClickEmit } from '../../../../../interfaces/s
 
 @Component({
   standalone: false,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-full-item',
   templateUrl: './full.component.html',
   styleUrls: [

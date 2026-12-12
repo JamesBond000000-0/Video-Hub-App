@@ -1,6 +1,6 @@
 import { ChangeDetectorRef, input, output } from '@angular/core';
 import type { OnInit } from '@angular/core';
-import { Component, HostListener, Input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, HostListener, Input } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
 
 import { FilePathService } from '../file-path.service';
@@ -13,6 +13,7 @@ import { metaAppear, textAppear } from '../../../common/animations';
 
 @Component({
   standalone: false,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-clip-item',
   templateUrl: './clip.component.html',
   styleUrls: [

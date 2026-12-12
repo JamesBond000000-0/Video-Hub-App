@@ -1,4 +1,4 @@
-import { Component, HostListener, input, output, type OnDestroy } from '@angular/core';
+import { ChangeDetectorRef, Component, HostListener, input, output, type OnDestroy } from '@angular/core';
 
 import { TranslateService } from '@ngx-translate/core';
 
@@ -61,7 +61,8 @@ export class PersonsComponent implements OnDestroy {
     public faceService: FaceService,
     public filePathService: FilePathService,
     private translate: TranslateService,
-    public imageElementService: ImageElementService
+    public imageElementService: ImageElementService,
+    private cd: ChangeDetectorRef
   ) { }
 
   // Sorted-persons memo, keyed by the face index version: the template
@@ -124,8 +125,8 @@ export class PersonsComponent implements OnDestroy {
   // under prefers-reduced-motion (the pin button still works).
   hoveredPersonId = '';
   cycleIndex = 0;
-  private cycleTimer: ReturnType<typeof setInterval> | null = null;
-  private readonly reducedMotion =
+  cycleTimer: ReturnType<typeof setInterval> | null = null; // SPIKE DEBUG: public for template diagnostics
+  readonly reducedMotion = // SPIKE DEBUG: public for template diagnostics
     typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   ngOnDestroy(): void {
@@ -168,6 +169,10 @@ export class PersonsComponent implements OnDestroy {
     if (reps.length > 1 && !this.reducedMotion) {
       this.cycleTimer = setInterval(() => {
         this.cycleIndex++;
+        // SPIKE (zoneless): interval callbacks do not schedule CD. Use a
+        // synchronous local check instead of markForCheck, whose scheduled
+        // cycle did not reliably re-render the cycling crop in this view.
+        this.cd.detectChanges();
       }, 800);
     }
   }
@@ -291,7 +296,9 @@ export class PersonsComponent implements OnDestroy {
   }
 
   cropPath(person: PersonRecord): string {
-    return this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), this.currentFaceId(person));
+    // The missing-crop fallback is tracked in FilePathService so the
+    // sidebar thumbnail shares it; see createFaceCropPathOrAligned.
+    return this.filePathService.createFaceCropPathOrAligned(this.folderPath(), this.hubName(), this.currentFaceId(person));
   }
 
   /**
@@ -301,10 +308,8 @@ export class PersonsComponent implements OnDestroy {
    * than showing a broken image.
    */
   onCropError(event: Event, person: PersonRecord): void {
-    const img = event.target as HTMLImageElement;
-    if (!img.dataset['fallback']) {
-      img.dataset['fallback'] = '1';
-      img.src = this.faceAlignedPath(this.currentFaceId(person));
+    if (this.filePathService.markFaceCropFailed(this.currentFaceId(person))) {
+      this.cd.detectChanges();
     }
   }
 

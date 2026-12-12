@@ -7,6 +7,7 @@ mod media;
 mod model_download;
 mod photo;
 mod settings;
+mod sleep;
 mod state;
 mod storage;
 
@@ -16,13 +17,26 @@ use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  tauri::Builder::default()
+  let builder = tauri::Builder::default()
+    // Must be first: forwards a second instance's argv to this one and
+    // exits the second process. A .vha2 argument opens that hub here.
+    .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+      if let Some(path) = ipc::launch_file_from_args(&argv) {
+        ipc::handle_external_hub_path(app, path);
+      }
+    }))
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
-    .invoke_handler(tauri::generate_handler![ipc::ipc_send])
+    .plugin(tauri_plugin_window_state::Builder::default().build())
+    .invoke_handler(tauri::generate_handler![ipc::ipc_send, ipc::get_launch_file])
     .setup(|app| {
       let state = VhaState::new()
         .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+      // A .vha2 passed on the command line (file association, manual launch)
+      // wins over the hub restored from settings at startup.
+      if let Some(path) = ipc::launch_file_from_args(&std::env::args().collect::<Vec<_>>()) {
+        state.set_launch_file(path);
+      }
       app.manage(state);
 
       // The bundled ONNX Runtime library lives in the resource dir.
@@ -68,7 +82,27 @@ pub fn run() {
         }
       }
       _ => {}
-    })
-    .run(tauri::generate_context!())
+    });
+  let app = builder
+    .build(tauri::generate_context!())
     .expect("error while building tauri application");
+  app.run(|app_handle, event| {
+    #[cfg(not(target_os = "macos"))]
+    let _ = (&app_handle, &event);
+    // macOS delivers file-association opens as file:// URLs.
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Opened { urls } = event {
+      for url in &urls {
+        if let Ok(path) = url.to_file_path() {
+          let is_hub = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("vha2"));
+          if is_hub {
+            ipc::handle_external_hub_path(app_handle, path);
+          }
+        }
+      }
+    }
+  });
 }

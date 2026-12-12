@@ -1663,6 +1663,7 @@ pub fn auto_scan_hook(app: &tauri::AppHandle) {
   let app = app.clone();
   let lock = state.face_work_lock();
   std::thread::spawn(move || {
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (provider_info, changed) = scan_missing_pass(
       &settings,

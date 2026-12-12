@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { ApplicationRef, Injectable } from '@angular/core';
 
 import { ImageElementService } from './image-element.service';
 
@@ -86,7 +86,8 @@ export class FaceService {
   private initialized = false;
 
   constructor(
-    private imageElementService: ImageElementService
+    private imageElementService: ImageElementService,
+    private appRef: ApplicationRef
   ) { }
 
   /** All clustered persons (empty until the first re-clustering). */
@@ -128,6 +129,7 @@ export class FaceService {
         setTimeout(() => {
           if (this.downloadProgress === progress) {
             this.downloadProgress = null;
+            this.appRef.tick(); // SPIKE (zoneless): timer callbacks do not schedule CD
           }
         }, 6000);
       }
@@ -177,16 +179,20 @@ export class FaceService {
    */
   applyPersonsCache(): void {
     let changed = false;
-    this.imageElementService.imageElements.forEach((element) => {
+    this.imageElementService.imageElements.forEach((element, index) => {
       const next: string[] = this.personsByVideo[element.hash] || [];
       const current: string[] = element.persons || [];
       const same = next.length === current.length && next.every((id, i) => id === current[i]);
       if (!same) {
-        element.persons = next.length > 0 ? [...next] : undefined;
+        this.imageElementService.replaceElementAt(index, {
+          ...element,
+          persons: next.length > 0 ? [...next] : undefined
+        }, false);
         changed = true;
       }
     });
     if (changed) {
+      this.imageElementService.refreshArrayRef();
       this.imageElementService.finalArrayNeedsSaving = true;
     }
   }

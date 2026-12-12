@@ -1,5 +1,5 @@
 import type { OnDestroy, ElementRef, OnInit } from '@angular/core';
-import { Component, input, output, viewChild } from '@angular/core';
+import { ChangeDetectorRef, Component, input, output, viewChild } from '@angular/core';
 
 import { AutoTagsSaveService } from './tags-save.service';
 import { AutoTagsService, WordAndFreq } from './autotags.service';
@@ -46,6 +46,7 @@ export class TagsComponent implements OnInit, OnDestroy {
     public autoTagsSaveService: AutoTagsSaveService,
     public imageElemetService: ImageElementService,
     public tagsService: AutoTagsService,
+    private cd: ChangeDetectorRef,
   ) {}
 
   ngOnInit(): void {
@@ -53,6 +54,7 @@ export class TagsComponent implements OnInit, OnDestroy {
     this.tagsService.generateAllTags(this.imageElemetService.imageElements, this.hubName()).then(() => {
       setTimeout(() => {
         this.showEdit = true;
+        this.cd.markForCheck(); // SPIKE (zoneless): timer callbacks do not schedule CD
       }, 300);
 
       setTimeout(() => {
@@ -65,6 +67,7 @@ export class TagsComponent implements OnInit, OnDestroy {
       this.loading = false;
       this.oneWordTags = this.tagsService.getOneWordTags();
       this.twoWordTags = this.tagsService.getTwoWordTags();
+      this.cd.markForCheck(); // SPIKE (zoneless): promise callbacks do not schedule CD
     });
 
   }
@@ -129,6 +132,7 @@ export class TagsComponent implements OnInit, OnDestroy {
     this.showingStatusMessage = true;
     setTimeout(() => {
       this.showingStatusMessage = false;
+      this.cd.markForCheck(); // SPIKE (zoneless): timer callbacks do not schedule CD
     }, 1500);
   }
 

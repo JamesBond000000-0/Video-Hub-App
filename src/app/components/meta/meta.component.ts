@@ -297,7 +297,8 @@ export class MetaComponent implements OnInit, OnDestroy {
   saveVideoNotes(event): void {
     const videoNotes = this.videoNotes();
     console.log(videoNotes.nativeElement.value);
-    this.video.notes = videoNotes.nativeElement.value;
+    this.imageElementService.updateElementAt(this.video.index, { notes: videoNotes.nativeElement.value });
+    this.imageElementService.finalArrayNeedsSaving = true;
   }
 
   ngOnDestroy(): void {

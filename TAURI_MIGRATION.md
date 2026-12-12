@@ -2,7 +2,7 @@
 
 This repository contains an **experimental Tauri 2 runtime alongside Electron**. Electron is still the supported runtime and `npm start` / `npm run electron` are unchanged.
 
-> **Migration status: existing hubs can be restored and saved, new hubs can be scanned and imported, photos can be imported, and face recognition (model downloads, scanning, clustering, persons editing) is ported. FFmpeg/FFprobe and ONNX Runtime are bundled as sidecars/resources (fetch them first, see below).** Still missing: continuous folder watching, the remote-control server, dragging videos out to other apps, and macOS signing/notarization. Test Tauri with copies of important hubs until native cross-platform testing is complete.
+> **Migration status: existing hubs can be restored and saved, new hubs can be scanned and imported, photos can be imported, and face recognition (model downloads, scanning, clustering, persons editing) is ported. FFmpeg/FFprobe and ONNX Runtime are bundled as sidecars/resources (fetch them first, see below).** Continuous folder watching (per-source `watch` toggle), sleep prevention during long jobs, single-instance/.vha2 file associations, window-state persistence, and .vha2 drag-and-drop are implemented. Still missing: the remote-control server, dragging videos out to other apps, and macOS signing/notarization. Test Tauri with copies of important hubs until native cross-platform testing is complete.
 
 ## Run the Tauri target
 
@@ -111,7 +111,7 @@ The bridge also tags and restores `Map` values because Electron IPC preserves th
 
 Tauri bundles `ffmpeg`/`ffprobe` as `externalBin` sidecars (fetched by `fetch-ffmpeg.sh`) and ONNX Runtime as a bundle resource (`fetch-ort.sh`). Lookup order is `VHA_FFMPEG_PATH`/`VHA_FFPROBE_PATH` env override, then the bundled sidecar next to the app, then `PATH`.
 
-A source whose `watch` flag is enabled receives an initial scan when its hub opens, and manual rescans are supported. **Continuous filesystem watching is not implemented yet.**
+A source whose `watch` flag is enabled receives an initial scan when its hub opens, manual rescans are supported, and the folder is then watched continuously (notify-based debouncer, 2s quiet period): settled changes rescan just that source. The per-source watch toggle in Statistics starts/stops watching (`start-watching-folder` with `persistent=false` remains a one-off rescan and does not clear an existing watch flag). Long-running media/face job threads hold a sleep-prevention assertion (`src-tauri/src/sleep.rs`: Windows `SetThreadExecutionState`, macOS `caffeinate`, Linux `systemd-inhibit`; best-effort no-op elsewhere).
 
 ### Native integration and media
 
@@ -135,11 +135,10 @@ A source whose `watch` flag is enabled receives an initial scan when its hub ope
 
 ## Still to migrate
 
-- Continuous folder watchers (watch sources get an initial scan only; the watch toggle is hidden under Tauri) and native sleep prevention during long imports
-- Native drag-and-drop file paths and dragging videos out to external editors (Electron `startDrag` has no WebView equivalent)
+- Dragging videos out to external editors (Electron `startDrag` has no WebView equivalent) and non-.vha2 native drag-and-drop paths (thumbnail replacement via drop needs the target element, which native drop events do not supply)
 - Express/WebSocket remote-control server (its Statistics section is hidden under Tauri)
-- Recent-documents jump-list clearing, single-instance/file-open behavior, shutdown notifications, window-state persistence, and Touch Bar
-- `.vha2` file associations, portable bundle variants, and macOS signing/notarization (test bundles are unsigned)
+- Recent-documents jump-list clearing, shutdown notifications, and Touch Bar
+- Portable bundle variants and macOS signing/notarization (test bundles are unsigned); `.vha2` file associations are registered in `tauri.conf.json` and take effect on installed bundles (single-instance forwards a second launch's hub to the running window; a first-launch hub is pulled via `get_launch_file` at startup; window size/position/state persistence uses `tauri-plugin-window-state`)
 - Windows, macOS, and Linux feature-parity testing before removing Electron
 
 ## Verification status

@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tauri::{Emitter, Manager, State, Window};
+use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::{
   face, hub, media, settings,
@@ -23,6 +23,45 @@ pub(crate) fn emit_to_angular(
     .emit(channel, Value::Array(args))
     .map_err(|error| error.to_string())
 }
+
+/// First `.vha2` path among launch arguments (file association / argv).
+pub(crate) fn launch_file_from_args(args: &[String]) -> Option<PathBuf> {
+  args.iter().skip(1).find_map(|arg| {
+    let path = PathBuf::from(arg);
+    let is_hub = path
+      .extension()
+      .and_then(|ext| ext.to_str())
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("vha2"));
+    is_hub.then_some(path)
+  })
+}
+
+/// A hub was requested from outside the running frontend (single-instance
+/// second launch, macOS Opened event, .vha2 drag-and-drop handled in the
+/// bridge). Deliver it through the Angular save-and-load flow when the
+/// frontend is listening; otherwise stash it for the startup pull.
+pub(crate) fn handle_external_hub_path(app: &AppHandle, path: PathBuf) {
+  let state = app.state::<VhaState>();
+  if state.frontend_ready() {
+    if let Some(window) = app.get_webview_window("main") {
+      let _ = window.emit(
+        "open-hub-file-from-os",
+        Value::Array(vec![Value::String(path.to_string_lossy().to_string())]),
+      );
+      return;
+    }
+  }
+  state.set_launch_file(path);
+}
+
+/// Frontend startup pull for a hub requested before it was listening.
+#[tauri::command]
+pub fn get_launch_file(state: State<'_, VhaState>) -> Option<String> {
+  state
+    .take_launch_file()
+    .map(|path| path.to_string_lossy().to_string())
+}
+
 
 fn required_arg<'a>(args: &'a [Value], index: usize) -> Result<&'a Value, String> {
   args
@@ -137,6 +176,7 @@ fn open_hub(window: &Window, state: &VhaState, path: PathBuf) -> Result<(), Stri
     .allow_directory(&loaded.asset_folder, true)
     .map_err(|error| format!("Cannot allow hub media access: {error}"))?;
 
+  state.stop_all_watching();
   let generation = state.begin_background_work();
   finish_import(window);
 
@@ -170,6 +210,18 @@ fn open_hub(window: &Window, state: &VhaState, path: PathBuf) -> Result<(), Stri
           .unwrap_or(false)
     })
     .map(|(source_index, _)| *source_index)
+    .collect();
+
+  let watch_sources: Vec<(u64, PathBuf)> = connected_sources
+    .iter()
+    .filter(|(source_index, _)| {
+      input_dirs
+        .get(source_index.to_string().as_str())
+        .and_then(|source| source.get("watch"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    })
+    .map(|(source_index, source_path)| (*source_index, PathBuf::from(source_path)))
     .collect();
 
   state.set_current_hub(CurrentHub {
@@ -207,10 +259,15 @@ fn open_hub(window: &Window, state: &VhaState, path: PathBuf) -> Result<(), Stri
     )?;
   }
 
-  // A watch=true source currently receives an initial scan only. Continuous
-  // native directory watching remains a separate migration increment.
+  // watch=true sources get their initial scan above and continuous native
+  // watching from here on (debounced rescans, stoppable per source).
   if !scan_sources.is_empty() {
     media::spawn_scan(window.app_handle().clone(), generation, Some(scan_sources));
+  }
+  for (source_index, source_path) in &watch_sources {
+    if let Err(error) = state.start_watching(window.app_handle().clone(), *source_index, source_path.clone()) {
+      eprintln!("Could not watch source {source_index} ({}): {error}", source_path.display());
+    }
   }
 
   Ok(())
@@ -402,6 +459,7 @@ fn start_import(window: &Window, state: &VhaState, args: &[Value]) -> Result<(),
     .allow_directory(&asset_folder, true)
     .map_err(|error| format!("Cannot allow hub media access: {error}"))?;
 
+  state.stop_all_watching();
   let generation = state.begin_background_work();
   finish_import(window);
   state.set_current_hub(CurrentHub {
@@ -425,6 +483,30 @@ fn start_import(window: &Window, state: &VhaState, args: &[Value]) -> Result<(),
     ],
   )?;
   media::spawn_scan(window.app_handle().clone(), generation, None);
+  if let Ok(Some(current)) = state.current_hub() {
+    let watch_sources: Vec<(u64, PathBuf)> = current
+      .input_dirs
+      .as_object()
+      .map(|sources| {
+        sources
+          .iter()
+          .filter_map(|(key, source)| {
+            if !source.get("watch").and_then(Value::as_bool).unwrap_or(false) {
+              return None;
+            }
+            let path = source.get("path").and_then(Value::as_str)?;
+            let index = key.parse::<u64>().ok()?;
+            Some((index, PathBuf::from(path)))
+          })
+          .collect()
+      })
+      .unwrap_or_default();
+    for (source_index, source_path) in &watch_sources {
+      if let Err(error) = state.start_watching(window.app_handle().clone(), *source_index, source_path.clone()) {
+        eprintln!("Could not watch source {source_index} ({}): {error}", source_path.display());
+      }
+    }
+  }
   Ok(())
 }
 
@@ -435,11 +517,18 @@ fn start_watching_folder(
 ) -> Result<(), String> {
   let source_index = source_index_arg(args, 0)?;
   let source_path = path_arg(args, 1)?;
-  let watch = args
+  // persistent=true (watch toggle on) also starts continuous watching;
+  // persistent=false is a one-off scan (manual rescan / newly added source)
+  // and must not clear an existing watch flag or stop an active watcher.
+  let persistent = args
     .get(2)
     .and_then(Value::as_bool)
     .unwrap_or(false);
-  state.update_source_folder(source_index, source_path, watch)?;
+  let effective_watch = persistent || state.source_watch(source_index).unwrap_or(false);
+  state.update_source_folder(source_index, source_path.clone(), effective_watch)?;
+  if persistent {
+    state.start_watching(window.app_handle().clone(), source_index, source_path)?;
+  }
   let generation = state.begin_background_work();
   media::spawn_scan(
     window.app_handle().clone(),
@@ -722,6 +811,7 @@ fn face_scan_request(window: &Window, state: &VhaState, args: &[Value]) -> Resul
   let app = window.app_handle().clone();
   let lock = state.face_work_lock();
   std::thread::spawn(move || {
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (provider_info, changed) = crate::face_infer::scan_missing_pass(
       &settings,
@@ -760,6 +850,7 @@ fn face_attributes_request(
   let window = window.clone();
   let lock = state.face_work_lock();
   std::thread::spawn(move || {
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let state = app.state::<VhaState>();
     let mut store = face::hub_store(&hub.asset_folder, &settings);
@@ -1207,7 +1298,9 @@ pub fn ipc_send(
       start_watching_folder(&window, &state, &args),
     ),
     "stop-watching-folder" => {
-      state.set_source_watch(source_index_arg(&args, 0)?, false)
+      let source_index = source_index_arg(&args, 0)?;
+      state.stop_watching(source_index);
+      state.set_source_watch(source_index, false)
     }
     "update-source-folder" => state.update_source_folder(
       source_index_arg(&args, 0)?,

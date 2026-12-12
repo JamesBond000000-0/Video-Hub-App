@@ -1,5 +1,5 @@
 import type { OnInit, ElementRef, OnDestroy } from '@angular/core';
-import { Component, Input, input, output, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, Input, input, output, viewChild } from '@angular/core';
 
 import { FilePathService } from '../file-path.service';
 
@@ -11,6 +11,7 @@ import type { VideoClickEmit, RightClickEmit } from '../../../../../interfaces/s
 
 @Component({
   standalone: false,
+  changeDetection: ChangeDetectionStrategy.OnPush,
   selector: 'app-thumbnail',
   templateUrl: './thumbnail.component.html',
   styleUrls: [
@@ -61,6 +62,7 @@ export class ThumbnailComponent implements OnInit, OnDestroy {
   constructor(
     public filePathService: FilePathService,
     public imageElementService: ImageElementService,
+    private cd: ChangeDetectorRef,
   ) { }
 
   ngOnInit() {
@@ -95,6 +97,9 @@ export class ThumbnailComponent implements OnInit, OnDestroy {
       this.scrollInterval = setInterval(() => {
         this.percentOffset = this.indexToShow * (100 / this.video.screens);
         this.indexToShow++;
+        // SPIKE (zoneless): interval callbacks do not schedule CD; a
+        // synchronous local check reliably re-renders the scrub position.
+        this.cd.detectChanges();
       }, 750);
 
     } else if (this.hoverScrub()) {

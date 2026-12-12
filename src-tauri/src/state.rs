@@ -6,9 +6,11 @@ use std::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
   },
+  time::Duration,
 };
 
 use serde_json::{Value, json};
+use tauri::{AppHandle, Manager};
 
 #[derive(Clone)]
 pub struct CurrentHub {
@@ -45,6 +47,13 @@ pub struct VhaState {
   background_generation: AtomicU64,
   frontend_ready: AtomicBool,
   ready_to_quit: AtomicBool,
+  /// Hub path requested before the frontend was listening (launch argv,
+  /// macOS Opened event, single-instance second launch during startup).
+  /// The frontend pulls it via the get_launch_file command at startup.
+  launch_file: Mutex<Option<PathBuf>>,
+  /// Active per-source folder watchers (source index -> debouncer).
+  /// Dropping the debouncer stops watching that source.
+  watchers: Mutex<HashMap<u64, notify_debouncer_mini::Debouncer<notify::RecommendedWatcher>>>,
 }
 
 impl VhaState {
@@ -81,6 +90,8 @@ impl VhaState {
       background_generation: AtomicU64::new(0),
       frontend_ready: AtomicBool::new(false),
       ready_to_quit: AtomicBool::new(false),
+      launch_file: Mutex::new(None),
+      watchers: Mutex::new(HashMap::new()),
     })
   }
 
@@ -322,6 +333,77 @@ impl VhaState {
       .ok_or_else(|| format!("Unknown input source {source_index}"))?;
     source.insert("watch".to_string(), Value::Bool(watch));
     Ok(())
+  }
+
+  /// Current watch flag for one source of the open hub, if any.
+  pub fn source_watch(&self, source_index: u64) -> Option<bool> {
+    let current = self.current_hub.lock().ok()?;
+    let hub = current.as_ref()?;
+    hub.input_dirs
+      .get(source_index.to_string().as_str())
+      .and_then(|source| source.get("watch"))
+      .and_then(Value::as_bool)
+  }
+
+  pub fn set_launch_file(&self, path: PathBuf) {
+    if let Ok(mut launch_file) = self.launch_file.lock() {
+      *launch_file = Some(path);
+    }
+  }
+
+  pub fn take_launch_file(&self) -> Option<PathBuf> {
+    self.launch_file.lock().ok().and_then(|mut launch| launch.take())
+  }
+
+  /**
+   * Start (or restart) continuous watching of one source folder. Filesystem
+   * events are debounced (2s quiet period); a settled change rescans just
+   * this source through the normal media pipeline, mirroring the Electron
+   * chokidar behavior.
+   */
+  pub fn start_watching(
+    &self,
+    app: AppHandle,
+    source_index: u64,
+    path: PathBuf,
+  ) -> Result<(), String> {
+    let source = source_index;
+    let app_for_events = app.clone();
+    let mut debouncer = notify_debouncer_mini::new_debouncer(
+      Duration::from_secs(2),
+      move |result: notify_debouncer_mini::DebounceEventResult| {
+        if result.is_ok() {
+          let state = app_for_events.state::<VhaState>();
+          if state.current_vha_file().ok().flatten().is_some() {
+            let generation = state.begin_background_work();
+            crate::media::spawn_scan(app_for_events.clone(), generation, Some(vec![source]));
+          }
+        }
+      },
+    )
+    .map_err(|error| error.to_string())?;
+    debouncer
+      .watcher()
+      .watch(&path, notify::RecursiveMode::Recursive)
+      .map_err(|error| error.to_string())?;
+    self
+      .watchers
+      .lock()
+      .map_err(|_| "Watcher state is unavailable".to_string())?
+      .insert(source_index, debouncer);
+    Ok(())
+  }
+
+  pub fn stop_watching(&self, source_index: u64) {
+    if let Ok(mut watchers) = self.watchers.lock() {
+      watchers.remove(&source_index);
+    }
+  }
+
+  pub fn stop_all_watching(&self) {
+    if let Ok(mut watchers) = self.watchers.lock() {
+      watchers.clear();
+    }
   }
 
   pub fn add_known_path(&self, path: PathBuf) -> Result<(), String> {

@@ -21,6 +21,14 @@
     }
   </div>
 
+  <!-- SPIKE DEBUG (temporary): hover-cycling diagnostics, remove after investigation -->
+  <div class="person-stats">
+    DEBUG hovered={{ hoveredPersonId || '-' }} cycle={{ cycleIndex }} reducedMotion={{ reducedMotion }} timer={{ cycleTimer !== null }}
+    @if (faceService.personById(hoveredPersonId); as hp) {
+      reps={{ cardReps(hp).length }} current={{ currentFaceId(hp) }} crop={{ cropPath(hp).split('/').pop() }}
+    }
+  </div>
+
   @if (mergeMode) {
     <div class="merge-bar">
       <span>{{ 'PERSONS.mergeHint' | translate }}</span>

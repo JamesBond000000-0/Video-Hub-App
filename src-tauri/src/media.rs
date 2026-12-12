@@ -1206,6 +1206,8 @@ where
   F: FnOnce(AppHandle, u64) -> Result<(), String> + Send + 'static,
 {
   thread::spawn(move || {
+    // Keep the system awake for the whole job (dropped when the thread ends).
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
     let result = job(app.clone(), generation);
     if let Err(error) = result {
       if is_current(&app, generation) {

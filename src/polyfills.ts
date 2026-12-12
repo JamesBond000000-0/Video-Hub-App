@@ -24,9 +24,11 @@
 
 
 /***************************************************************************************************
- * Zone JS is required by Angular itself.
+ * SPIKE (zoneless): Zone.js is intentionally not loaded. The app opts into
+ * zoneless change detection via provideZonelessChangeDetection() in
+ * app.module.ts; external async boundaries (IPC, timers) trigger change
+ * detection explicitly. Revert this spike to restore `import 'zone.js';`.
  */
-import 'zone.js'; // Included with Angular CLI.
 
 
 /***************************************************************************************************

@@ -31,6 +31,12 @@ tauri = { version = "2.12.5", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.8.3"
 tauri-plugin-log = "2"
 tauri-plugin-opener = "2.7.2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+# Folder watching (official tauri-plugin-watcher is not published on
+# crates.io; this is the same notify-based stack it wraps, driven directly).
+notify = "8"
+notify-debouncer-mini = "0.7"
 trash = "5"
 wait-timeout = "0.2"
 walkdir = "2"
@@ -44,9 +50,12 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # TOML, every entry following a [target...] header belongs to that table.
 [target.'cfg(target_os = "windows")'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["cuda", "directml"] }
+# Sleep prevention (src/sleep.rs): keep the system awake during long jobs.
+windows-sys = { version = "0.59", features = ["Win32_System_Power"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["coreml"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["cuda"] }
+

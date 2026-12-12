@@ -149,23 +149,23 @@ function reportIpcError(channel: string, error: unknown): void {
   console.error(`[Tauri IPC] "${channel}" failed:`, error);
 }
 
-// Angular runs change detection when its zone stabilizes, but Tauri
-// event callbacks arrive outside that zone, so subscribers would
-// update state silently until the next user interaction happened to
-// trigger a cycle (e.g. an excluded face only greyed out after the
-// next right-click). main.ts registers the NgZone runner right after
-// bootstrap; dispatch wraps subscriber calls in it when present.
-let zoneRunner: ((fn: () => void) => void) | null = null;
+// SPIKE (zoneless): Tauri event callbacks arrive outside Angular's
+// event/signal scheduling, so subscribers would update state silently
+// until the next user interaction happened to trigger a cycle (e.g. an
+// excluded face only greyed out after the next right-click). main.ts
+// registers a change runner right after bootstrap; dispatch runs all
+// subscriber calls for one event inside it and ticks once afterwards.
+let changeRunner: ((fn: () => void) => void) | null = null;
 
-export function registerTauriZoneRunner(runner: (fn: () => void) => void): void {
-  zoneRunner = runner;
+export function registerTauriChangeRunner(runner: (fn: () => void) => void): void {
+  changeRunner = runner;
 }
 
 function dispatchToAngular(channel: string, payload: unknown): void {
   const decoded = decodeIpcValue(payload);
   const args = Array.isArray(decoded) ? decoded : [decoded];
-  const run = zoneRunner ?? ((fn: () => void) => fn());
-  subscribers.get(channel)?.forEach((callback) => run(() => callback(...args)));
+  const run = changeRunner ?? ((fn: () => void) => fn());
+  run(() => subscribers.get(channel)?.forEach((callback) => callback(...args)));
 }
 
 function invokeMain(channel: string, args: unknown[]): Promise<void> {
@@ -329,6 +329,21 @@ export function installTauriBridge(): boolean {
       });
     },
   };
+
+  // Native drag-and-drop onto the window: Tauri supplies real filesystem
+  // paths (unlike HTML5 File objects in a WebView). A dropped .vha2 hub opens
+  // through the same Angular save-and-load flow as OS file association.
+  // Other dropped files keep the existing in-app handling gap (thumbnail
+  // replacement needs the drop target element, which native events lack).
+  void webview.onDragDropEvent((event) => {
+    if (event.payload.type === 'drop') {
+      for (const droppedPath of event.payload.paths) {
+        if (/\.vha2$/i.test(droppedPath)) {
+          dispatchToAngular('open-hub-file-from-os', [droppedPath]);
+        }
+      }
+    }
+  }).catch((error: unknown) => reportIpcError('drag-drop', error));
 
   window.myAPI = {
     getPathForFile: (file: File): string => {

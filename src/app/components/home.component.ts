@@ -1,5 +1,5 @@
 import type { AfterViewInit, ElementRef, OnInit } from '@angular/core';
-import { ChangeDetectorRef, NgZone, signal, viewChild } from '@angular/core';
+import { ChangeDetectorRef, signal, viewChild } from '@angular/core';
 import { Component, HostListener } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 
@@ -13,7 +13,7 @@ import { VirtualScrollerComponent } from '@iharbeck/ngx-virtual-scroller';
 import { AutoTagsSaveService } from './tags-auto/tags-save.service';
 import { FilePathService } from './views/file-path.service';
 import { FaceService, DEFAULT_FACE_SETTINGS } from '../services/face.service';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 
 import { PhotoService, DEFAULT_PHOTO_SETTINGS } from '../services/photo.service';
 import { ImageElementService } from '../services/image-element.service';
@@ -427,7 +427,6 @@ export class HomeComponent implements OnInit, AfterViewInit {
     public starFilterService: StarFilterService,
     public translate: TranslateService,
     public wordFrequencyService: WordFrequencyService,
-    public zone: NgZone,
   ) { }
 
   ngOnInit() {
@@ -450,6 +449,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
     setTimeout(() => {
       this.wordFrequencyService.finalMapBehaviorSubject.subscribe((value: WordFreqAndHeight[]) => {
         this.wordFreqArr = value;
+        this.cd.markForCheck(); // SPIKE (zoneless): subject emissions do not schedule CD by themselves
       });
       this.resolutionFilterService.finalResolutionMapBehaviorSubject.subscribe((value) => {
         this.resolutionFreqArr = value;
@@ -465,6 +465,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
       });
       this.pipeSideEffectService.regexError.subscribe((value: boolean) => {
         this.regexError = value;
+        this.cd.markForCheck(); // SPIKE (zoneless): see wordFreqArr above
       });
 
     }, 100);
@@ -507,16 +508,17 @@ export class HomeComponent implements OnInit, AfterViewInit {
 
     // Generic messaging from Node
     (window as any).myElectron.receiveFromMain('show-msg-dialog', (title: string, content: string, details: string ) => {
-      this.zone.run(() => {
-        this.modalService.openDialog(title, content, details);
-      });
+      // SPIKE (zoneless): the IPC dispatchers (Tauri runner / Electron
+      // wrapper in main.ts) tick after this callback; detectChanges here
+      // keeps the Electron path correct even if that tick is skipped.
+      this.modalService.openDialog(title, content, details);
+      this.cd.detectChanges();
     });
 
     // When clicking to open a file and it turns out no longer present there
     (window as any).myElectron.receiveFromMain('file-not-found', () => {
-      this.zone.run(() => {
-        this.modalService.openSnackbar(this.translate.instant('SETTINGS.fileNotFound'));
-      });
+      this.modalService.openSnackbar(this.translate.instant('SETTINGS.fileNotFound'));
+      this.cd.detectChanges();
     });
 
     // when `remote-control` requests to open video
@@ -671,12 +673,13 @@ export class HomeComponent implements OnInit, AfterViewInit {
           // mark `deleted: true` any videos no longer found in input folder
           if (!allFilesMap.has(path.join(rootFolder, element.partialPath, element.fileName))) {
             console.log('deleting: ', element.fileName);
-            element.deleted = true;
+            this.imageElementService.updateElementAt(element.index, { deleted: true }, false);
             somethingDeleted = true;
           }
         });
 
       if (somethingDeleted) {
+        this.imageElementService.refreshArrayRef();
         this.deletePipeTrigger.update(value => !value);
         this.imageElementService.finalArrayNeedsSaving = true;
       }
@@ -696,7 +699,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
             ||     partialPath === path.join(element.partialPath, element.fileName)
           ) {
             console.log('FILE DELETED !!!', partialPath);
-            element.deleted = true;
+            this.imageElementService.updateElementAt(element.index, { deleted: true });
             this.deletePipeTrigger.update(value => !value);
           }
         });
@@ -841,11 +844,28 @@ export class HomeComponent implements OnInit, AfterViewInit {
           this.cd.detectChanges();
         }, 10);
       }
-      if (settingsObject.appState.currentVhaFile) {
-        this.loadThisVhaFile(settingsObject.appState.currentVhaFile);
+      const openRestoredHubOrWizard = (): void => {
+        if (settingsObject.appState.currentVhaFile) {
+          this.loadThisVhaFile(settingsObject.appState.currentVhaFile);
+        } else {
+          this.wizard.showWizard = true;
+          this.flickerReduceOverlay = false;
+        }
+      };
+      if (this.isTauriApp) {
+        // A hub requested from the OS (file association / argv / macOS
+        // Opened) before this frontend was listening wins over restore.
+        invoke<string | null>('get_launch_file')
+          .then((launchPath) => {
+            if (launchPath) {
+              this.loadThisVhaFile(launchPath);
+            } else {
+              openRestoredHubOrWizard();
+            }
+          })
+          .catch(openRestoredHubOrWizard);
       } else {
-        this.wizard.showWizard = true;
-        this.flickerReduceOverlay = false;
+        openRestoredHubOrWizard();
       }
       if (settingsObject.shortcuts) {
         this.shortcutService.initializeFromSaved(settingsObject.shortcuts);
@@ -856,6 +876,14 @@ export class HomeComponent implements OnInit, AfterViewInit {
       if (settingsObject.wizardOptions) {
         this.wizard = settingsObject.wizardOptions;
       }
+    });
+
+    // Hub requested from the OS while running (file association second
+    // launch, macOS Opened, .vha2 drag-and-drop): route through the normal
+    // save-and-load flow. (Requests before this listener existed are pulled
+    // via get_launch_file in the settings-returning handler above.)
+    (window as any).myElectron.receiveFromMain('open-hub-file-from-os', (fullPath: string) => {
+      this.loadThisVhaFile(fullPath);
     });
 
     (window as any).myElectron.receiveFromMain('please-open-wizard', (firstRun) => {
@@ -882,7 +910,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
       // spot check it's the same element
       // just in case the message comes back after user has switched to view another hub
       if (element.fileName === this.imageElementService.imageElements[element.index].fileName) {
-        this.imageElementService.imageElements[element.index].deleted = true;
+        this.imageElementService.updateElementAt(element.index, { deleted: true });
         this.deletePipeTrigger.update(value => !value);
         this.imageElementService.finalArrayNeedsSaving = true;
         this.cd.detectChanges();
@@ -933,6 +961,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
     setTimeout(() => {
       console.log('delay compute');
       this.computePreviewWidth(); // so that fullView knows its size
+      this.cd.detectChanges(); // SPIKE (zoneless): timer callbacks do not schedule CD
     }, 420); // to fix the annoying bug of gallery being the wrong size
 
     // this is required, otherwise when user drops the file, it opens as plaintext
@@ -1016,10 +1045,11 @@ export class HomeComponent implements OnInit, AfterViewInit {
     this.imageElementService.imageElements.forEach((element: ImageElement) => {
       // tslint:disable-next-line:triple-equals
       if (element.inputSource == sourceIndex) { // TODO -- stop the loosey goosey `==` and figure out `string` vs `number`
-        element.deleted = true;
+        this.imageElementService.updateElementAt(element.index, { deleted: true }, false);
         this.imageElementService.finalArrayNeedsSaving = true;
       }
     });
+    this.imageElementService.refreshArrayRef();
     this.deletePipeTrigger.update(value => !value);
   }
 
@@ -1075,6 +1105,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
       // console.log('Virtual scroll refreshed');
       this.virtualScroller().refresh();
       this.computePreviewWidth();
+      this.cd.detectChanges(); // SPIKE (zoneless): see ngAfterViewInit timer
     }, delay);
   }
 
@@ -1299,6 +1330,17 @@ export class HomeComponent implements OnInit, AfterViewInit {
   }
 
   /**
+   * Sidebar person thumbnail failed to load (pinned representative without
+   * a display crop): record it in FilePathService so the [src] binding
+   * falls back to the aligned crop from the next cycle on.
+   */
+  public onPersonSidebarThumbError(person: { representativeFaceId: string }): void {
+    if (this.filePathService.markFaceCropFailed(person.representativeFaceId)) {
+      this.cd.detectChanges();
+    }
+  }
+
+  /**
    * Handle clicking on an item in the gallery
    *
    * @param eventObject - VideoClickEmit
@@ -1311,7 +1353,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
 
     if (this.batchTaggingMode) {
       this.tagBatchModeSelectionChangedTrigger = Date.now();
-      item.selected = !item.selected;
+      this.imageElementService.updateElementAt(item.index, { selected: !item.selected });
 
       return;
     }
@@ -1986,6 +2028,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
         setTimeout(() => {
           this.virtualScroller().refresh();
           this.computePreviewWidth();
+          this.cd.detectChanges(); // SPIKE (zoneless): see ngAfterViewInit timer
         }, 300);
       }
     }
@@ -2297,6 +2340,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
       this.settingsButtons['showTagTray'].toggled = false;
       setTimeout(() => {
         this.settingsButtons['showTagTray'].toggled = true; // needs a delay to show up correctly
+        this.cd.detectChanges(); // SPIKE (zoneless): timer callbacks do not schedule CD
       }, 100);
     }
   }
@@ -2386,6 +2430,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
     this.currentClickedItem = null;
     setTimeout(() => {
       this.currentClickedItem = item;
+      this.cd.detectChanges(); // SPIKE (zoneless): timer callbacks do not schedule CD
     });
   }
 
@@ -2659,9 +2704,16 @@ export class HomeComponent implements OnInit, AfterViewInit {
    */
   toggleBatchTaggingMode(): void {
     if (this.batchTaggingMode) {
+      let cleared = false;
       this.imageElementService.imageElements.forEach((element: ImageElement) => {
-        element.selected = false;
+        if (element.selected) {
+          this.imageElementService.updateElementAt(element.index, { selected: false }, false);
+          cleared = true;
+        }
       });
+      if (cleared) {
+        this.imageElementService.refreshArrayRef();
+      }
     }
     this.batchTaggingMode = !this.batchTaggingMode;
   }
@@ -2859,6 +2911,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
         this.settingsButtons['showTagTray'].toggled = false;
         setTimeout(() => {
           this.settingsButtons['showTagTray'].toggled = true;
+          this.cd.detectChanges(); // SPIKE (zoneless): timer callbacks do not schedule CD
         }, 0);
       }
   }

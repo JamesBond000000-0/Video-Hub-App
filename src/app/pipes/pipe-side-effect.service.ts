@@ -2,10 +2,16 @@ import { Injectable } from '@angular/core';
 
 import { BehaviorSubject } from 'rxjs';
 
+import { ImageElementService } from './../services/image-element.service';
+
 import type { ImageElement } from '../../../interfaces/final-object.interface';
 
 @Injectable()
 export class PipeSideEffectService {
+
+  constructor(
+    private imageElementService: ImageElementService,
+  ) { }
 
   cachedTotal = 0;
 
@@ -29,21 +35,25 @@ export class PipeSideEffectService {
   }
 
   /**
-   * Set all displayed videos to selected
+   * Set all displayed videos to selected (immutable replacement in
+   * ImageElementService; the refreshed array reference makes the gallery
+   * pipes re-run so galleryShowing and OnPush items pick up the new refs)
    */
   selectAll(): void {
     this.galleryShowing.forEach((element: ImageElement) => {
-      element.selected = true;
+      this.imageElementService.updateElementAt(element.index, { selected: true }, false);
     });
+    this.imageElementService.refreshArrayRef();
   }
 
   /**
-   * Set all displayed videos to selected
+   * Set all displayed videos to unselected
    */
   selectNone(): void {
     this.galleryShowing.forEach((element: ImageElement) => {
-      element.selected = false;
+      this.imageElementService.updateElementAt(element.index, { selected: false }, false);
     });
+    this.imageElementService.refreshArrayRef();
   }
 
   /**

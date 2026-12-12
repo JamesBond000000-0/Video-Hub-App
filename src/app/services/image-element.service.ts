@@ -15,6 +15,34 @@ export class ImageElementService {
   constructor() { }
 
   /**
+   * Replace one element with a new object (immutable update), optionally
+   * refreshing the array reference so pure gallery pipes re-run and OnPush
+   * gallery items receive the new reference. Batch callers pass
+   * refresh=false per element and call refreshArrayRef() once afterwards.
+   */
+  replaceElementAt(index: number, replacement: ImageElement, refresh = true): void {
+    if (this.imageElements[index] !== undefined) {
+      this.imageElements[index] = replacement;
+      if (refresh) {
+        this.refreshArrayRef();
+      }
+    }
+  }
+
+  /** Immutable single-element patch; see replaceElementAt. */
+  updateElementAt(index: number, patch: Partial<ImageElement>, refresh = true): void {
+    const element = this.imageElements[index];
+    if (element !== undefined) {
+      this.replaceElementAt(index, { ...element, ...patch }, refresh);
+    }
+  }
+
+  /** Give imageElements a fresh array reference (forces pure pipes to re-run). */
+  refreshArrayRef(): void {
+    this.imageElements = this.imageElements.slice();
+  }
+
+  /**
    * Update imageElements with emission of element
    * @param emission
    */
@@ -23,16 +51,16 @@ export class ImageElementService {
 
     if (       'year' in emission) {
 
-      this.imageElements[index].year =          (emission as YearEmission).year;
+      this.updateElementAt(index, { year: (emission as YearEmission).year });
 
     } else if ('stars' in emission) {
 
-      this.imageElements[index].stars =         (emission as StarEmission).stars;
+      this.updateElementAt(index, { stars: (emission as StarEmission).stars });
       this.forceStarFilterUpdate = !this.forceStarFilterUpdate;
 
     } else if ('defaultScreen' in emission) {
 
-      this.imageElements[index].defaultScreen = (emission as DefaultScreenEmission).defaultScreen;
+      this.updateElementAt(index, { defaultScreen: (emission as DefaultScreenEmission).defaultScreen });
 
     } else if ('tag' in emission) {
 
@@ -50,26 +78,31 @@ export class ImageElementService {
    * Should not error out if two files have the same name
    */
   replaceFileNameInFinalArray(renameTo: string, oldFileName: string, index: number): void {
-
-    if (this.imageElements[index].fileName === oldFileName) {
-      this.imageElements[index].fileName = renameTo;
-      this.imageElements[index].cleanName = renameTo.slice().substr(0, renameTo.lastIndexOf('.'));
+    const element = this.imageElements[index];
+    if (element && element.fileName === oldFileName) {
+      this.updateElementAt(index, {
+        fileName: renameTo,
+        cleanName: renameTo.slice().substr(0, renameTo.lastIndexOf('.'))
+      });
     }
 
     this.finalArrayNeedsSaving = true;
   }
 
   /**
-   * update number of times played & the `lastPlayed` date
+   * Update number of times played & the `lastPlayed` date
    * @param index
    */
   updateNumberOfTimesPlayed(index: number): void {
+    const element = this.imageElements[index];
+    if (!element) {
+      return;
+    }
 
-    this.imageElements[index].lastPlayed = Date.now(); // update `lastPlayed`
-
-    this.imageElements[index].timesPlayed
-      ? this.imageElements[index].timesPlayed++
-      : this.imageElements[index].timesPlayed = 1;     // update `timesPlayed`
+    this.updateElementAt(index, {
+      lastPlayed: Date.now(), // update `lastPlayed`
+      timesPlayed: (element.timesPlayed || 0) + 1 // update `timesPlayed`
+    });
 
     this.finalArrayNeedsSaving = true;
   }
@@ -95,10 +128,14 @@ export class ImageElementService {
    * Update playlist field
    */
   updatePlaylist(index: number): void {
-
-    this.imageElements[index].playlist
-      ? delete this.imageElements[index].playlist
-      : this.imageElements[index].playlist = Date.now();
+    const element = this.imageElements[index];
+    if (element.playlist) {
+      const replacement = { ...element };
+      delete replacement.playlist;
+      this.replaceElementAt(index, replacement);
+    } else {
+      this.updateElementAt(index, { playlist: Date.now() });
+    }
 
     this.finalArrayNeedsSaving = true;
   }
@@ -107,24 +144,32 @@ export class ImageElementService {
    * Clear out the playlist
    */
   emptyPlaylist(): void {
-    this.imageElements.forEach((element) => {
-      delete element.playlist;
+    let cleared = false;
+    this.imageElements.forEach((element, index) => {
+      if (element.playlist) {
+        const replacement = { ...element };
+        delete replacement.playlist;
+        this.replaceElementAt(index, replacement, false);
+        cleared = true;
+      }
     });
-
-    this.finalArrayNeedsSaving = true;
+    if (cleared) {
+      this.refreshArrayRef();
+    }
   }
 
   private handleTagEmission(emission: TagEmission): void {
     const position: number = emission.index;
+    const element = this.imageElements[position];
+
     if (emission.type === 'add') {
-      if (this.imageElements[position].tags) {
-        this.imageElements[position].tags.push(emission.tag);
-      } else {
-        this.imageElements[position].tags = [emission.tag];
-      }
+
+      this.updateElementAt(position, { tags: [...(element.tags || []), emission.tag] });
+
     } else {
-      this.imageElements[position].tags.
-        splice(this.imageElements[position].tags.indexOf(emission.tag), 1);
+
+      this.updateElementAt(position, { tags: (element.tags || []).filter((tag) => tag !== emission.tag) });
+
     }
   }
 
