@@ -853,7 +853,8 @@
                                                                       >
                                                                       <img
                                                                         class="persons-sidebar-thumb"
-                                                                        [src]="filePathService.createFaceCropPath(appState.selectedOutputFolder, appState.hubName, person.representativeFaceId)"
+                                                                        [src]="sidebarCropPath(person)"
+                                                                        (error)="onSidebarCropError(person)"
                                                                         alt=""
                                                                         >
                                                                         <span class="persons-sidebar-name">{{ person.name || ('PERSONS.unnamed' | translate: { num: faceService.personNumber(person) }) }}</span>

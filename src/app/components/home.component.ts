@@ -33,6 +33,7 @@ import { SortOrderComponent } from './sort-order/sort-order.component';
 import type { ContextMenuCoordinate } from '../../../interfaces/shared-interfaces';
 import type { FinalObject, ImageElement, ScreenshotSettings, FaceSettings, PhotoSettings, ResolutionString } from '../../../interfaces/final-object.interface';
 import type { ImportStage } from '../../../node/main-support';
+import type { PersonRecord } from '../../../node/face/face-types';
 import type { ServerDetails } from './statistics/statistics.component';
 import type { RemoteSettings, SettingsButtonSavedProperties, SettingsObject } from '../../../interfaces/settings-object.interface';
 import type { SortType } from '../pipes/sorting.pipe';
@@ -302,6 +303,9 @@ export class HomeComponent implements OnInit, AfterViewInit {
 
   personsViewOpen = false;      // person list modal (§8.2)
   personFilterId = '';          // person filter (§8.1); '' = off
+
+  /** Faces whose display crop is missing (see sidebarCropPath). */
+  private missingDisplayCrops = new Set<string>();
   private faceSettingsSnapshot: FaceSettings = { ...DEFAULT_FACE_SETTINGS };
 
   // ========================================================================
@@ -1297,6 +1301,23 @@ export class HomeComponent implements OnInit, AfterViewInit {
   public personFilterClicked(personId: string): void {
     this.personFilterId = this.personFilterId === personId ? '' : personId;
     this.personsViewOpen = false;
+  }
+
+  /**
+   * Sidebar avatar URL for a person. Display crops (256px) exist only
+   * for faces that were group representatives at scan time; a pinned
+   * representative from another face falls back to its aligned crop
+   * (same rule as the People cards).
+   */
+  sidebarCropPath(person: PersonRecord): string {
+    const faceId = person.representativeFaceId;
+    return this.missingDisplayCrops.has(faceId) || !this.faceService.hasDisplayCrop(faceId)
+      ? this.filePathService.createFaceAlignedPath(this.appState.selectedOutputFolder, this.appState.hubName, faceId)
+      : this.filePathService.createFaceCropPath(this.appState.selectedOutputFolder, this.appState.hubName, faceId);
+  }
+
+  onSidebarCropError(person: PersonRecord): void {
+    this.missingDisplayCrops.add(person.representativeFaceId);
   }
 
   /**
