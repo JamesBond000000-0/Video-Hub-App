@@ -169,6 +169,7 @@
             <div
               class="settings-modal"
               @modalAnimation
+              (keydown.escape)="personsViewOpen = false"
               >
               <button
                 type="button"
@@ -839,7 +840,7 @@
                                                                 <div class="persons-sidebar">
                                                                   <div class="persons-sidebar-heading">
                                                                     <span>{{ 'PERSONS.heading' | translate }}</span>
-                                                                    <span class="persons-view-all" (click)="personsViewOpen = true">
+                                                                    <span class="persons-view-all" (click)="personsViewOpen = true; settingsModalOpen = false">
                                                                       {{ 'PERSONS.viewAll' | translate }}
                                                                     </span>
                                                                   </div>

@@ -1664,6 +1664,10 @@ export class HomeComponent implements OnInit, AfterViewInit {
     this.settingTabToShow = 2;
     this.settingsModalOpen = !this.settingsModalOpen;
     if (this.settingsModalOpen) {
+      // Modals are mutually exclusive: opening Settings closes the
+      // Persons view (they stack at nearly the same position, which
+      // made the close button look unresponsive).
+      this.personsViewOpen = false;
       this.settingsTriggerElement = document.activeElement as HTMLElement;
       setTimeout(() => {
         document.querySelector<HTMLElement>('.settings-modal .close-settings')?.focus();
