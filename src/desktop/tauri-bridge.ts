@@ -149,10 +149,23 @@ function reportIpcError(channel: string, error: unknown): void {
   console.error(`[Tauri IPC] "${channel}" failed:`, error);
 }
 
+// Angular runs change detection when its zone stabilizes, but Tauri
+// event callbacks arrive outside that zone, so subscribers would
+// update state silently until the next user interaction happened to
+// trigger a cycle (e.g. an excluded face only greyed out after the
+// next right-click). main.ts registers the NgZone runner right after
+// bootstrap; dispatch wraps subscriber calls in it when present.
+let zoneRunner: ((fn: () => void) => void) | null = null;
+
+export function registerTauriZoneRunner(runner: (fn: () => void) => void): void {
+  zoneRunner = runner;
+}
+
 function dispatchToAngular(channel: string, payload: unknown): void {
   const decoded = decodeIpcValue(payload);
   const args = Array.isArray(decoded) ? decoded : [decoded];
-  subscribers.get(channel)?.forEach((callback) => callback(...args));
+  const run = zoneRunner ?? ((fn: () => void) => fn());
+  subscribers.get(channel)?.forEach((callback) => run(() => callback(...args)));
 }
 
 function invokeMain(channel: string, args: unknown[]): Promise<void> {

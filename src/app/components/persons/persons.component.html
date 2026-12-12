@@ -73,6 +73,7 @@
             loading="lazy"
             decoding="async"
             [src]="cropPath(person)"
+            (error)="onCropError($event, person)"
             (click)="onCropClick($event, person)"
             title="{{ 'PERSONS.filterHint' | translate }}"
           >

@@ -294,6 +294,20 @@ export class PersonsComponent implements OnDestroy {
     return this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), this.currentFaceId(person));
   }
 
+  /**
+   * Display crops exist only for faces that were group representatives
+   * at scan time; a pinned representative from another face has none.
+   * Fall back to its aligned crop (which exists for every face) rather
+   * than showing a broken image.
+   */
+  onCropError(event: Event, person: PersonRecord): void {
+    const img = event.target as HTMLImageElement;
+    if (!img.dataset['fallback']) {
+      img.dataset['fallback'] = '1';
+      img.src = this.faceAlignedPath(this.currentFaceId(person));
+    }
+  }
+
   groupCropPath(group: PersonGroupInfo): string {
     return this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), group.representativeFaceId);
   }
