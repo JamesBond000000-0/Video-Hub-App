@@ -13,7 +13,7 @@ import { AppRoutingModule } from './app-routing.module';
 import { MatDialogModule } from '@angular/material/dialog';
 import { MatSnackBarModule } from '@angular/material/snack-bar';
 import { QrCodeComponent } from 'ng-qrcode';
-import { TranslateModule } from '@ngx-translate/core';
+import { TranslatePipe, provideTranslateService } from '@ngx-translate/core';
 import { VirtualScrollerModule } from '@iharbeck/ngx-virtual-scroller';
 
 // Services
@@ -212,10 +212,11 @@ import { YearPipe } from './pipes/year.pipe';
     MatDialogModule,
     MatSnackBarModule,
     QrCodeComponent,
-    TranslateModule.forRoot(),
+    TranslatePipe,
     VirtualScrollerModule
   ],
   providers: [
+    provideTranslateService(),
     provideHttpClient(withXhr()),
     AutoTagsSaveService,
     AutoTagsService,

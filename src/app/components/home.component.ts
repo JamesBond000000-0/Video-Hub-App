@@ -432,7 +432,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
   ) { }
 
   ngOnInit() {
-    this.translate.setDefaultLang('en');
+    this.translate.setFallbackLang('en').subscribe();
     this.changeLanguage('en');
 
     this.faceService.initialize();

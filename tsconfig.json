@@ -4,6 +4,9 @@
     "strictTemplates": false
   },
   "compilerOptions": {
+    "ignoreDeprecations": "6.0",
+    "strict": false,
+    "noUncheckedIndexedAccess": false,
     "baseUrl": "",
     "declaration": false,
     "experimentalDecorators": true,
