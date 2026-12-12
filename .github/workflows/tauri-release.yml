@@ -110,6 +110,19 @@ jobs:
         shell: bash
         run: bash src-tauri/fetch-ort.sh
 
+      - name: Fetch ffmpeg/ffprobe sidecars
+        shell: bash
+        run: |
+          if [ "${{ matrix.platform }}" = "windows-latest" ]; then
+            bash src-tauri/fetch-ffmpeg.sh windows x86_64-pc-windows-msvc
+          elif [ "${{ matrix.platform }}" = "ubuntu-22.04" ]; then
+            bash src-tauri/fetch-ffmpeg.sh linux x86_64-unknown-linux-gnu
+          else
+            # Universal macOS bundle needs both slices.
+            bash src-tauri/fetch-ffmpeg.sh macos aarch64-apple-darwin
+            bash src-tauri/fetch-ffmpeg.sh macos x86_64-apple-darwin
+          fi
+
       - name: Build Tauri app and upload to prerelease
         uses: tauri-apps/tauri-action@v0
         env:

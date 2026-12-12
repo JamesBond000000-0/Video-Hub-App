@@ -12,6 +12,23 @@ const IPC_MAP_KEY = '__video_hub_app_ipc_map__';
 
 type IpcCallback = (...args: any[]) => void;
 
+/** Executable suffixes that must never reach the OS opener (openPath). */
+const EXECUTABLE_SUFFIXES = ['.exe', '.bat', '.cmd', '.ps1', '.msi', '.com', '.scr', '.app', '.sh', '.bash', '.zsh'];
+
+function isExecutablePath(target: string): boolean {
+  const lower = target.toLowerCase();
+  return EXECUTABLE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
+}
+
+/** Only web/mail links may be handed to the OS opener as URLs. */
+function isSafeOpenUrl(url: string): boolean {
+  try {
+    return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
 /** Values pending registration must be awaited before sending an IPC message. */
 const pendingListeners = new Set<Promise<unknown>>();
 const subscribers = new Map<string, Set<IpcCallback>>();
@@ -159,9 +176,19 @@ async function handlePluginChannel(channel: string, args: unknown[]): Promise<bo
     }
 
     case 'open-media-file': {
+      // Defense in depth: never hand an executable to the OS opener
+      // through this channel (the Rust side spawns the user-configured
+      // preferred player itself, with argv arrays).
+      const target = String(args[0]);
+      if (isExecutablePath(target)) {
+        console.error('Refusing to open executable via open-media-file:', target);
+        dispatchToAngular('file-not-found', []);
+        return true;
+      }
       try {
-        await openPath(String(args[0]));
-      } catch {
+        await openPath(target);
+      } catch (error) {
+        console.error('open-media-file failed:', error);
         dispatchToAngular('file-not-found', []);
       }
       return true;
@@ -171,9 +198,15 @@ async function handlePluginChannel(channel: string, args: unknown[]): Promise<bo
       await revealItemInDir(String(args[0]));
       return true;
 
-    case 'please-open-url':
-      await openUrl(String(args[0]));
+    case 'please-open-url': {
+      const url = String(args[0]);
+      if (!isSafeOpenUrl(url)) {
+        console.error('Refusing to open URL with disallowed scheme:', url);
+        return true;
+      }
+      await openUrl(url);
       return true;
+    }
 
     default:
       return false;

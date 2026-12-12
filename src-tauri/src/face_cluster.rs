@@ -143,10 +143,15 @@ fn face_f64(face: &Value, key: &str) -> f64 {
 }
 
 /// One item per (video, within-video group), from collectGroupItems.
-pub fn collect_group_items<F: Fn(i64) -> Vec<f32>>(index: &Value, read: &F) -> Vec<GlobalGroupItem> {
+/// Fails when a stored embedding cannot be read (missing/truncated
+/// embeddings.bin) so clustering never runs on fabricated vectors.
+pub fn collect_group_items<F: Fn(i64) -> Result<Vec<f32>, String>>(
+  index: &Value,
+  read: &F,
+) -> Result<Vec<GlobalGroupItem>, String> {
   let mut items = Vec::new();
   let Some(videos) = index.get("videos").and_then(Value::as_object) else {
-    return items;
+    return Ok(items);
   };
   for (hash, entry) in videos {
     if entry.get("status").and_then(Value::as_str) == Some("error") {
@@ -191,14 +196,14 @@ pub fn collect_group_items<F: Fn(i64) -> Vec<f32>>(index: &Value, read: &F) -> V
         video_hash: hash.clone(),
         group_id,
         rep_face_id: face_str(rep, "faceId"),
-        rep_embedding: read(face_i64(rep, "embeddingIdx")),
+        rep_embedding: read(face_i64(rep, "embeddingIdx"))?,
         rep_quality: face_f64(rep, "quality"),
         weight: members.len(),
         face_ids: members.iter().map(|m| face_str(m, "faceId")).collect(),
       });
     }
   }
-  items
+  Ok(items)
 }
 
 pub struct GlobalCluster {
@@ -333,12 +338,12 @@ fn group_key(hash: &str, group_id: i64) -> String {
 /// Full re-clustering of an index (clusterizeIndex): free clustering with
 /// ID inheritance from the previous persons, pinned persons rebuilt
 /// verbatim, and pins pruned against what still exists.
-pub fn clusterize_index<F: Fn(i64) -> Vec<f32>>(
+pub fn clusterize_index<F: Fn(i64) -> Result<Vec<f32>, String>>(
   index: &Value,
   read: &F,
   threshold: f64,
-) -> ClusterizeResult {
-  let items = collect_group_items(index, read);
+) -> Result<ClusterizeResult, String> {
+  let items = collect_group_items(index, read)?;
 
   let manual_groups_in: Map<String, Value> = index
     .get("manualGroups")
@@ -402,11 +407,12 @@ pub fn clusterize_index<F: Fn(i64) -> Vec<f32>>(
   }
   let prev_persons: Vec<PrevPerson> = persons_array(index)
     .into_iter()
-    .map(|record| {
+    .map(|record| -> Result<PrevPerson, String> {
       let person_id = face_str(&record, "personId");
-      let rep_embedding = face_by_id
-        .get(&face_str(&record, "representativeFaceId"))
-        .map(|face| read(face_i64(face, "embeddingIdx")));
+      let rep_embedding = match face_by_id.get(&face_str(&record, "representativeFaceId")) {
+        Some(face) => Some(read(face_i64(face, "embeddingIdx"))?),
+        None => None,
+      };
       let mut group_keys = HashSet::new();
       if let Some(videos) = index.get("videos").and_then(Value::as_object) {
         for (hash, entry) in videos {
@@ -422,13 +428,13 @@ pub fn clusterize_index<F: Fn(i64) -> Vec<f32>>(
           }
         }
       }
-      PrevPerson {
+      Ok(PrevPerson {
         record,
         rep_embedding,
         group_keys,
-      }
+      })
     })
-    .collect();
+    .collect::<Result<Vec<PrevPerson>, String>>()?;
 
   // Greedy best-first one-to-one inheritance matching.
   struct Pair {
@@ -601,14 +607,14 @@ pub fn clusterize_index<F: Fn(i64) -> Vec<f32>>(
     }
   }
 
-  ClusterizeResult {
+  Ok(ClusterizeResult {
     persons,
     face_person,
     next_person_seq: next_seq,
     manual_groups: pruned_groups,
     manual_unassigned: pruned_unassigned,
     manual_rep_faces: pruned_rep_faces,
-  }
+  })
 }
 
 // ============================================================================

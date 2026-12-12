@@ -206,11 +206,21 @@ fn ffmpeg_path() -> PathBuf {
     .unwrap_or_else(|| PathBuf::from("ffmpeg"))
 }
 
-/// The generateFaceFrameArgs arguments from main-extract.ts.
+/// The generateFaceFrameArgs arguments from main-extract.ts, plus
+/// `-y`: a stale frame from an aborted scan must be overwritten, not
+/// prompt (stdin is null, so ffmpeg would abort every retry).
+///
+/// At t=0 the `-ss` is omitted: input-seeking (`-ss` before `-i`) on a
+/// still image makes current ffmpeg builds encode zero frames
+/// ("Output file is empty"), which silently failed every photo scan.
+/// Video samples are always t>0, so fast-seek is unchanged for them.
 pub fn face_frame_args(video_path: &Path, t: f64, max_width: u32, out_path: &Path) -> Vec<String> {
-  vec![
-    "-ss".to_string(),
-    format_time(t),
+  let mut args = vec!["-y".to_string()];
+  if t > 0.0 {
+    args.push("-ss".to_string());
+    args.push(format_time(t));
+  }
+  args.extend([
     "-i".to_string(),
     video_path.to_string_lossy().into_owned(),
     "-frames:v".to_string(),
@@ -220,7 +230,8 @@ pub fn face_frame_args(video_path: &Path, t: f64, max_width: u32, out_path: &Pat
     "-q:v".to_string(),
     "2".to_string(),
     out_path.to_string_lossy().into_owned(),
-  ]
+  ]);
+  args
 }
 
 /// JS Number -> string for the values sampleTimes produces (integers
@@ -231,8 +242,12 @@ fn format_time(t: f64) -> String {
 }
 
 /// Run ffmpeg with the TS runner's 60-second timeout; the error carries
-/// the last 300 characters of stderr.
+/// the last 300 characters of stderr. Stderr is drained on a thread
+/// *while* ffmpeg runs: reading it only after exit deadlocks once
+/// ffmpeg fills the OS pipe buffer (~64 KB) — it would block writing
+/// while we wait out the full timeout.
 pub fn run_ffmpeg(args: &[String]) -> Result<(), String> {
+  use std::io::Read;
   let mut child = Command::new(ffmpeg_path())
     .args(args)
     .stdin(Stdio::null())
@@ -240,16 +255,37 @@ pub fn run_ffmpeg(args: &[String]) -> Result<(), String> {
     .stderr(Stdio::piped())
     .spawn()
     .map_err(|error| format!("Cannot start ffmpeg: {error}"))?;
+  let reader = child.stderr.take().map(|mut pipe| {
+    std::thread::spawn(move || {
+      let mut buf: Vec<u8> = Vec::new();
+      let mut chunk = [0u8; 4096];
+      loop {
+        match pipe.read(&mut chunk) {
+          Ok(0) | Err(_) => break,
+          Ok(n) => {
+            buf.extend_from_slice(&chunk[..n]);
+            // Keep only a bounded tail; the full log is never needed.
+            if buf.len() > 16_384 {
+              buf.drain(..buf.len() - 8_192);
+            }
+          }
+        }
+      }
+      buf
+    })
+  });
+  let collect_stderr = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| -> String {
+    match reader {
+      Some(handle) => String::from_utf8_lossy(&handle.join().unwrap_or_default()).into_owned(),
+      None => String::new(),
+    }
+  };
   match child.wait_timeout(Duration::from_secs(60)) {
     Ok(Some(status)) => {
+      let stderr = collect_stderr(reader);
       if status.success() {
         Ok(())
       } else {
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stderr.take() {
-          use std::io::Read;
-          let _ = pipe.read_to_string(&mut stderr);
-        }
         let tail: String = stderr.chars().rev().take(300).collect::<String>()
           .chars().rev().collect();
         Err(format!("ffmpeg exited {status}: {tail}"))
@@ -257,6 +293,8 @@ pub fn run_ffmpeg(args: &[String]) -> Result<(), String> {
     }
     Ok(None) => {
       let _ = child.kill();
+      let _ = child.wait();
+      let _ = collect_stderr(reader);
       Err("ffmpeg timed out".to_string())
     }
     Err(error) => Err(format!("ffmpeg wait failed: {error}")),
@@ -938,8 +976,33 @@ pub struct FaceScanResult {
   pub error: Option<String>,
 }
 
+/// A video hash becomes a path component (`faces/tmp/<hash>/…`), so it
+/// must be a plain alphanumeric token — anything else (separators, `..`)
+/// would escape the faces directory. Mirrors the media pipeline guard.
+pub(crate) fn validate_hash(hash: &str) -> Result<(), String> {
+  if !hash.is_empty() && hash.chars().all(|character| character.is_ascii_alphanumeric()) {
+    Ok(())
+  } else {
+    Err(format!("Invalid video hash: {hash:?}"))
+  }
+}
+
+/// Hard ceiling on sampled frames per video, whatever the settings say.
+const MAX_SAMPLE_FRAMES: i64 = 1200;
+
 fn sample_times(duration: f64, interval_sec: f64, max_frames: i64) -> Vec<f64> {
-  let count = 10.max(max_frames.min((duration / interval_sec).ceil() as i64));
+  // Crafted settings must not turn this into an unbounded allocation:
+  // a non-positive/non-finite interval falls back to the 30s default
+  // and the frame count is clamped.
+  let interval = if interval_sec.is_finite() && interval_sec > 0.0 {
+    interval_sec
+  } else {
+    30.0
+  };
+  let duration = if duration.is_finite() && duration > 0.0 { duration } else { 0.0 };
+  let count = 10
+    .max(max_frames.clamp(0, MAX_SAMPLE_FRAMES).min((duration / interval).ceil() as i64))
+    .min(MAX_SAMPLE_FRAMES);
   (0..count)
     .map(|i| (duration - 0.1).min(((i as f64 + 0.5) * duration) / count as f64))
     .collect()
@@ -995,20 +1058,31 @@ pub struct FaceEngine {
 }
 
 impl FaceEngine {
+  /// Create the engine, always returning the provider resolution —
+  /// including on failure, so the settings UI can show *why* no
+  /// provider could be loaded instead of a silent "ready".
   pub fn create(
     det_model_path: &Path,
     rec_model_path: &Path,
     rec_kind: &str,
     provider_setting: &str,
-  ) -> Result<FaceEngine, String> {
+  ) -> (Result<FaceEngine, String>, Value) {
     let mut factory = OrtSessionFactory::new(provider_setting);
-    let detector = Scrfd::create(det_model_path, &mut factory)?;
-    let recognizer = Recognizer::create(rec_model_path, rec_kind, &mut factory)?;
-    Ok(FaceEngine {
+    let detector = match Scrfd::create(det_model_path, &mut factory) {
+      Ok(detector) => detector,
+      Err(error) => return (Err(error), factory.provider_info()),
+    };
+    let recognizer = match Recognizer::create(rec_model_path, rec_kind, &mut factory) {
+      Ok(recognizer) => recognizer,
+      Err(error) => return (Err(error), factory.provider_info()),
+    };
+    let engine = FaceEngine {
       detector,
       recognizer,
       factory,
-    })
+    };
+    let info = engine.provider_info();
+    (Ok(engine), info)
   }
 
   /// Which execution provider the sessions actually run on (D9).
@@ -1021,6 +1095,7 @@ impl FaceEngine {
   /// result, while decode / inference exceptions propagate as Err (the
   /// worker turned them into an error result with frameCount 0).
   pub fn scan_video(&mut self, job: &FaceScanJob) -> Result<FaceScanResult, String> {
+    validate_hash(&job.hash)?;
     if !job.is_photo && job.duration <= 0.0 {
       return Ok(FaceScanResult {
         status: "error",
@@ -1182,14 +1257,21 @@ fn setting_f64(settings: &Value, key: &str, fallback: f64) -> f64 {
 /// Scan every not-yet-scanned element (scanVideoFaces in main-face.ts,
 /// with the engine shared across the pass). Returns the engine's
 /// provider info when an engine was created.
+/// Returns (provider info, whether the index changed). The changed
+/// flag lets the caller skip the full re-cluster + attributes pass
+/// when a scan found nothing new. Index writes are deferred and
+/// flushed every `FLUSH_EVERY_STORED` videos and at pass end, instead
+/// of a full serialize+rewrite per video.
 pub fn scan_missing_pass(
   settings: &Value,
   asset_folder: &Path,
   input_dirs: &Value,
   elements: &[Value],
-) -> Option<Value> {
+  app: Option<&tauri::AppHandle>,
+) -> (Option<Value>, bool) {
+  const FLUSH_EVERY_STORED: u64 = 25;
   if !setting_bool(settings, "enabled") {
-    return None;
+    return (None, false);
   }
   let status = crate::face::model_status(settings);
   if status["ready"] != Value::Bool(true) {
@@ -1197,21 +1279,53 @@ pub fn scan_missing_pass(
       "face scan skipped (models not placed): {}",
       status["modelsDir"].as_str().unwrap_or_default()
     );
-    return None;
+    return (None, false);
   }
-  let pack = settings
-    .get("modelPack")
-    .and_then(Value::as_str)
-    .unwrap_or("quality")
-    .to_string();
+  // Sanitized pack name (unknown values fall back to quality), the
+  // same resolution the model status uses — never the raw setting.
+  let pack = crate::face::pack_name(settings);
   let info = crate::face::pack_info(&pack);
   let models_dir = crate::face::face_models_root().join(&pack);
   let threshold = setting_f64(settings, "clusterThreshold", 0.5);
   let faces_dir = asset_folder.join("faces");
   let mut store = FaceStore::load(&faces_dir, info.model_id, threshold);
   let mut engine: Option<FaceEngine> = None;
+  let mut changed = false;
+  let mut stored_count: u64 = 0;
 
-  for element in elements {
+  // Progress + cancellation (the Electron queue reported
+  // `import-progress-update` with stage `scanningFaces` per video and
+  // died with its hub). Capture the background generation once: a
+  // cancel/hub switch invalidates it and the pass stops at the next
+  // element boundary.
+  use tauri::Manager;
+  let app_state = app.map(|handle| handle.state::<crate::state::VhaState>());
+  let generation = app_state.as_ref().map(|state| state.background_generation());
+  let total = elements.len();
+
+  for (position, element) in elements.iter().enumerate() {
+    if let (Some(state), Some(gen_value)) = (app_state.as_ref(), generation) {
+      if !state.background_work_is_current(gen_value) {
+        eprintln!("face scan cancelled (generation changed)");
+        if changed {
+          if let Err(flush_error) = store.flush_index() {
+            eprintln!("could not persist face index: {flush_error}");
+          }
+        }
+        return (engine.map(|engine| engine.provider_info()), changed);
+      }
+    }
+    if let Some(handle) = app {
+      use tauri::Emitter;
+      let _ = handle.emit(
+        "import-progress-update",
+        Value::Array(vec![
+          Value::from(position + 1),
+          Value::from(total),
+          Value::String("scanningFaces".to_string()),
+        ]),
+      );
+    }
     let Some(hash) = element.get("hash").and_then(Value::as_str) else {
       continue;
     };
@@ -1223,16 +1337,28 @@ pub fn scan_missing_pass(
       continue;
     }
     if engine.is_none() {
-      match FaceEngine::create(
+      let (created, provider_info) = FaceEngine::create(
         &models_dir.join(info.det_file),
         &models_dir.join(info.rec_file),
         if pack == "lvface" { "lvface" } else { "arcface" },
         &crate::face::normalize_provider(settings),
-      ) {
+      );
+      match created {
         Ok(created) => engine = Some(created),
         Err(error) => {
+          // Mirror the Electron worker: an engine load failure is a
+          // per-video scan error (visible in the UI), and the
+          // provider resolution still reaches the settings view.
           eprintln!("face engine unavailable: {error}");
-          return None;
+          if let Err(store_error) = store.set_video_error_deferred(hash, 0, &error) {
+            eprintln!("could not record face engine error: {store_error}");
+          } else {
+            changed = true;
+          }
+          if let Err(flush_error) = store.flush_index() {
+            eprintln!("could not persist face index: {flush_error}");
+          }
+          return (Some(provider_info), changed);
         }
       }
     }
@@ -1253,27 +1379,45 @@ pub fn scan_missing_pass(
     match engine.scan_video(&job) {
       Ok(result) => {
         let stored = if result.status == "error" {
-          store.set_video_error(
+          store.set_video_error_deferred(
             hash,
             result.frame_count,
             result.error.as_deref().unwrap_or("unknown error"),
           )
         } else {
-          store.set_video(hash, result.status, result.frame_count, &result.faces, None)
+          store.set_video_deferred(hash, result.status, result.frame_count, &result.faces, None)
         };
-        if let Err(error) = stored {
-          eprintln!("face scan result could not be stored for {hash}: {error}");
+        match stored {
+          Ok(()) => {
+            changed = true;
+            stored_count += 1;
+            if stored_count % FLUSH_EVERY_STORED == 0 {
+              if let Err(flush_error) = store.flush_index() {
+                eprintln!("could not persist face index: {flush_error}");
+              }
+            }
+          }
+          Err(error) => {
+            eprintln!("face scan result could not be stored for {hash}: {error}");
+          }
         }
       }
       Err(error) => {
         eprintln!("face scan failed for {hash}: {error}");
-        if let Err(store_error) = store.set_video_error(hash, 0, &error) {
+        if let Err(store_error) = store.set_video_error_deferred(hash, 0, &error) {
           eprintln!("could not record face scan error: {store_error}");
+        } else {
+          changed = true;
         }
       }
     }
   }
-  engine.map(|engine| engine.provider_info())
+  if changed {
+    if let Err(flush_error) = store.flush_index() {
+      eprintln!("could not persist face index at pass end: {flush_error}");
+    }
+  }
+  (engine.map(|engine| engine.provider_info()), changed)
 }
 
 /// Re-run the global clustering (reclusterFaces in main-face.ts).
@@ -1408,6 +1552,11 @@ pub fn attributes_pass(
   let faces_dir = store.faces_dir_path().to_path_buf();
   let tmp_dir = faces_dir.join("tmp").join("attributes");
   let _ = std::fs::create_dir_all(&tmp_dir);
+  // Bounded cache: a decoded 1280px frame is ~3-5 MB, so retaining
+  // every distinct sample frame for the whole pass (persons x samples)
+  // grows into gigabytes on large hubs. Evict (drop all) past the cap;
+  // same-video samples are usually consecutive, so hits mostly survive.
+  const MAX_CACHED_FRAMES: usize = 4;
   let mut frame_cache: HashMap<String, Option<RawImage>> = HashMap::new();
   let mut results: Vec<(String, Value)> = Vec::new();
   for (person_id, faces) in &job_persons {
@@ -1415,6 +1564,9 @@ pub fn attributes_pass(
     for sample in faces {
       let cache_key = format!("{}@{}", sample.video_path.display(), sample.t);
       if !frame_cache.contains_key(&cache_key) {
+        if frame_cache.len() >= MAX_CACHED_FRAMES {
+          frame_cache.clear();
+        }
         let frame_path = tmp_dir.join(format!("frame-{}.jpg", frame_cache.len()));
         let image = grab_frame_image(&sample.video_path, sample.t, &frame_path);
         frame_cache.insert(cache_key.clone(), image);
@@ -1450,10 +1602,13 @@ pub fn attributes_pass(
 // Background orchestration (the Electron face queue's drain behaviour)
 // ---------------------------------------------------------------------------
 
-/// Run the full post-scan sequence over a fresh store: re-clustering,
-/// then attributes, remembering the latest provider resolution in the
-/// app state and notifying the renderer (reclusterAfterScan +
-/// notifyFaceIndexUpdated in main-face.ts).
+/// Run the post-scan sequence over a fresh store: re-clustering, then
+/// attributes — but only when the scan actually changed the index
+/// (`changed`); an unchanged pass (e.g. a small import with nothing
+/// new to scan) must not re-pay full-library clustering and per-person
+/// frame extraction. Remembers the provider resolution, then notifies
+/// the renderer with an empty event (it re-requests the index itself,
+/// as on Electron) instead of shipping the whole payload twice.
 pub fn finish_face_pass(
   app: &tauri::AppHandle,
   settings: &Value,
@@ -1461,22 +1616,24 @@ pub fn finish_face_pass(
   input_dirs: &Value,
   elements: &[Value],
   scan_provider_info: Option<Value>,
+  changed: bool,
 ) {
   use tauri::{Emitter, Manager};
   let mut provider_info = scan_provider_info;
-  let mut store = crate::face::hub_store(asset_folder, settings);
-  recluster_pass(settings, &mut store);
-  let registry = registry_for(input_dirs, elements);
-  if let Some(info) = attributes_pass(settings, &mut store, &registry) {
-    provider_info = Some(info);
+  if changed {
+    let mut store = crate::face::hub_store(asset_folder, settings);
+    recluster_pass(settings, &mut store);
+    let registry = registry_for(input_dirs, elements);
+    if let Some(info) = attributes_pass(settings, &mut store, &registry) {
+      provider_info = Some(info);
+    }
   }
-  let payload = store.payload();
   if let Some(info) = provider_info {
     let _ = app
       .state::<crate::state::VhaState>()
       .set_face_provider_info(info);
   }
-  let _ = app.emit("face-index-updated", Value::Array(vec![payload]));
+  let _ = app.emit("face-index-updated", Value::Array(Vec::<Value>::new()));
 }
 
 /// Auto-scan hook for the media pipeline: after an import / thumbnail
@@ -1496,28 +1653,23 @@ pub fn auto_scan_hook(app: &tauri::AppHandle) {
   let Ok(Some(current)) = state.current_hub() else {
     return;
   };
-  let Ok(Some(vha_file)) = state.current_vha_file() else {
+  // Scan from the backend's live element snapshot (seeded on hub open,
+  // extended as the media pipeline discovers videos). Reading the .vha2
+  // from disk here used to miss every import since the last save.
+  let elements = state.media_elements().unwrap_or_default();
+  if elements.is_empty() {
     return;
-  };
+  }
   let app = app.clone();
+  let lock = state.face_work_lock();
   std::thread::spawn(move || {
-    let Ok(loaded) = crate::hub::load(&vha_file) else {
-      return;
-    };
-    let elements: Vec<Value> = loaded
-      .final_object
-      .get("images")
-      .and_then(Value::as_array)
-      .cloned()
-      .unwrap_or_default();
-    if elements.is_empty() {
-      return;
-    }
-    let provider_info = scan_missing_pass(
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (provider_info, changed) = scan_missing_pass(
       &settings,
       &current.asset_folder,
       &current.input_dirs,
       &elements,
+      Some(&app),
     );
     finish_face_pass(
       &app,
@@ -1526,6 +1678,7 @@ pub fn auto_scan_hook(app: &tauri::AppHandle) {
       &current.input_dirs,
       &elements,
       provider_info,
+      changed,
     );
   });
 }
@@ -1542,6 +1695,98 @@ pub fn auto_scan_hook(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// Manual probe (ignored by default): run the real engine over a
+  /// downloaded sample photo and verify scan -> deferred store ->
+  /// flush -> recluster end to end. Set PROBE_IMAGE (photo file),
+  /// PROBE_MODELS (dir with det_10g.onnx + w600k_r50.onnx),
+  /// ORT_DYLIB_PATH and VHA_FFMPEG_PATH, then:
+  ///   cargo test manual_probe_ -- --ignored --nocapture
+  #[test]
+  #[ignore]
+  fn manual_probe_with_downloaded_sample() {
+    let image = PathBuf::from(std::env::var("PROBE_IMAGE").expect("PROBE_IMAGE"));
+    let models = PathBuf::from(std::env::var("PROBE_MODELS").expect("PROBE_MODELS"));
+    let work = PathBuf::from(std::env::var("PROBE_WORK").unwrap_or_else(|_| {
+      std::env::temp_dir().join("vha-face-probe").to_string_lossy().into_owned()
+    }));
+    let faces_dir = work.join("faces");
+    let _ = std::fs::remove_dir_all(&faces_dir);
+
+    let (created, info) = FaceEngine::create(
+      &models.join("det_10g.onnx"),
+      &models.join("w600k_r50.onnx"),
+      "arcface",
+      "cpu",
+    );
+    let mut engine = created.expect("engine creation must succeed with downloaded models");
+    println!("provider info: {info}");
+
+    let job = FaceScanJob {
+      video_path: image,
+      duration: 0.0,
+      hash: "probe0001".to_string(),
+      faces_dir: faces_dir.clone(),
+      max_frames_per_video: 60,
+      sample_interval_sec: 30.0,
+      min_face_size_px: 40.0,
+      is_photo: true,
+    };
+    let result = engine.scan_video(&job).expect("photo scan");
+    println!("scan status={} frames={} faces={}", result.status, result.frame_count, result.faces.len());
+    assert_eq!(result.status, "done");
+    assert!(!result.faces.is_empty(), "sample photo must contain a detectable face");
+
+    let mut store = FaceStore::load(&faces_dir, "buffalo_l-r50", 0.5);
+    store
+      .set_video_deferred(&job.hash, result.status, result.frame_count, &result.faces, None)
+      .expect("deferred store");
+    assert!(!faces_dir.join("index.json").exists(), "deferred: not on disk yet");
+    store.flush_index().expect("flush");
+    assert!(faces_dir.join("index.json").is_file());
+
+    store.recluster(0.5).expect("recluster with downloaded embeddings");
+    let payload = store.payload();
+    println!("stats: {}", payload["stats"]);
+    assert_eq!(payload["stats"]["scannedVideos"], 1);
+    assert!(payload["stats"]["totalFaces"].as_u64().unwrap_or(0) >= 1);
+    assert!(payload["stats"]["totalPersons"].as_u64().unwrap_or(0) >= 1);
+  }
+
+  #[test]
+  fn frame_args_skip_seek_at_t_zero_for_still_images() {
+    let at_zero = face_frame_args(Path::new("photo.jpg"), 0.0, 1280, Path::new("out.jpg"));
+    assert!(!at_zero.iter().any(|arg| arg == "-ss"), "t=0 must not input-seek: {at_zero:?}");
+    assert_eq!(at_zero[0], "-y");
+    let seek = face_frame_args(Path::new("clip.mp4"), 12.5, 1280, Path::new("out.jpg"));
+    let ss_pos = seek.iter().position(|arg| arg == "-ss").expect("video sample seeks");
+    assert_eq!(seek[ss_pos + 1], "12.5");
+    assert!(ss_pos < seek.iter().position(|arg| arg == "-i").expect("input flag"));
+  }
+
+  #[test]
+  fn validate_hash_rejects_path_traversal_and_separators() {
+    assert!(validate_hash("abc123XYZ").is_ok());
+    assert!(validate_hash("../../x").is_err());
+    assert!(validate_hash("a/b").is_err());
+    assert!(validate_hash("a\\b").is_err());
+    assert!(validate_hash("").is_err());
+    assert!(validate_hash("..").is_err());
+    assert!(validate_hash("hash with space").is_err());
+  }
+
+  #[test]
+  fn sample_times_clamps_crafted_settings() {
+    // interval 0 must not divide into an unbounded frame count.
+    let zero_interval = sample_times(600.0, 0.0, 60);
+    assert!(zero_interval.len() <= 60, "got {}", zero_interval.len());
+    // An absurd maxFramesPerVideo is capped.
+    let huge_max = sample_times(3600.0, 1.0, i64::MAX);
+    assert!(huge_max.len() <= 1200, "got {}", huge_max.len());
+    // Normal settings keep the Electron behaviour.
+    assert_eq!(sample_times(300.0, 30.0, 60).len(), 10);
+    assert_eq!(sample_times(3600.0, 30.0, 60).len(), 60);
+  }
 
   fn spike_dir() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var("FACE_SPIKE_DIR").ok()?);
@@ -1658,6 +1903,9 @@ mod tests {
 
   /// End-to-end scan of a synthetic video (a looped golden still)
   /// through the whole pass pipeline: scan -> store -> recluster.
+  /// Unix-only: it symlinks spike models and steers the config home via
+  /// XDG_CONFIG_HOME, neither of which applies on Windows.
+  #[cfg(unix)]
   #[test]
   fn scan_pipeline_end_to_end() {
     let Some(spike) = spike_dir() else {
@@ -1714,7 +1962,8 @@ mod tests {
       "duration": 3, "inputSource": 0
     })];
 
-    let provider_info = scan_missing_pass(&settings, &asset_folder, &input_dirs, &elements);
+    let (provider_info, changed) = scan_missing_pass(&settings, &asset_folder, &input_dirs, &elements, None);
+    assert!(changed, "the synthetic element was scanned");
     let provider_info = provider_info.expect("engine ran");
     assert_eq!(provider_info["effective"], json!("cpu"));
 

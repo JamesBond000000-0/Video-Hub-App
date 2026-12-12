@@ -1,0 +1,68 @@
+name: Tauri check
+
+# Compile and test the Rust/Tauri tree on every push/PR — the release
+# workflow only builds on tauri-v* tags, which let Rust breakage
+# through unnoticed more than once.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            ffmpeg_triple: x86_64-pc-windows-msvc
+          - platform: ubuntu-22.04
+            ffmpeg_triple: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux system dependencies
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev patchelf file
+
+      - name: Install JS dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Fetch ONNX Runtime for the face engine
+        shell: bash
+        run: bash src-tauri/fetch-ort.sh
+
+      - name: Fetch ffmpeg/ffprobe sidecars
+        shell: bash
+        run: bash src-tauri/fetch-ffmpeg.sh ${{ matrix.platform == 'windows-latest' && 'windows' || 'linux' }} ${{ matrix.ffmpeg_triple }}
+
+      - name: Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Renderer production build
+        run: npm run build:renderer-prod

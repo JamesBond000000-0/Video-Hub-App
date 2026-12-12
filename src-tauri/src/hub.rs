@@ -385,11 +385,18 @@ pub fn video_path(source_folder: &Path, partial_path: &str, file_name: &str) -> 
   let mut path = source_folder.to_path_buf();
   for component in partial_path
     .split(|character| character == '/' || character == '\\')
-    .filter(|component| !component.is_empty())
+    // Hub data is not trusted with traversal: "." / ".." components
+    // must never step out of the source folder.
+    .filter(|component| !component.is_empty() && *component != "." && *component != "..")
   {
     path.push(component);
   }
-  path.push(file_name);
+  // Only the final component of file_name is a file name; anything
+  // path-like in it (separators, drive/root) is dropped, never pushed
+  // wholesale (PathBuf::push of an absolute path would replace ours).
+  if let Some(name) = std::path::Path::new(file_name).file_name() {
+    path.push(name);
+  }
   path
 }
 

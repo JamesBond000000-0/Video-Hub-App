@@ -2,7 +2,7 @@
 
 This repository contains an **experimental Tauri 2 runtime alongside Electron**. Electron is still the supported runtime and `npm start` / `npm run electron` are unchanged.
 
-> **Migration status: existing hubs can be restored and saved, and new hubs can be scanned and imported with external FFmpeg/FFprobe executables, but the runtime is not yet feature-complete.** Continuous folder watchers and several integrations still require Electron. Test Tauri with copies of important hubs until native cross-platform testing is complete.
+> **Migration status: existing hubs can be restored and saved, new hubs can be scanned and imported, photos can be imported, and face recognition (model downloads, scanning, clustering, persons editing) is ported. FFmpeg/FFprobe and ONNX Runtime are bundled as sidecars/resources (fetch them first, see below).** Still missing: continuous folder watching, the remote-control server, dragging videos out to other apps, and macOS signing/notarization. Test Tauri with copies of important hubs until native cross-platform testing is complete.
 
 ## Run the Tauri target
 
@@ -12,7 +12,14 @@ Install the JavaScript dependencies as usual:
 npm install --legacy-peer-deps
 ```
 
-Install Rust 1.90 or newer and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/), then run:
+Install Rust 1.90 or newer and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/), then fetch the bundled native libraries (required before any `tauri dev/build` or `cargo test` — the Tauri build script fails without them):
+
+```sh
+bash src-tauri/fetch-ort.sh      # ONNX Runtime -> src-tauri/resources/
+bash src-tauri/fetch-ffmpeg.sh   # ffmpeg/ffprobe -> src-tauri/binaries/
+```
+
+Then run:
 
 ```sh
 npm run tauri:dev
@@ -61,6 +68,9 @@ The bridge also tags and restores `Map` values because Electron IPC preserves th
 - `media.rs`: recursive scanning, FFprobe metadata, compatible hashing, and FFmpeg extraction jobs
 - `storage.rs`: tagged-Map conversion, backups, and atomic file replacement
 - `ipc.rs`: Electron-compatible channel routing and user-facing error events
+- `face.rs` / `face_cluster.rs` / `face_infer.rs`: face index store, clustering (TS-parity), and the ONNX engine (SCRFD + ArcFace/LVFace + GenderAge) with provider ladder
+- `model_download.rs`: one-click face model pack downloads (progress/cancel, integrity-checked)
+- `photo.rs`: photo import settings and extension handling
 
 ## Implemented
 
@@ -99,7 +109,7 @@ The bridge also tags and restores `Map` values because Electron IPC preserves th
 - Runs metadata and extraction sequentially, with timeouts and cancellation of the active child process
 - Invalidates old jobs when another hub is opened so late events cannot populate the wrong hub
 
-Tauri currently locates `ffmpeg` and `ffprobe` on `PATH`. Set `VHA_FFMPEG_PATH` and `VHA_FFPROBE_PATH` to override either executable. Automatic use of Electron's bundled binaries and Tauri bundle packaging are not implemented yet.
+Tauri bundles `ffmpeg`/`ffprobe` as `externalBin` sidecars (fetched by `fetch-ffmpeg.sh`) and ONNX Runtime as a bundle resource (`fetch-ort.sh`). Lookup order is `VHA_FFMPEG_PATH`/`VHA_FFPROBE_PATH` env override, then the bundled sidecar next to the app, then `PATH`.
 
 A source whose `watch` flag is enabled receives an initial scan when its hub opens, and manual rescans are supported. **Continuous filesystem watching is not implemented yet.**
 
@@ -112,39 +122,39 @@ A source whose `watch` flag is enabled receives an initial scan when its hub ope
 - Starts with an empty asset scope and grants only user-selected paths and each opened hub's `vha-<hubName>` media directory; it does not enable a blanket filesystem scope
 - Native close requests use Angular's save flow
 - Initial and subsequent OS theme changes use the existing dark-mode event
+- File deletion (trash/recycle bin, or permanent when requested), rename, playlist (`.pls`) creation, thumbnail replacement, and orphan-thumbnail cleanup
+- Preferred-player playback with timestamp/user arguments (spawned directly, no shell)
+- A restrictive CSP is set in `tauri.conf.json` (self + asset/blob/media sources; inline styles for Angular)
+
+### Face recognition and photos
+
+- One-click model pack downloads (quality/light/lvface) with progress, cancellation, size verification, and atomic extraction
+- Background face scanning after imports (`autoScanNew`) and on demand, with progress events; all face-store writes are serialized on one lock
+- Clustering, person rename/hide/merge/split/move, representative selection, and optional gender/age attributes
+- Photo import with EXIF-aware thumbnails/previews and a built-in viewer
 
 ## Still to migrate
 
-- Automatic FFmpeg/FFprobe bundle discovery and platform-specific packaging
-- Continuous folder watchers and native sleep prevention during long imports
-- File deletion/trash, rename, playlist creation, and thumbnail replacement/cleanup
-- Preferred-player command lines and timestamp arguments
-- Native drag-and-drop paths and dragging videos into external editors
-- Express/WebSocket remote-control server
-- Recent documents, single-instance/file-open behavior, shutdown notifications, window-state persistence, and Touch Bar
-- `.vha2` file associations and portable bundle variants
-- A restrictive CSP after WebView behavior has been tested with the asset protocol
+- Continuous folder watchers (watch sources get an initial scan only; the watch toggle is hidden under Tauri) and native sleep prevention during long imports
+- Native drag-and-drop file paths and dragging videos out to external editors (Electron `startDrag` has no WebView equivalent)
+- Express/WebSocket remote-control server (its Statistics section is hidden under Tauri)
+- Recent-documents jump-list clearing, single-instance/file-open behavior, shutdown notifications, window-state persistence, and Touch Bar
+- `.vha2` file associations, portable bundle variants, and macOS signing/notarization (test bundles are unsigned)
 - Windows, macOS, and Linux feature-parity testing before removing Electron
 
 ## Verification status
 
-The implemented source has **not yet passed native compilation or runtime testing**. The checks already performed are limited to the following:
+Verified (2026-12, branch `integration/tauri-face-recognition`):
 
-- `npm run check:tsc` completed successfully
-- `npm run build:renderer-prod` completed successfully, with the existing CommonJS optimization warnings
-- Rust sources were parsed for syntax ERROR nodes, but this is not a substitute for `cargo check`
-- JSON/TOML manifests, extension-list parity, whitespace, and Electron-compatible hash fixtures were checked
+- `cargo test` (src-tauri) passes on Windows/MSVC (27 tests) and runs in CI on push/PR (`.github/workflows/tauri-check.yml`)
+- `npm run build:renderer-prod` completes (existing CommonJS optimization warnings only)
+- Face-detection numeric parity against the TypeScript implementation is gated by the environment-gated golden test in `face_infer.rs` (needs `FACE_SPIKE_DIR` + models + ORT; see `docs/TAURI_FACE_PORT_DESIGN.md`)
 
-The following remain unverified:
+Still unverified / incomplete:
 
-- Rust compilation, unit tests, and Tauri command/event type checking with `cargo check` and `cargo test`
-- Native startup, window close/save, native dialogs, OS theme events, and `asset:` media display
-- Real FFprobe metadata and FFmpeg thumbnail/filmstrip/clip extraction
-- Cancellation and process cleanup with real child processes
-- Real-hub upgrades, rescanning, deletion detection, and save/backup behavior
-- Windows, macOS, and Linux behavior, including bundled applications and portable mode
-
-The current migration environment lacks Rust/Cargo, the Linux WebView dependencies (`webkit2gtk-4.1` and `rsvg2`), and FFmpeg/FFprobe executables. Consequently, the Rust tests included in the source have not been run, and no native media-import result is claimed.
+- Full native startup/dialog/asset-protocol exercise on macOS and Linux (CI compiles and tests there; interactive WebView behavior needs a local run)
+- Real-hub end-to-end upgrades and rescans on every platform with the packaged app
+- macOS Gatekeeper acceptance of unsigned test bundles
 
 ## Manual test checklist
 

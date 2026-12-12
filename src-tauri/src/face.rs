@@ -66,7 +66,7 @@ pub fn face_settings_with_defaults(saved: Option<&Value>) -> Value {
   settings
 }
 
-fn pack_name(settings: &Value) -> String {
+pub fn pack_name(settings: &Value) -> String {
   settings
     .get("modelPack")
     .and_then(Value::as_str)
@@ -333,33 +333,33 @@ impl FaceStore {
     &self.faces_dir
   }
 
-  /// One stored embedding (512 float32 at embeddingIdx * 2048). The TS
-  /// implementation throws on a missing/truncated file; callers there
-  /// treat that as a failed (re)clustering. Here a zero vector is
-  /// returned instead, which simply never matches any cluster.
-  pub fn read_embedding(&self, embedding_idx: i64) -> Vec<f32> {
+  /// One stored embedding (512 float32 at embeddingIdx * 2048). Like
+  /// the TS implementation, a missing/truncated file is an error: the
+  /// caller (re-clustering) aborts instead of building persons from
+  /// zero vectors, which would silently destroy the stored identities.
+  pub fn read_embedding(&self, embedding_idx: i64) -> Result<Vec<f32>, String> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut out = vec![0.0f32; EMBEDDING_DIM];
     if embedding_idx < 0 {
-      return out;
+      return Err(format!("Invalid embedding index {embedding_idx}"));
     }
-    let Ok(mut file) = fs::File::open(self.faces_dir.join("embeddings.bin")) else {
-      return out;
-    };
-    if file
-      .seek(SeekFrom::Start(embedding_idx as u64 * EMBEDDING_BYTES as u64))
-      .is_err()
-    {
-      return out;
-    }
+    let path = self.faces_dir.join("embeddings.bin");
+    let mut file = fs::File::open(&path)
+      .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let offset = (embedding_idx as u64)
+      .checked_mul(EMBEDDING_BYTES as u64)
+      .ok_or_else(|| format!("Embedding index {embedding_idx} is out of range"))?;
+    file
+      .seek(SeekFrom::Start(offset))
+      .map_err(|e| format!("Cannot seek in {}: {e}", path.display()))?;
     let mut buffer = vec![0u8; EMBEDDING_BYTES];
-    if file.read_exact(&mut buffer).is_err() {
-      return out;
-    }
+    file
+      .read_exact(&mut buffer)
+      .map_err(|e| format!("Cannot read embedding {embedding_idx} from {}: {e}", path.display()))?;
+    let mut out = vec![0.0f32; EMBEDDING_DIM];
     for i in 0..EMBEDDING_DIM {
       out[i] = f32::from_le_bytes(buffer[i * 4..i * 4 + 4].try_into().expect("4 bytes"));
     }
-    out
+    Ok(out)
   }
 
   pub fn payload(&self) -> Value {
@@ -492,7 +492,7 @@ impl FaceStore {
       &self.index,
       &|idx| self.read_embedding(idx),
       threshold,
-    );
+    )?;
     self.apply_clustering(&result, threshold)
   }
 
@@ -655,6 +655,7 @@ impl FaceStore {
   /// Persist one video's scan result (setVideo in TS): appends the
   /// embeddings to embeddings.bin, assigning each face its index, and
   /// rewrites index.json atomically.
+  #[allow(dead_code)] // kept as the single-video API (tests, future callers)
   pub fn set_video(
     &mut self,
     hash: &str,
@@ -662,6 +663,47 @@ impl FaceStore {
     frame_count: i64,
     faces: &[ScannedFace],
     error: Option<&str>,
+  ) -> Result<(), String> {
+    self.set_video_inner(hash, status, frame_count, faces, error, true)
+  }
+
+  /// Like `set_video` but without rewriting index.json: the scan pass
+  /// batches persistence (flush every K videos and at pass end)
+  /// instead of paying a full serialize+write per video (O(N²) I/O).
+  pub fn set_video_deferred(
+    &mut self,
+    hash: &str,
+    status: &str,
+    frame_count: i64,
+    faces: &[ScannedFace],
+    error: Option<&str>,
+  ) -> Result<(), String> {
+    self.set_video_inner(hash, status, frame_count, faces, error, false)
+  }
+
+  /// Deferred variant of `set_video_error` (see `set_video_deferred`).
+  pub fn set_video_error_deferred(
+    &mut self,
+    hash: &str,
+    frame_count: i64,
+    error: &str,
+  ) -> Result<(), String> {
+    self.set_video_deferred(hash, "error", frame_count, &[], Some(error))
+  }
+
+  /// Persist deferred index changes (see `set_video_deferred`).
+  pub fn flush_index(&mut self) -> Result<(), String> {
+    self.save_index()
+  }
+
+  fn set_video_inner(
+    &mut self,
+    hash: &str,
+    status: &str,
+    frame_count: i64,
+    faces: &[ScannedFace],
+    error: Option<&str>,
+    persist: bool,
   ) -> Result<(), String> {
     self.assert_writable()?;
     let mut records = Vec::with_capacity(faces.len());
@@ -707,10 +749,15 @@ impl FaceStore {
     if let Some(videos) = self.index.get_mut("videos").and_then(Value::as_object_mut) {
       videos.insert(hash.to_string(), entry);
     }
-    self.save_index()
+    if persist {
+      self.save_index()
+    } else {
+      Ok(())
+    }
   }
 
   /// Record a failed scan without embeddings (setVideoError in TS).
+  #[allow(dead_code)]
   pub fn set_video_error(
     &mut self,
     hash: &str,
@@ -864,8 +911,64 @@ mod tests {
     assert!(status["genderagePath"]
       .as_str()
       .expect("path")
+      .replace('\\', "/")
       .ends_with("quality/genderage.onnx"));
     fs::remove_dir_all(root).ok();
+  }
+
+  #[test]
+  fn deferred_set_video_does_not_touch_disk_until_flush() {
+    let dir = temp_dir("faces-deferred");
+    let mut store = FaceStore::load(&dir, "buffalo_l-r50", 0.5);
+    store
+      .set_video_deferred("hashA", "done", 1, &[], None)
+      .expect("deferred store");
+    assert!(!dir.join("index.json").exists(), "deferred write must not hit disk");
+    store.flush_index().expect("flush");
+    assert!(dir.join("index.json").exists(), "flush persists the index");
+    fs::remove_dir_all(dir).ok();
+  }
+
+  #[test]
+  fn read_embedding_missing_file_is_an_error() {
+    let dir = temp_dir("faces-no-embeddings");
+    let store = FaceStore::load(&dir, "buffalo_l-r50", 0.5);
+    assert!(store.read_embedding(0).is_err());
+    assert!(store.read_embedding(-1).is_err());
+    fs::remove_dir_all(dir).ok();
+  }
+
+  #[test]
+  fn recluster_with_missing_embeddings_preserves_the_index() {
+    let dir = temp_dir("faces-recluster-missing-bin");
+    let index = json!({
+      "version": 1,
+      "modelId": "buffalo_l-r50",
+      "clusterThreshold": 0.5,
+      "nextPersonSeq": 2,
+      "videos": {
+        "hashA": { "status": "done", "scannedAt": 1, "frameCount": 1, "faces": [
+          { "faceId": "hashA-0000", "groupId": 0, "personId": "p000001",
+            "embeddingIdx": 0, "quality": 0.9, "representative": true }
+        ] }
+      },
+      "persons": [
+        { "personId": "p000001", "name": "Alice",
+          "representativeFaceId": "hashA-0000", "videoHashes": ["hashA"],
+          "faceCount": 1, "hidden": false }
+      ]
+    });
+    fs::write(dir.join("index.json"), index.to_string()).expect("write index");
+    let mut store = FaceStore::load(&dir, "buffalo_l-r50", 0.5);
+    // embeddings.bin does not exist: re-clustering must fail, not
+    // silently rebuild persons from zero vectors.
+    assert!(store.recluster(0.5).is_err());
+    let on_disk: Value =
+      serde_json::from_str(&fs::read_to_string(dir.join("index.json")).expect("read index"))
+        .expect("parse index");
+    assert_eq!(on_disk["persons"][0]["name"], "Alice");
+    assert_eq!(on_disk["videos"]["hashA"]["faces"][0]["personId"], "p000001");
+    fs::remove_dir_all(dir).ok();
   }
 
   #[test]

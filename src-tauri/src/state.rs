@@ -25,6 +25,17 @@ pub struct VhaState {
   photo_settings: Mutex<Value>,
   model_download_cancel: Arc<AtomicBool>,
   model_download_running: Arc<AtomicBool>,
+  /// Serializes every face-store writer (scan passes, attributes,
+  /// re-clustering, person edits) so concurrent passes cannot race on
+  /// index.json / embeddings.bin. Long passes lock it on their worker
+  /// thread; edits lock it on a spawned thread, never on the IPC thread.
+  face_work_lock: Arc<Mutex<()>>,
+  /// The hub's image elements as known to the backend: seeded from the
+  /// hub file on open and updated as the media pipeline discovers
+  /// videos. The auto-scan hook scans from this snapshot instead of
+  /// re-reading the .vha2 on disk (which only holds saved state, so
+  /// freshly imported videos used to be invisible to it).
+  media_elements: Mutex<Vec<Value>>,
   face_provider_info: Mutex<Option<Value>>,
   current_hub: Mutex<Option<CurrentHub>>,
   system_messages: Mutex<Value>,
@@ -59,6 +70,8 @@ impl VhaState {
       photo_settings: Mutex::new(crate::photo::default_photo_settings()),
       model_download_cancel: Arc::new(AtomicBool::new(false)),
       model_download_running: Arc::new(AtomicBool::new(false)),
+      face_work_lock: Arc::new(Mutex::new(())),
+      media_elements: Mutex::new(Vec::new()),
       face_provider_info: Mutex::new(None),
       current_hub: Mutex::new(None),
       system_messages: Mutex::new(system_messages),
@@ -162,7 +175,20 @@ impl VhaState {
         target.insert(key.clone(), value.clone());
       }
     }
-    Ok(current.clone())
+    let merged = current.clone();
+    drop(current);
+    // A provider/pack change invalidates the stored resolution: the
+    // settings UI must not keep showing the previous provider.
+    let invalidates = patch
+      .as_object()
+      .map(|source| source.contains_key("provider") || source.contains_key("modelPack"))
+      .unwrap_or(false);
+    if invalidates {
+      if let Ok(mut info) = self.face_provider_info.lock() {
+        *info = None;
+      }
+    }
+    Ok(merged)
   }
 
   /// Start bookkeeping for a model download. Returns the cancel flag
@@ -185,6 +211,53 @@ impl VhaState {
 
   pub fn finish_model_download(&self) {
     self.model_download_running.store(false, Ordering::Relaxed);
+  }
+
+  /// The lock serializing all face-store writes (see the field doc).
+  /// Clone it into worker threads and lock it there.
+  pub fn face_work_lock(&self) -> Arc<Mutex<()>> {
+    self.face_work_lock.clone()
+  }
+
+  /// Replace the backend's known hub elements (hub open).
+  pub fn set_media_elements(&self, elements: &[Value]) -> Result<(), String> {
+    *self
+      .media_elements
+      .lock()
+      .map_err(|_| "Media element state is unavailable".to_string())? = elements.to_vec();
+    Ok(())
+  }
+
+  /// Record one newly discovered/exported element (upsert by hash) so
+  /// the face auto-scan sees imports before the hub file is next saved.
+  pub fn record_media_element(&self, element: Value) -> Result<(), String> {
+    let mut elements = self
+      .media_elements
+      .lock()
+      .map_err(|_| "Media element state is unavailable".to_string())?;
+    let hash = element.get("hash").and_then(Value::as_str).map(str::to_string);
+    if let Some(hash) = hash {
+      if let Some(existing) = elements
+        .iter_mut()
+        .find(|e| e.get("hash").and_then(Value::as_str) == Some(hash.as_str()))
+      {
+        *existing = element;
+        return Ok(());
+      }
+    }
+    elements.push(element);
+    Ok(())
+  }
+
+  /// Snapshot of the backend's known hub elements.
+  pub fn media_elements(&self) -> Result<Vec<Value>, String> {
+    Ok(
+      self
+        .media_elements
+        .lock()
+        .map_err(|_| "Media element state is unavailable".to_string())?
+        .clone(),
+    )
   }
 
   pub fn set_current_hub(&self, hub: CurrentHub) -> Result<(), String> {
@@ -341,6 +414,12 @@ impl VhaState {
     self.background_generation.load(Ordering::Acquire) == generation
   }
 
+  /// Snapshot of the current background generation (for long passes
+  /// that want to notice cancel/hub-switch between items).
+  pub fn background_generation(&self) -> u64 {
+    self.background_generation.load(Ordering::Acquire)
+  }
+
   pub fn mark_frontend_ready(&self) {
     self.frontend_ready.store(true, Ordering::Release);
   }
@@ -356,5 +435,20 @@ impl VhaState {
 
   pub fn ready_to_quit(&self) -> bool {
     self.ready_to_quit.load(Ordering::Acquire)
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn face_work_lock_excludes_concurrent_holders() {
+    let state = VhaState::new().expect("state");
+    let lock = state.face_work_lock();
+    let _guard = lock.lock().expect("first holder");
+    assert!(lock.try_lock().is_err(), "second holder must be excluded");
+    drop(_guard);
+    assert!(lock.try_lock().is_ok(), "lock frees after the holder drops");
   }
 }

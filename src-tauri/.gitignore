@@ -8,3 +8,12 @@
 /resources/*.dll
 /resources/*.so
 /resources/*.dylib
+/resources/libonnxruntime*
+
+# ffmpeg/ffprobe sidecars, fetched per platform by fetch-ffmpeg.sh
+# (named ffmpeg-<target-triple> as Tauri's externalBin expects).
+/binaries/ffmpeg-*
+/binaries/ffprobe-*
+
+# Stray face-model files must never be committed from the tree root.
+*.onnx

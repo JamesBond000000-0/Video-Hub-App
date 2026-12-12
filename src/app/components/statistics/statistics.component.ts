@@ -12,6 +12,8 @@ import type { ImageElement, ScreenshotSettings, InputSources } from '../../../..
 
 import { metaAppear, breadcrumbWordAppear } from '../../common/animations';
 
+import { isTauri } from '@tauri-apps/api/core';
+
 export interface ServerDetails {
   port: number;
   wifi: string;
@@ -75,6 +77,11 @@ export class StatisticsComponent implements OnInit, OnDestroy {
   selectedPort = 3000;
   serverInfo: ServerDetails;
   serverRunning = false;
+
+  // The remote-control server and folder watching have no Tauri port
+  // yet; their sections are hidden under Tauri instead of offering
+  // buttons that cannot work.
+  isTauriApp = isTauri();
 
   objectKeys = Object.keys; // to use in template
 

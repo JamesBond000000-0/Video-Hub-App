@@ -61,6 +61,10 @@ fn download_file(
 ) -> Result<(), String> {
   let client = reqwest::blocking::Client::builder()
     .user_agent("VideoHubApp/3 (face model download)")
+    // Bound connection stalls and (generously) the whole transfer so a
+    // wedged server cannot pin the single-flight download slot forever.
+    .connect_timeout(Duration::from_secs(20))
+    .timeout(Duration::from_secs(3600))
     .build()
     .map_err(|error| format!("Cannot create download client: {error}"))?;
   let mut response = client
@@ -86,7 +90,9 @@ fn download_file(
   };
 
   let mut received: u64 = 0;
-  let mut last_emit = Instant::now() - Duration::from_millis(500);
+  // Option instead of `Instant::now() - 500ms`, which can panic on a
+  // freshly booted machine (Instant subtraction underflow).
+  let mut last_emit: Option<Instant> = None;
   let mut buffer = vec![0u8; 256 * 1024];
   loop {
     if cancel.load(Ordering::Relaxed) {
@@ -106,10 +112,19 @@ fn download_file(
       return Err(format!("Cannot write {}: {error}", part_path.display()));
     }
     received += read as u64;
-    if last_emit.elapsed() >= Duration::from_millis(200) {
-      last_emit = Instant::now();
+    let due = last_emit
+      .map(|at| at.elapsed() >= Duration::from_millis(200))
+      .unwrap_or(true);
+    if due {
+      last_emit = Some(Instant::now());
       emit_progress(app, progress_payload(pack, "downloading", received, total, ""));
     }
+  }
+  if total > 0 && received != total {
+    cleanup(file);
+    return Err(format!(
+      "Download of {url} was incomplete: got {received} of {total} bytes"
+    ));
   }
   drop(file);
   fs::rename(&part_path, dest)
@@ -119,16 +134,27 @@ fn download_file(
 }
 
 /// Extract only the named entries (matched by file name) from a zip
-/// archive into `dest_dir`.
-fn extract_zip_entries(zip_path: &Path, dest_dir: &Path, wanted: &[&str]) -> Result<(), String> {
+/// archive into `dest_dir`. Each file is written to a temp sibling and
+/// renamed into place, so a failed/cancelled extraction never
+/// truncates a previously working model; all `wanted` files must be
+/// present afterwards.
+fn extract_zip_entries(
+  zip_path: &Path,
+  dest_dir: &Path,
+  wanted: &[&str],
+  cancel: &AtomicBool,
+) -> Result<(), String> {
   let file = fs::File::open(zip_path)
     .map_err(|error| format!("Cannot open {}: {error}", zip_path.display()))?;
   let mut archive = zip::ZipArchive::new(file)
     .map_err(|error| format!("Cannot read {} as a zip archive: {error}", zip_path.display()))?;
   fs::create_dir_all(dest_dir)
     .map_err(|error| format!("Cannot create {}: {error}", dest_dir.display()))?;
-  let mut extracted = 0;
+  let mut extracted: Vec<String> = Vec::new();
   for index in 0..archive.len() {
+    if cancel.load(Ordering::Relaxed) {
+      return Err("cancelled".to_string());
+    }
     let mut entry = archive
       .by_index(index)
       .map_err(|error| format!("Cannot read zip entry {index}: {error}"))?;
@@ -143,34 +169,49 @@ fn extract_zip_entries(zip_path: &Path, dest_dir: &Path, wanted: &[&str]) -> Res
       continue;
     }
     let out_path = dest_dir.join(&name);
-    let mut out = fs::File::create(&out_path)
-      .map_err(|error| format!("Cannot create {}: {error}", out_path.display()))?;
-    std::io::copy(&mut entry, &mut out)
-      .map_err(|error| format!("Cannot extract {name}: {error}"))?;
-    extracted += 1;
+    let tmp_path = dest_dir.join(format!(".tmp-{name}"));
+    {
+      let mut out = fs::File::create(&tmp_path)
+        .map_err(|error| format!("Cannot create {}: {error}", tmp_path.display()))?;
+      std::io::copy(&mut entry, &mut out)
+        .map_err(|error| format!("Cannot extract {name}: {error}"))?;
+    }
+    fs::rename(&tmp_path, &out_path)
+      .map_err(|error| format!("Cannot move {name} into place: {error}"))?;
+    extracted.push(name);
   }
-  if extracted == 0 {
+  let missing: Vec<&str> = wanted
+    .iter()
+    .filter(|name| !extracted.iter().any(|done| done == *name))
+    .copied()
+    .collect();
+  if !missing.is_empty() {
     return Err(format!(
-      "{} contains none of the expected model files",
-      zip_path.display()
+      "{} is missing expected model files: {}",
+      zip_path.display(),
+      missing.join(", ")
     ));
   }
   Ok(())
 }
 
-/// Download a buffalo pack zip and extract its model files.
+/// Download a buffalo pack zip and extract its model files into
+/// `models_root/<dest_pack>`. `label` is the pack name reported in
+/// progress events and may differ from the destination (the lvface
+/// flow downloads the quality zip but reports it under "lvface").
 fn download_buffalo_pack(
   app: &AppHandle,
-  pack: &str,
+  label: &str,
+  dest_pack: &str,
   url: &str,
   files: &[&str],
   models_root: &Path,
   cancel: &AtomicBool,
 ) -> Result<(), String> {
-  let temp_zip = models_root.join(format!(".download-{pack}.zip"));
-  let result = download_file(app, pack, url, &temp_zip, cancel).and_then(|()| {
-    emit_progress(app, progress_payload(pack, "extracting", 0, 0, ""));
-    extract_zip_entries(&temp_zip, &models_root.join(pack), files)
+  let temp_zip = models_root.join(format!(".download-{dest_pack}.zip"));
+  let result = download_file(app, label, url, &temp_zip, cancel).and_then(|()| {
+    emit_progress(app, progress_payload(label, "extracting", 0, 0, ""));
+    extract_zip_entries(&temp_zip, &models_root.join(dest_pack), files, cancel)
   });
   let _ = fs::remove_file(&temp_zip);
   result
@@ -190,7 +231,9 @@ fn ensure_lvface_detector(
   }
   let quality_det = models_root.join("quality").join(LVFACE_DET_FILE);
   if !quality_det.is_file() {
-    download_buffalo_pack(app, "lvface", BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel)?;
+    // The zip's files must land in quality/ (where the copy below
+    // reads det_10g.onnx from), while progress reports under lvface.
+    download_buffalo_pack(app, "lvface", "quality", BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel)?;
   }
   fs::create_dir_all(models_root.join("lvface"))
     .map_err(|error| format!("Cannot create lvface folder: {error}"))?;
@@ -212,8 +255,8 @@ pub fn run_download(
     .map_err(|error| format!("Cannot create {}: {error}", models_root.display()))?;
 
   match pack {
-    "quality" => download_buffalo_pack(app, pack, BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel)?,
-    "light" => download_buffalo_pack(app, pack, BUFFALO_SC_URL, &LIGHT_FILES, models_root, cancel)?,
+    "quality" => download_buffalo_pack(app, pack, pack, BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel)?,
+    "light" => download_buffalo_pack(app, pack, pack, BUFFALO_SC_URL, &LIGHT_FILES, models_root, cancel)?,
     "lvface" => {
       download_file(
         app,
@@ -279,7 +322,7 @@ mod tests {
       writer.finish().expect("finish zip");
     }
     let dest = root.join("light");
-    extract_zip_entries(&zip_path, &dest, &LIGHT_FILES).expect("extract");
+    extract_zip_entries(&zip_path, &dest, &LIGHT_FILES, &AtomicBool::new(false)).expect("extract");
     assert!(dest.join("det_500m.onnx").is_file());
     assert!(dest.join("w600k_mbf.onnx").is_file());
     assert!(!dest.join("unwanted.onnx").exists());
@@ -314,7 +357,7 @@ mod tests {
       .expect("body");
     assert!(bytes.len() > 10_000_000, "buffalo_sc.zip should be ~15 MB");
     fs::write(&zip_path, &bytes).expect("write zip");
-    extract_zip_entries(&zip_path, &root.join("light"), &LIGHT_FILES).expect("extract");
+    extract_zip_entries(&zip_path, &root.join("light"), &LIGHT_FILES, &AtomicBool::new(false)).expect("extract");
     assert!(root.join("light").join("det_500m.onnx").is_file());
     assert!(root.join("light").join("w600k_mbf.onnx").is_file());
     fs::remove_dir_all(root).expect("cleanup");

@@ -61,7 +61,7 @@
       </span>
     }
 
-    @if (!removeFoldersMode) {
+    @if (!removeFoldersMode && !isTauriApp) {
       <label
         class="switch"
         @metaAppear
@@ -134,7 +134,8 @@
 
   </span>
 
-  <!-- SERVER STUFF -->
+  <!-- SERVER STUFF (not ported to Tauri yet: hidden there) -->
+  @if (!isTauriApp) {
 
   <span class="stats-heading title sources server-title">{{ 'STATISTICS.server' | translate }}</span>
 
@@ -208,6 +209,7 @@
 
   </span>
 
+  }
 
   <!-- STATISTICS FOR THE HUB  -->
 

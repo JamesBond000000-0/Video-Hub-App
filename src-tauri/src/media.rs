@@ -49,14 +49,44 @@ struct MediaTools {
   ffprobe: PathBuf,
 }
 
+/// The ffmpeg executable the media pipeline uses (env override or
+/// PATH), exposed for one-off conversions outside the pipeline
+/// (thumbnail replacement in ipc.rs).
+pub(crate) fn ffmpeg_executable() -> PathBuf {
+  MediaTools::from_environment().ffmpeg
+}
+
+/// A bundled sidecar (Tauri `externalBin`: the triple suffix is
+/// stripped by the bundler, leaving `ffmpeg[.exe]` next to the app
+/// binary — or in `../Resources` inside a macOS app bundle).
+fn bundled_tool(name: &str) -> Option<PathBuf> {
+  let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+  let file_name = if cfg!(windows) {
+    format!("{name}.exe")
+  } else {
+    name.to_string()
+  };
+  for candidate in [
+    exe_dir.join(&file_name),
+    exe_dir.join("..").join("Resources").join(&file_name),
+  ] {
+    if candidate.is_file() {
+      return Some(candidate);
+    }
+  }
+  None
+}
+
 impl MediaTools {
   fn from_environment() -> Self {
     Self {
       ffmpeg: std::env::var_os("VHA_FFMPEG_PATH")
         .map(PathBuf::from)
+        .or_else(|| bundled_tool("ffmpeg"))
         .unwrap_or_else(|| PathBuf::from("ffmpeg")),
       ffprobe: std::env::var_os("VHA_FFPROBE_PATH")
         .map(PathBuf::from)
+        .or_else(|| bundled_tool("ffprobe"))
         .unwrap_or_else(|| PathBuf::from("ffprobe")),
     }
   }
@@ -1143,6 +1173,9 @@ fn run_scan_pipeline(
           return Ok(());
         }
         app.state::<VhaState>().add_known_path(video.full_path.clone())?;
+        // Publish the element to the backend snapshot the face
+        // auto-scan reads (the .vha2 on disk is only written later).
+        app.state::<VhaState>().record_media_element(element.clone())?;
         thumbnails.push(ExtractionItem {
           element,
           full_path: video.full_path,

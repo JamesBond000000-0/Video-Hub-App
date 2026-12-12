@@ -30,7 +30,7 @@ fi
 
 case "$platform" in
   windows)
-    curl -sL -o "$TMP/ort.zip" "$BASE/onnxruntime-win-x64-${ORT_VERSION}.zip"
+    curl -fsSL -o "$TMP/ort.zip" "$BASE/onnxruntime-win-x64-${ORT_VERSION}.zip"
     unzip -o -q "$TMP/ort.zip" -d "$TMP/ort"
     cp "$TMP/ort/onnxruntime-win-x64-${ORT_VERSION}/lib/onnxruntime.dll" resources/
     cp "$TMP/ort/onnxruntime-win-x64-${ORT_VERSION}/lib/onnxruntime_providers_shared.dll" resources/
@@ -43,13 +43,13 @@ case "$platform" in
     # Upstream ships only an arm64 package for 1.31.0; on Intel Macs the
     # library will not load and face features stay off (the app itself
     # is a universal binary and runs normally).
-    curl -sL -o "$TMP/ort.tgz" "$BASE/onnxruntime-osx-arm64-${ORT_VERSION}.tgz"
+    curl -fsSL -o "$TMP/ort.tgz" "$BASE/onnxruntime-osx-arm64-${ORT_VERSION}.tgz"
     tar -xzf "$TMP/ort.tgz" -C "$TMP"
     cp -L "$TMP/onnxruntime-osx-arm64-${ORT_VERSION}/lib/libonnxruntime.${ORT_VERSION}.dylib" \
       resources/libonnxruntime.dylib
     ;;
   linux)
-    curl -sL -o "$TMP/ort.tgz" "$BASE/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+    curl -fsSL -o "$TMP/ort.tgz" "$BASE/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
     tar -xzf "$TMP/ort.tgz" -C "$TMP"
     cp -L "$TMP/onnxruntime-linux-x64-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION}" \
       resources/libonnxruntime.so
