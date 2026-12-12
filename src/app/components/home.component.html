@@ -11,445 +11,445 @@
     [macVersion]="macVersion"
     [progressString]="progressString"
     [settingsButtons]="settingsButtons"
-   />
+    />
 
-@if (flickerReduceOverlay === true) {
-  <div
-    class="reduceFlicker"
-    @slowFadeOut
-  ></div>
-}
-
-<!-- Progress indicator - "Donut" -->
-@if (importStage !== 'done' && !settingsButtons['hideTop'].toggled) {
-  <div
-    class="cancel-progress"
-    @donutAppear
-  >
-    <span
-      (click)="cancelCurrentImport()"
-      [ngClass]="{ 'cancel-progress-dark': settingsButtons['darkMode'].toggled }"
-    >
-      {{ 'WIZARD.stopImport' | translate }}
-    </span>
-  </div>
-}
-
-@if (importStage !== 'done' && !settingsButtons['hideTop'].toggled) {
-  <app-donut
-    class="screenShotProgressPercent"
-    [percent]="extractionPercent"
-    [timeRemaining]="timeExtractionRemaining"
-    [darkMode]="settingsButtons['darkMode'].toggled"
-    @donutAppear
-   />
-}
-
-<!-- OVERLAY to cancel out right click modal -->
-@if (rightClickShowing) {
-  <div
-    class="click-away-overlay"
-    (click)="      rightClickShowing = false"
-    (contextmenu)="rightClickShowing = false"
-    @overlayAppear
-    >
-  </div>
-}
-
-<!-- OVERLAY to cancel out rename modal -->
-@if (renamingNow) {
-  <div
-    class="click-away-overlay disable-mouse-clicks"
-    @overlayAppear
-    >
-  </div>
-}
-
-<!-- OVERLAY to cancel out sheet display modal -->
-@if (sheetOverlayShowing) {
-  <div
-    class="click-away-overlay"
-    (click)="      sheetOverlayShowing = false;"
-    (contextmenu)="sheetOverlayShowing = false;"
-    @overlayAppear
-    >
-  </div>
-}
-
-<!-- ===========   RIGHT CLICK MODAL    =========== -->
-@if (rightClickShowing) {
-  <div
-    (click)="rightClickShowing = false"
-    [ngStyle]="{
-        top: rightClickPosition.y + 'px',
-        left: rightClickPosition.x + 'px'
-      }"
-    class="right-click-menu"
-    @rightClickAnimation
-  >
-    <ul @rightClickContentAnimation>
-      <li
-        (click)="renamingNow = true"
-        [ngClass]="{ 'right-click-disabled': !sourceFolderService.sourceFolderConnected[currentRightClickedItem.inputSource] }"
-      >
-                                                                {{ 'RIGHTCLICK.renameFile'  | translate }}</li>
-      <li (click)="showSimilarNow()">                           {{ 'RIGHTCLICK.showSimilar' | translate }}</li>
-      <li (click)="showOnlyThisFolderNow()">                    {{ 'RIGHTCLICK.viewFolder'  | translate }}</li>
-      <li
-        (click)="openContainingFolderNow()"
-        [ngClass]="{ 'right-click-disabled': !sourceFolderService.sourceFolderConnected[currentRightClickedItem.inputSource] }"
-      >
-                                                                {{ 'RIGHTCLICK.openFolder'  | translate }}</li>
-      <li (click)="openThumbnailSheet(currentRightClickedItem)">{{ 'RIGHTCLICK.sheetModal'  | translate }}</li>
-    @if (settingsButtons['showDeleteOption'].toggled) {
-      <li
-        (click)="deleteThisFile(currentRightClickedItem)"
-        class="right-click-delete"
-        [ngClass]="{ 'right-click-disabled': !sourceFolderService.sourceFolderConnected[currentRightClickedItem.inputSource] }"
-      >
-                                                                {{ 'RIGHTCLICK.delete'      | translate }}</li>
-    }
-    </ul>
-  </div>
-}
-
-  <!-- ===========   Thumbnail Sheet Display   =========== -->
-@if (sheetOverlayShowing) {
-  <app-thumbnail-sheet
-    (filterTag)="handleTagWordClicked($event.tag.name, $event.event)"
-    (openVideoAtTime)="handleClick($event, sheetItemToDisplay)"
-
-    [video]="sheetItemToDisplay"
-
-    [elHeight]="previewHeight"
-    [elWidth]="previewWidth"
-    [folderPath]="appState.selectedOutputFolder"
-    [hubName]="appState.hubName"
-    [imgHeight]="previewHeight"
-    [star]="sheetItemToDisplay.stars"
-
-    [settingsButtons]="settingsButtons"
-
-    [darkMode]="settingsButtons['darkMode'].toggled"
-    [hoverScrub]="settingsButtons['hoverScrub'].toggled"
-    [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-    [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
-    [showAutoFileTags]="settingsButtons['autoFileTags'].toggled"
-    [showAutoFolderTags]="settingsButtons['autoFolderTags'].toggled"
-    [showManualTags]="settingsButtons['manualTags'].toggled"
-    [showMeta]="settingsButtons['showMoreInfo'].toggled"
-    [showVideoNotes]="settingsButtons['showVideoNotes'].toggled"
-
-    [selectedSourceFolder]="sourceFolderService.selectedSourceFolder[sheetItemToDisplay.inputSource].path"
-    [renameResponse]="renameFileResponseBehaviorSubject"
-   />
-}
-
-<!-- ===========    RENAMING MODAL    =========== -->
-@if (renamingNow) {
-  <app-rename-modal
-    [ngClass]="{ 'rename-dark': settingsButtons['darkMode'].toggled }"
-    class="rename-popup"
-    @modalAnimation
-
-    (closeRename)="closeRename()"
-
-    [appState]="appState"
-    [basePath]="sourceFolderService.selectedSourceFolder[currentRightClickedItem.inputSource].path"
-    [currentRightClickedItem]="currentRightClickedItem"
-    [macVersion]="macVersion"
-    [settingsButtons]="settingsButtons"
-
-    [renameResponse]="renameFileResponseBehaviorSubject"
-   />
-}
-
-  <!-- ===========    PERSONS MODAL    =========== -->
-@if (personsViewOpen) {
-  <div
-    class="settings-modal"
-    @modalAnimation
-  >
-    <button
-      type="button"
-      (click)="personsViewOpen = false"
-      class="close-settings"
-      [attr.aria-label]="'SETTINGS.closeSettings' | translate"
-      title="{{ 'SETTINGS.closeSettings' | translate }}"
-    >
-      <app-icon class="close-modal-icon" [icon]="'icon-close'" />
-    </button>
-    <app-persons
-      (personClicked)="personFilterClicked($event)"
-      (scanRequested)="onFaceScanRequested()"
-
-      [attributesEnabled]="currentFaceSettings.attributesEnabled"
-      [darkMode]="settingsButtons['darkMode'].toggled"
-      [folderPath]="appState.selectedOutputFolder"
-      [hubName]="appState.hubName"
-      [openAtTimestamp]="settingsButtons['openAtTimestamp'].toggled"
-      [preferredVideoPlayer]="appState.preferredVideoPlayer"
-      [videoPlayerArgs]="appState.videoPlayerArgs"
-     />
-  </div>
-}
-
-<!-- ===========    PHOTO VIEWER    =========== -->
-@if (photoViewerItem) {
-  <app-photo-viewer
-    (closed)="closePhotoViewer()"
-    (navigate)="navigatePhotoViewer($event)"
-    (openExternally)="openPhotoExternally()"
-
-    [item]="photoViewerItem"
-    [folderPath]="appState.selectedOutputFolder"
-    [hubName]="appState.hubName"
-    [positionText]="photoViewerPositionText()"
-   />
-}
-
-  <!-- ===========    AUTO-GENERATED TAGS MODAL    =========== -->
-@if (settingsButtons['showTags'].toggled) {
-  <div
-    class="settings-modal"
-    @modalAnimation
-  >
-    <button
-      type="button"
-      (click)="toggleButton('showTags')"
-      class="close-settings"
-      [attr.aria-label]="'SETTINGS.closeSettings' | translate"
-      title="{{ 'SETTINGS.closeSettings' | translate }}"
-    >
-      <app-icon class="close-modal-icon" [icon]="'icon-close'" />
-    </button>
-    <app-tags-component [hubName]="appState.hubName" (tagClicked)="autoTagClicked($event)" />
-  </div>
-}
-
-  <!-- ==================================================== -->
-  <!-- ===========   SETTINGS / OPTIONS MODAL   =========== -->
-  <!-- ==================================================== -->
-
-  <!-- Clickable tabs -->
-
-@if (settingsModalOpen) {
-  <div
-    class="all-settings-tabs"
-    role="tablist"
-    [attr.aria-label]="'SETTINGS.tabMain' | translate"
-    (keydown)="onSettingsTabKeydown($event)"
-    @modalAnimation
-  >
-    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 0" [tabIndex]="settingTabToShow === 0 ? 0 : -1" (click)="settingTabToShow = 0" [ngClass]="{ 'active-tab': settingTabToShow === 0 }">
-      {{ 'SETTINGS.tabFilter'     | translate }}
-    </button>
-    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 1" [tabIndex]="settingTabToShow === 1 ? 0 : -1" (click)="settingTabToShow = 1" [ngClass]="{ 'active-tab': settingTabToShow === 1 }">
-      {{ 'SETTINGS.tabView'       | translate }}
-    </button>
-    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 2" [tabIndex]="settingTabToShow === 2 ? 0 : -1" (click)="settingTabToShow = 2" [ngClass]="{ 'active-tab': settingTabToShow === 2 }">
-      {{ 'SETTINGS.tabMain'       | translate }}
-    </button>
-    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 3" [tabIndex]="settingTabToShow === 3 ? 0 : -1" (click)="settingTabToShow = 3" [ngClass]="{ 'active-tab': settingTabToShow === 3 }">
-      {{ 'SETTINGS.tabCurrentHub' | translate }}
-    </button>
-    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 4" [tabIndex]="settingTabToShow === 4 ? 0 : -1" (click)="settingTabToShow = 4" [ngClass]="{ 'active-tab': settingTabToShow === 4 }">
-      {{ 'SETTINGS.tabShortcuts'  | translate }}
-    </button>
-  </div>
-
-  <div
-    class="settings-modal"
-    role="dialog"
-    aria-modal="true"
-    [attr.aria-label]="activeSettingsTabLabelKey() | translate"
-    (keydown.escape)="toggleSettings()"
-    @modalAnimation
-    #settingsModal
-  >
-
-    <!-- fade out & close button -->
-
-    <div class="modal-fade-out">
-      <button
-        type="button"
-        (click)="toggleSettings()"
-        class="close-settings close-settings-fade-out-override"
-        [attr.aria-label]="'SETTINGS.closeSettings' | translate"
-        title="{{ 'SETTINGS.closeSettings' | translate }}"
-      >
-        <app-icon class="close-modal-icon" [icon]="'icon-close'" />
-      </button>
-    </div>
-
-    <!-- BUTTONS -->
-
-    <app-settings
-      (changeLanguage)="changeLanguage($any($event))"
-      (checkForNewVersion)="checkForNewVersion()"
-      (chooseDefaultVideoPlayer)="chooseDefaultVideoPlayer()"
-      (decreaseZoomLevel)="decreaseZoomLevel()"
-      (goDownloadNewVersion)="goDownloadNewVersion()"
-      (increaseZoomLevel)="increaseZoomLevel()"
-      (openOnlineHelp)="openOnlineHelp()"
-      (resetZoomLevel)="resetZoomLevel()"
-      (scrollSettingsToTop)="scrollSettingsToTop()"
-      (toggleButton)="toggleButton($any($event))"
-      (toggleHideButton)="toggleHideButton($event)"
-      (faceSettingsChanged)="onFaceSettingsChanged()"
-      (faceDownloadRequested)="onFaceDownloadRequested()"
-      (faceDownloadCancelRequested)="faceService.cancelModelDownload()"
-      (photoSettingsChanged)="onPhotoSettingsChanged()"
-      (faceScanRequested)="onFaceScanRequested()"
-      (faceReclusterRequested)="onFaceReclusterRequested()"
-
-      [appState]="appState"
-      [demo]="demo"
-      [faceModelMismatch]="faceService.modelMismatch"
-      [faceModelStatus]="faceService.modelStatus"
-      [faceSettings]="currentFaceSettings"
-      [faceStats]="faceService.stats"
-      [faceDownloadProgress]="faceService.downloadProgress"
-      [faceDownloadAvailable]="isTauriApp"
-      [photoSettings]="currentPhotoSettings"
-      [latestVersionAvailable]="latestVersionAvailable"
-      [settingTabToShow]="settingTabToShow"
-      [settingsButtons]="settingsButtons"
-      [versionNumber]="versionNumber"
-     />
-
-    <!-- HUB STATISTICS / Current Hub Settings -->
-
-  @if (settingTabToShow == 3) {
-    <div class="shortcut-menu">
-      <app-statistics
-        (deleteInputSourceFiles)="deleteInputSourceFiles($event)"
-        (finalArrayNeedsSaving)="imageElementService.finalArrayNeedsSaving = true"
-        (startServerOnPort)="startServer($event)"
-
-        [appState]="appState"
-        [hubName]="appState.hubName"
-        [inputFolders]="sourceFolderService.selectedSourceFolder"
-        [numFolders]="appState.numOfFolders"
-        [pathToVhaFile]="appState.currentVhaFile"
-        [screenshotSettings]="currentScreenshotSettings"
-
-        [inputFolderChosen]="inputSorceChosenBehaviorSubject.asObservable()"
-        [numberScreenshotsDeleted]="numberScreenshotsDeletedBehaviorSubject.asObservable()"
-        [oldFolderReconnected]="oldFolderReconnectedBehaviorSubject.asObservable()"
-        [serverDetails]="serverDetailsBehaviorSubject.asObservable()"
-       />
-    </div>
-  }
-    <!-- KEYBOARD SHORTCUTS -->
-  @if (settingTabToShow == 4) {
-    <div class="shortcut-menu">
-      <app-shortcuts [macVersion]="macVersion" />
-    </div>
-  }
-  </div>
-}
-
-  <!-- END OF SETTINGS MODAL ------------------------------------------------------------------- -->
-
-@if (!settingsButtons['hideTop'].toggled) {
-  <header
-    class="top-of-buttons"
-    [ngClass]="{ 'top-of-buttons-dark-mode': settingsButtons['darkMode'].toggled }"
-    @topAnimation
-  >
-    <app-top-component
-      class="top-content-position"
-
-      [currentImageElement]="currentClickedItem"
-      [darkMode]="settingsButtons['darkMode'].toggled"
-      [fileString]="currentClickedItemName"
-      [folderPath]="appState.selectedOutputFolder"
-      [folderString]="currentPlayingFolder"
-      [hubName]="appState.hubName"
-
-      (onFileWordClicked)="handleFileWordClicked($event)"
-      (onFolderWordClicked)="handleFolderWordClicked($event)"
-      (onOpenDetails)="openThumbnailSheet($event)"
-      (onOpenInExplorer)="openInExplorer()"
-      (onPlayVideo)="openVideo($event, 0)"
-     />
-  </header>
-}
-
-  <div
-    class="window-content"
-    [ngStyle]="{
-      transform: appState.menuHidden ? 'translate(0, -32px)' : 'translate(0, 0)'
-    }"
-  >
-
-    <!-- ============================================== -->
-    <!-- =============        RIBBON        =========== -->
-    <!-- ============================================== -->
-
-    <div
-      class="all-settings"
-      [ngClass]="{
-        'all-settings-dark-mode': settingsButtons['darkMode'].toggled,
-        'all-settings-flat-icons': settingsButtons['flatIcons'].toggled
-      }"
-    >
-
-      <!-- ALL THE BUTTONS IN THE RIBBON -->
-      <app-ribbon
-        (toggleButton)="toggleButton($any($event))"
-        [appState]="appState"
-        [settingsButtonsGroups]="settingsButtonsGroups"
-        [settingsButtons]="settingsButtons"
-       />
-
-      <!-- GEAR BUTTON -->
+    @if (flickerReduceOverlay === true) {
       <div
-        (click)="toggleSettings()"
-        [ngClass]="{ gearButtonActive: settingsModalOpen }"
-        class="gearButton"
-        title="{{ 'SETTINGS.settings' | translate }}"
-      >
-        <app-icon [icon]="'icon-gear'" />
-      </div>
-    @if (importStage !== 'done' && settingsButtons['hideTop'].toggled) {
-      <div
-        class="scanning-indicator scanning-indicator-right"
-        title="{{ 'WIZARD.importInProgress' | translate }}"
+        class="reduceFlicker"
         @slowFadeOut
       ></div>
     }
 
-    </div>
+    <!-- Progress indicator - "Donut" -->
+    @if (importStage !== 'done' && !settingsButtons['hideTop'].toggled) {
+      <div
+        class="cancel-progress"
+        @donutAppear
+        >
+        <span
+          (click)="cancelCurrentImport()"
+          [ngClass]="{ 'cancel-progress-dark': settingsButtons['darkMode'].toggled }"
+          >
+          {{ 'WIZARD.stopImport' | translate }}
+        </span>
+      </div>
+    }
 
-    <div
-      (click)="toggleRibbon()"
-      class="hiding-settings-menu"
+    @if (importStage !== 'done' && !settingsButtons['hideTop'].toggled) {
+      <app-donut
+        class="screenShotProgressPercent"
+        [percent]="extractionPercent"
+        [timeRemaining]="timeExtractionRemaining"
+        [darkMode]="settingsButtons['darkMode'].toggled"
+        @donutAppear
+        />
+      }
+
+      <!-- OVERLAY to cancel out right click modal -->
+      @if (rightClickShowing) {
+        <div
+          class="click-away-overlay"
+          (click)="      rightClickShowing = false"
+          (contextmenu)="rightClickShowing = false"
+          @overlayAppear
+          >
+        </div>
+      }
+
+      <!-- OVERLAY to cancel out rename modal -->
+      @if (renamingNow) {
+        <div
+          class="click-away-overlay disable-mouse-clicks"
+          @overlayAppear
+          >
+        </div>
+      }
+
+      <!-- OVERLAY to cancel out sheet display modal -->
+      @if (sheetOverlayShowing) {
+        <div
+          class="click-away-overlay"
+          (click)="      sheetOverlayShowing = false;"
+          (contextmenu)="sheetOverlayShowing = false;"
+          @overlayAppear
+          >
+        </div>
+      }
+
+      <!-- ===========   RIGHT CLICK MODAL    =========== -->
+      @if (rightClickShowing) {
+        <div
+          (click)="rightClickShowing = false"
+    [ngStyle]="{
+        top: rightClickPosition.y + 'px',
+        left: rightClickPosition.x + 'px'
+      }"
+          class="right-click-menu"
+          @rightClickAnimation
+          >
+          <ul @rightClickContentAnimation>
+            <li
+              (click)="renamingNow = true"
+              [ngClass]="{ 'right-click-disabled': !sourceFolderService.sourceFolderConnected[currentRightClickedItem.inputSource] }"
+              >
+            {{ 'RIGHTCLICK.renameFile'  | translate }}</li>
+            <li (click)="showSimilarNow()">                           {{ 'RIGHTCLICK.showSimilar' | translate }}</li>
+            <li (click)="showOnlyThisFolderNow()">                    {{ 'RIGHTCLICK.viewFolder'  | translate }}</li>
+            <li
+              (click)="openContainingFolderNow()"
+              [ngClass]="{ 'right-click-disabled': !sourceFolderService.sourceFolderConnected[currentRightClickedItem.inputSource] }"
+              >
+            {{ 'RIGHTCLICK.openFolder'  | translate }}</li>
+            <li (click)="openThumbnailSheet(currentRightClickedItem)">{{ 'RIGHTCLICK.sheetModal'  | translate }}</li>
+            @if (settingsButtons['showDeleteOption'].toggled) {
+              <li
+                (click)="deleteThisFile(currentRightClickedItem)"
+                class="right-click-delete"
+                [ngClass]="{ 'right-click-disabled': !sourceFolderService.sourceFolderConnected[currentRightClickedItem.inputSource] }"
+                >
+              {{ 'RIGHTCLICK.delete'      | translate }}</li>
+            }
+          </ul>
+        </div>
+      }
+
+      <!-- ===========   Thumbnail Sheet Display   =========== -->
+      @if (sheetOverlayShowing) {
+        <app-thumbnail-sheet
+          (filterTag)="handleTagWordClicked($event.tag.name, $event.event)"
+          (openVideoAtTime)="handleClick($event, sheetItemToDisplay)"
+
+          [video]="sheetItemToDisplay"
+
+          [elHeight]="previewHeight"
+          [elWidth]="previewWidth"
+          [folderPath]="appState.selectedOutputFolder"
+          [hubName]="appState.hubName"
+          [imgHeight]="previewHeight"
+          [star]="sheetItemToDisplay.stars"
+
+          [settingsButtons]="settingsButtons"
+
+          [darkMode]="settingsButtons['darkMode'].toggled"
+          [hoverScrub]="settingsButtons['hoverScrub'].toggled"
+          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+          [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
+          [showAutoFileTags]="settingsButtons['autoFileTags'].toggled"
+          [showAutoFolderTags]="settingsButtons['autoFolderTags'].toggled"
+          [showManualTags]="settingsButtons['manualTags'].toggled"
+          [showMeta]="settingsButtons['showMoreInfo'].toggled"
+          [showVideoNotes]="settingsButtons['showVideoNotes'].toggled"
+
+          [selectedSourceFolder]="sourceFolderService.selectedSourceFolder[sheetItemToDisplay.inputSource].path"
+          [renameResponse]="renameFileResponseBehaviorSubject"
+          />
+        }
+
+        <!-- ===========    RENAMING MODAL    =========== -->
+        @if (renamingNow) {
+          <app-rename-modal
+            [ngClass]="{ 'rename-dark': settingsButtons['darkMode'].toggled }"
+            class="rename-popup"
+            @modalAnimation
+
+            (closeRename)="closeRename()"
+
+            [appState]="appState"
+            [basePath]="sourceFolderService.selectedSourceFolder[currentRightClickedItem.inputSource].path"
+            [currentRightClickedItem]="currentRightClickedItem"
+            [macVersion]="macVersion"
+            [settingsButtons]="settingsButtons"
+
+            [renameResponse]="renameFileResponseBehaviorSubject"
+            />
+          }
+
+          <!-- ===========    PERSONS MODAL    =========== -->
+          @if (personsViewOpen) {
+            <div
+              class="settings-modal"
+              @modalAnimation
+              >
+              <button
+                type="button"
+                (click)="personsViewOpen = false"
+                class="close-settings"
+                [attr.aria-label]="'SETTINGS.closeSettings' | translate"
+                title="{{ 'SETTINGS.closeSettings' | translate }}"
+                >
+                <app-icon class="close-modal-icon" [icon]="'icon-close'" />
+              </button>
+              <app-persons
+                (personClicked)="personFilterClicked($event)"
+                (scanRequested)="onFaceScanRequested()"
+
+                [attributesEnabled]="currentFaceSettings.attributesEnabled"
+                [darkMode]="settingsButtons['darkMode'].toggled"
+                [folderPath]="appState.selectedOutputFolder"
+                [hubName]="appState.hubName"
+                [openAtTimestamp]="settingsButtons['openAtTimestamp'].toggled"
+                [preferredVideoPlayer]="appState.preferredVideoPlayer"
+                [videoPlayerArgs]="appState.videoPlayerArgs"
+                />
+              </div>
+            }
+
+            <!-- ===========    PHOTO VIEWER    =========== -->
+            @if (photoViewerItem) {
+              <app-photo-viewer
+                (closed)="closePhotoViewer()"
+                (navigate)="navigatePhotoViewer($event)"
+                (openExternally)="openPhotoExternally()"
+
+                [item]="photoViewerItem"
+                [folderPath]="appState.selectedOutputFolder"
+                [hubName]="appState.hubName"
+                [positionText]="photoViewerPositionText()"
+                />
+              }
+
+              <!-- ===========    AUTO-GENERATED TAGS MODAL    =========== -->
+              @if (settingsButtons['showTags'].toggled) {
+                <div
+                  class="settings-modal"
+                  @modalAnimation
+                  >
+                  <button
+                    type="button"
+                    (click)="toggleButton('showTags')"
+                    class="close-settings"
+                    [attr.aria-label]="'SETTINGS.closeSettings' | translate"
+                    title="{{ 'SETTINGS.closeSettings' | translate }}"
+                    >
+                    <app-icon class="close-modal-icon" [icon]="'icon-close'" />
+                  </button>
+                  <app-tags-component [hubName]="appState.hubName" (tagClicked)="autoTagClicked($event)" />
+                </div>
+              }
+
+              <!-- ==================================================== -->
+              <!-- ===========   SETTINGS / OPTIONS MODAL   =========== -->
+              <!-- ==================================================== -->
+
+              <!-- Clickable tabs -->
+
+              @if (settingsModalOpen) {
+                <div
+                  class="all-settings-tabs"
+                  role="tablist"
+                  [attr.aria-label]="'SETTINGS.tabMain' | translate"
+                  (keydown)="onSettingsTabKeydown($event)"
+                  @modalAnimation
+                  >
+                  <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 0" [tabIndex]="settingTabToShow === 0 ? 0 : -1" (click)="settingTabToShow = 0" [ngClass]="{ 'active-tab': settingTabToShow === 0 }">
+                    {{ 'SETTINGS.tabFilter'     | translate }}
+                  </button>
+                  <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 1" [tabIndex]="settingTabToShow === 1 ? 0 : -1" (click)="settingTabToShow = 1" [ngClass]="{ 'active-tab': settingTabToShow === 1 }">
+                    {{ 'SETTINGS.tabView'       | translate }}
+                  </button>
+                  <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 2" [tabIndex]="settingTabToShow === 2 ? 0 : -1" (click)="settingTabToShow = 2" [ngClass]="{ 'active-tab': settingTabToShow === 2 }">
+                    {{ 'SETTINGS.tabMain'       | translate }}
+                  </button>
+                  <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 3" [tabIndex]="settingTabToShow === 3 ? 0 : -1" (click)="settingTabToShow = 3" [ngClass]="{ 'active-tab': settingTabToShow === 3 }">
+                    {{ 'SETTINGS.tabCurrentHub' | translate }}
+                  </button>
+                  <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 4" [tabIndex]="settingTabToShow === 4 ? 0 : -1" (click)="settingTabToShow = 4" [ngClass]="{ 'active-tab': settingTabToShow === 4 }">
+                    {{ 'SETTINGS.tabShortcuts'  | translate }}
+                  </button>
+                </div>
+
+                <div
+                  class="settings-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  [attr.aria-label]="activeSettingsTabLabelKey() | translate"
+                  (keydown.escape)="toggleSettings()"
+                  @modalAnimation
+                  #settingsModal
+                  >
+
+                  <!-- fade out & close button -->
+
+                  <div class="modal-fade-out">
+                    <button
+                      type="button"
+                      (click)="toggleSettings()"
+                      class="close-settings close-settings-fade-out-override"
+                      [attr.aria-label]="'SETTINGS.closeSettings' | translate"
+                      title="{{ 'SETTINGS.closeSettings' | translate }}"
+                      >
+                      <app-icon class="close-modal-icon" [icon]="'icon-close'" />
+                    </button>
+                  </div>
+
+                  <!-- BUTTONS -->
+
+                  <app-settings
+                    (changeLanguage)="changeLanguage($any($event))"
+                    (checkForNewVersion)="checkForNewVersion()"
+                    (chooseDefaultVideoPlayer)="chooseDefaultVideoPlayer()"
+                    (decreaseZoomLevel)="decreaseZoomLevel()"
+                    (goDownloadNewVersion)="goDownloadNewVersion()"
+                    (increaseZoomLevel)="increaseZoomLevel()"
+                    (openOnlineHelp)="openOnlineHelp()"
+                    (resetZoomLevel)="resetZoomLevel()"
+                    (scrollSettingsToTop)="scrollSettingsToTop()"
+                    (toggleButton)="toggleButton($any($event))"
+                    (toggleHideButton)="toggleHideButton($event)"
+                    (faceSettingsChanged)="onFaceSettingsChanged()"
+                    (faceDownloadRequested)="onFaceDownloadRequested()"
+                    (faceDownloadCancelRequested)="faceService.cancelModelDownload()"
+                    (photoSettingsChanged)="onPhotoSettingsChanged()"
+                    (faceScanRequested)="onFaceScanRequested()"
+                    (faceReclusterRequested)="onFaceReclusterRequested()"
+
+                    [appState]="appState"
+                    [demo]="demo"
+                    [faceModelMismatch]="faceService.modelMismatch"
+                    [faceModelStatus]="faceService.modelStatus"
+                    [faceSettings]="currentFaceSettings"
+                    [faceStats]="faceService.stats"
+                    [faceDownloadProgress]="faceService.downloadProgress"
+                    [faceDownloadAvailable]="isTauriApp"
+                    [photoSettings]="currentPhotoSettings"
+                    [latestVersionAvailable]="latestVersionAvailable"
+                    [settingTabToShow]="settingTabToShow"
+                    [settingsButtons]="settingsButtons"
+                    [versionNumber]="versionNumber"
+                    />
+
+                    <!-- HUB STATISTICS / Current Hub Settings -->
+
+                    @if (settingTabToShow == 3) {
+                      <div class="shortcut-menu">
+                        <app-statistics
+                          (deleteInputSourceFiles)="deleteInputSourceFiles($event)"
+                          (finalArrayNeedsSaving)="imageElementService.finalArrayNeedsSaving = true"
+                          (startServerOnPort)="startServer($event)"
+
+                          [appState]="appState"
+                          [hubName]="appState.hubName"
+                          [inputFolders]="sourceFolderService.selectedSourceFolder"
+                          [numFolders]="appState.numOfFolders"
+                          [pathToVhaFile]="appState.currentVhaFile"
+                          [screenshotSettings]="currentScreenshotSettings"
+
+                          [inputFolderChosen]="inputSorceChosenBehaviorSubject.asObservable()"
+                          [numberScreenshotsDeleted]="numberScreenshotsDeletedBehaviorSubject.asObservable()"
+                          [oldFolderReconnected]="oldFolderReconnectedBehaviorSubject.asObservable()"
+                          [serverDetails]="serverDetailsBehaviorSubject.asObservable()"
+                          />
+                        </div>
+                      }
+                      <!-- KEYBOARD SHORTCUTS -->
+                      @if (settingTabToShow == 4) {
+                        <div class="shortcut-menu">
+                          <app-shortcuts [macVersion]="macVersion" />
+                        </div>
+                      }
+                    </div>
+                  }
+
+                  <!-- END OF SETTINGS MODAL ------------------------------------------------------------------- -->
+
+                  @if (!settingsButtons['hideTop'].toggled) {
+                    <header
+                      class="top-of-buttons"
+                      [ngClass]="{ 'top-of-buttons-dark-mode': settingsButtons['darkMode'].toggled }"
+                      @topAnimation
+                      >
+                      <app-top-component
+                        class="top-content-position"
+
+                        [currentImageElement]="currentClickedItem"
+                        [darkMode]="settingsButtons['darkMode'].toggled"
+                        [fileString]="currentClickedItemName"
+                        [folderPath]="appState.selectedOutputFolder"
+                        [folderString]="currentPlayingFolder"
+                        [hubName]="appState.hubName"
+
+                        (onFileWordClicked)="handleFileWordClicked($event)"
+                        (onFolderWordClicked)="handleFolderWordClicked($event)"
+                        (onOpenDetails)="openThumbnailSheet($event)"
+                        (onOpenInExplorer)="openInExplorer()"
+                        (onPlayVideo)="openVideo($event, 0)"
+                        />
+                      </header>
+                    }
+
+                    <div
+                      class="window-content"
+    [ngStyle]="{
+      transform: appState.menuHidden ? 'translate(0, -32px)' : 'translate(0, 0)'
+    }"
+                      >
+
+                      <!-- ============================================== -->
+                      <!-- =============        RIBBON        =========== -->
+                      <!-- ============================================== -->
+
+                      <div
+                        class="all-settings"
+      [ngClass]="{
+        'all-settings-dark-mode': settingsButtons['darkMode'].toggled,
+        'all-settings-flat-icons': settingsButtons['flatIcons'].toggled
+      }"
+                        >
+
+                        <!-- ALL THE BUTTONS IN THE RIBBON -->
+                        <app-ribbon
+                          (toggleButton)="toggleButton($any($event))"
+                          [appState]="appState"
+                          [settingsButtonsGroups]="settingsButtonsGroups"
+                          [settingsButtons]="settingsButtons"
+                          />
+
+                          <!-- GEAR BUTTON -->
+                          <div
+                            (click)="toggleSettings()"
+                            [ngClass]="{ gearButtonActive: settingsModalOpen }"
+                            class="gearButton"
+                            title="{{ 'SETTINGS.settings' | translate }}"
+                            >
+                            <app-icon [icon]="'icon-gear'" />
+                          </div>
+                          @if (importStage !== 'done' && settingsButtons['hideTop'].toggled) {
+                            <div
+                              class="scanning-indicator scanning-indicator-right"
+                              title="{{ 'WIZARD.importInProgress' | translate }}"
+                              @slowFadeOut
+                            ></div>
+                          }
+
+                        </div>
+
+                        <div
+                          (click)="toggleRibbon()"
+                          class="hiding-settings-menu"
       [ngClass]="{
           flipped: !appState.menuHidden,
           'hiding-settings-menu-dark': settingsButtons['darkMode'].toggled
         }"
-    >
-      <app-icon class="mini-chevron" [icon]="'icon-chevron-down-mini'" />
-    </div>
+                          >
+                          <app-icon class="mini-chevron" [icon]="'icon-chevron-down-mini'" />
+                        </div>
 
-    <!-- BREADCRUMBS -->
-    <app-breadcrumbs
-      (breadcrumbHomeIconClick)="breadcrumbHomeIconClick()"
-      (handleBbreadcrumbClicked)="handleBbreadcrumbClicked($event)"
+                        <!-- BREADCRUMBS -->
+                        <app-breadcrumbs
+                          (breadcrumbHomeIconClick)="breadcrumbHomeIconClick()"
+                          (handleBbreadcrumbClicked)="handleBbreadcrumbClicked($event)"
 
-      [appState]="appState"
-      [folderViewNavigationPath]="folderViewNavigationPath"
-      [settingsButtons]="settingsButtons"
-     />
+                          [appState]="appState"
+                          [folderViewNavigationPath]="folderViewNavigationPath"
+                          [settingsButtons]="settingsButtons"
+                          />
 
-    <!-- ============================================== -->
-    <!-- ===========         SIDEBAR        =========== -->
-    <!-- ============================================== -->
+                          <!-- ============================================== -->
+                          <!-- ===========         SIDEBAR        =========== -->
+                          <!-- ============================================== -->
 
-    <div
-      class="sidebar"
+                          <div
+                            class="sidebar"
       [ngClass]="{
           'sidebar-hidden': settingsButtons['hideSidebar'].toggled,
           'sidebar-dark-mode': settingsButtons['darkMode'].toggled
@@ -467,422 +467,423 @@
                             )
                       ) + 'px)'
         }"
-      #searchRef
-    >
+                            #searchRef
+                            >
 
-      <div class="filtering-total">
+                            <div class="filtering-total">
 
-      @if (!allFinishedScanning() || importStage === 'importingMeta') {
-        <div
-          class="scanning-indicator"
-          title="{{ 'SIDEBAR.scanInProgress' | translate }}"
-          @slowFadeOut
-        ></div>
-      }
+                              @if (!allFinishedScanning() || importStage === 'importingMeta') {
+                                <div
+                                  class="scanning-indicator"
+                                  title="{{ 'SIDEBAR.scanInProgress' | translate }}"
+                                  @slowFadeOut
+                                ></div>
+                              }
 
-      @if (appState.numOfFolders !== 0) {
+                              @if (appState.numOfFolders !== 0) {
 
-        <div class="container-icon-total">
-          <app-icon [icon]="'icon-folder-blank'"></app-icon>
-        </div>
+                                <div class="container-icon-total">
+                                  <app-icon [icon]="'icon-folder-blank'"></app-icon>
+                                </div>
 
-        {{ appState.numOfFolders | number }}
+                                {{ appState.numOfFolders | number }}
 
-      }
+                              }
 
-        <div class="container-icon-total">
-          <app-icon [icon]="'icon-video-blank'"></app-icon>
-        </div>
+                              <div class="container-icon-total">
+                                <app-icon [icon]="'icon-video-blank'"></app-icon>
+                              </div>
 
-        {{ (imageElementService.imageElements | deleteFilePipe : deletePipeTrigger()).length | number }}
+                              {{ (imageElementService.imageElements | deleteFilePipe : deletePipeTrigger()).length | number }}
 
-      </div>
+                            </div>
 
-      <!-- Regular search boxes / filters -->
-      <app-search-boxes
-        (checkTagTypeahead)="checkTagTypeahead($event)"
-        (onBackspace)="onBackspace($event.word, $event.index)"
-        (onEnterKey)="onEnterKey($event.word, $event.index)"
-        (removeThisFilter)="removeThisFilter($event.item, $event.origin)"
-        (typeaheadTabPressed)="typeaheadTabPressed($event)"
+                            <!-- Regular search boxes / filters -->
+                            <app-search-boxes
+                              (checkTagTypeahead)="checkTagTypeahead($event)"
+                              (onBackspace)="onBackspace($event.word, $event.index)"
+                              (onEnterKey)="onEnterKey($event.word, $event.index)"
+                              (removeThisFilter)="removeThisFilter($event.item, $event.origin)"
+                              (typeaheadTabPressed)="typeaheadTabPressed($event)"
 
-        [filters]="filters"
-        [settingsButtons]="settingsButtons"
-        [tagTypeAhead]="tagTypeAhead"
-       />
+                              [filters]="filters"
+                              [settingsButtons]="settingsButtons"
+                              [tagTypeAhead]="tagTypeAhead"
+                              />
 
-      <!-- magic search -->
-    @if (settingsButtons['magic'].toggled) {
-      <div @filterItemAppear>
-        <app-icon
-          class="input-icon"
-          [icon]="settingsButtons['magic'].iconName"
-          title="{{ settingsButtons['magic'].moreInfo | translate }}"
-        />
-        <input
-          #magicSearch
-          (keydown.escape)="magicSearchString = ''"
-          [(ngModel)]="magicSearchString"
-          [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
-          type="text"
-          class="filter-general input-filter"
-          placeholder="{{ 'SIDEBAR.magic' | translate }}"
-        >
-        <div class="filtered-words">
-        @if (magicSearchString !== '') {
-          <span
-            (click)="magicSearchString = ''"
-            [ngStyle]="{ background: '#aaffaa' }"
-            class="search-or-tag-general search-word"
-          >
-            {{ magicSearchString }}
-          </span>
-        }
-        </div>
-      </div>
-    }
+                              <!-- magic search -->
+                              @if (settingsButtons['magic'].toggled) {
+                                <div @filterItemAppear>
+                                  <app-icon
+                                    class="input-icon"
+                                    [icon]="settingsButtons['magic'].iconName"
+                                    title="{{ settingsButtons['magic'].moreInfo | translate }}"
+                                    />
+                                    <input
+                                      #magicSearch
+                                      (keydown.escape)="magicSearchString = ''"
+                                      [(ngModel)]="magicSearchString"
+                                      [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
+                                      type="text"
+                                      class="filter-general input-filter"
+                                      placeholder="{{ 'SIDEBAR.magic' | translate }}"
+                                      >
+                                      <div class="filtered-words">
+                                        @if (magicSearchString !== '') {
+                                          <span
+                                            (click)="magicSearchString = ''"
+                                            [ngStyle]="{ background: '#aaffaa' }"
+                                            class="search-or-tag-general search-word"
+                                            >
+                                            {{ magicSearchString }}
+                                          </span>
+                                        }
+                                      </div>
+                                    </div>
+                                  }
 
-    <!-- regex search -->
-    @if (settingsButtons['regex'].toggled) {
-      <div @filterItemAppear>
-        <app-icon
-        class="input-icon"
-        [icon]="settingsButtons['regex'].iconName"
-        title="{{ settingsButtons['regex'].moreInfo | translate }}"
-      />
-        <input
-          #regexSearch
-          (keydown.escape)="regexSearchString = ''"
-          [(ngModel)]="regexSearchString"
-          [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
-          type="text"
-          class="filter-general input-filter"
-          placeholder="{{ 'SIDEBAR.regex' | translate }}"
-        >
-        <div class="filtered-words">
-        @if (regexSearchString !== '') {
-          <span
-            (click)="regexSearchString = ''"
-            [ngStyle]="{ background: '#aaffaa' }"
-            class="search-or-tag-general search-word"
-            [attr.title]="regexError ? ( 'SIDEBAR.invalidRegex' | translate ) : ''"
-            [ngClass]="{ 'regex-error': regexError }"
-          >
-            {{ regexSearchString }}
-          </span>
-        }
-        </div>
-      </div>
-    }
+                                  <!-- regex search -->
+                                  @if (settingsButtons['regex'].toggled) {
+                                    <div @filterItemAppear>
+                                      <app-icon
+                                        class="input-icon"
+                                        [icon]="settingsButtons['regex'].iconName"
+                                        title="{{ settingsButtons['regex'].moreInfo | translate }}"
+                                        />
+                                        <input
+                                          #regexSearch
+                                          (keydown.escape)="regexSearchString = ''"
+                                          [(ngModel)]="regexSearchString"
+                                          [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
+                                          type="text"
+                                          class="filter-general input-filter"
+                                          placeholder="{{ 'SIDEBAR.regex' | translate }}"
+                                          >
+                                          <div class="filtered-words">
+                                            @if (regexSearchString !== '') {
+                                              <span
+                                                (click)="regexSearchString = ''"
+                                                [ngStyle]="{ background: '#aaffaa' }"
+                                                class="search-or-tag-general search-word"
+                                                [attr.title]="regexError ? ( 'SIDEBAR.invalidRegex' | translate ) : ''"
+                                                [ngClass]="{ 'regex-error': regexError }"
+                                                >
+                                                {{ regexSearchString }}
+                                              </span>
+                                            }
+                                          </div>
+                                        </div>
+                                      }
 
-      <!-- fuzzy search -->
-    @if (settingsButtons['fuzzy'].toggled) {
-      <div @filterItemAppear>
-        <app-icon
-          class="input-icon"
-          [icon]="settingsButtons['fuzzy'].iconName"
-          title="{{ settingsButtons['fuzzy'].moreInfo | translate }}"
-        />
-        <input
-          #fuzzySearch
-          (keydown.escape)="fuzzySearchString = ''"
-          [(ngModel)]="fuzzySearchString"
-          [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
-          type="text"
-          class="filter-general input-filter"
-          placeholder="{{ 'SIDEBAR.fuzzy' | translate }}"
-        >
-        <div class="filtered-words">
-        @if (fuzzySearchString !== '' && fuzzySearchString.length > 2) {
-          <span
-            (click)="fuzzySearchString = ''"
-            [ngStyle]="{ background: '#aaffaa' }"
-            class="search-or-tag-general search-word"
-          >
-            {{ fuzzySearchString }}
-          </span>
-        }
-        </div>
-      </div>
-    }
+                                      <!-- fuzzy search -->
+                                      @if (settingsButtons['fuzzy'].toggled) {
+                                        <div @filterItemAppear>
+                                          <app-icon
+                                            class="input-icon"
+                                            [icon]="settingsButtons['fuzzy'].iconName"
+                                            title="{{ settingsButtons['fuzzy'].moreInfo | translate }}"
+                                            />
+                                            <input
+                                              #fuzzySearch
+                                              (keydown.escape)="fuzzySearchString = ''"
+                                              [(ngModel)]="fuzzySearchString"
+                                              [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
+                                              type="text"
+                                              class="filter-general input-filter"
+                                              placeholder="{{ 'SIDEBAR.fuzzy' | translate }}"
+                                              >
+                                              <div class="filtered-words">
+                                                @if (fuzzySearchString !== '' && fuzzySearchString.length > 2) {
+                                                  <span
+                                                    (click)="fuzzySearchString = ''"
+                                                    [ngStyle]="{ background: '#aaffaa' }"
+                                                    class="search-or-tag-general search-word"
+                                                    >
+                                                    {{ fuzzySearchString }}
+                                                  </span>
+                                                }
+                                              </div>
+                                            </div>
+                                          }
 
-      <!-- starts-with search -->
-    @if (settingsButtons['startsWith'].toggled) {
-      <div @filterItemAppear>
-        <app-icon
-          class="input-icon"
-          [icon]="settingsButtons['startsWith'].iconName"
-          title="{{ settingsButtons['startsWith'].moreInfo | translate }}"
-        />
-        <input
-          #startsWithSearch
-          (keydown.escape)="startsWithSearchString = ''"
-          [(ngModel)]="startsWithSearchString"
-          [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
-          type="text"
-          class="filter-general input-filter"
-          placeholder="{{ 'SIDEBAR.startsWith' | translate }}"
-        />
-        <div class="filtered-words">
-          <span
-            *ngIf="startsWithSearchString !== ''"
-            (click)="startsWithSearchString = ''"
-            [ngStyle]="{ background: '#aaffaa' }"
-            class="search-or-tag-general search-word"
-          >
-            {{ startsWithSearchString }}
-          </span>
-        </div>
-      </div>
-    }
+                                          <!-- starts-with search -->
+                                          @if (settingsButtons['startsWith'].toggled) {
+                                            <div @filterItemAppear>
+                                              <app-icon
+                                                class="input-icon"
+                                                [icon]="settingsButtons['startsWith'].iconName"
+                                                title="{{ settingsButtons['startsWith'].moreInfo | translate }}"
+                                                />
+                                                <input
+                                                  #startsWithSearch
+                                                  (keydown.escape)="startsWithSearchString = ''"
+                                                  [(ngModel)]="startsWithSearchString"
+                                                  [ngStyle]="{ color: settingsButtons['darkMode'].toggled ? 'white' : 'black' }"
+                                                  type="text"
+                                                  class="filter-general input-filter"
+                                                  placeholder="{{ 'SIDEBAR.startsWith' | translate }}"
+                                                  />
+                                                  <div class="filtered-words">
+                                                    @if (startsWithSearchString !== '') {
+                                                      <span
+                                                        (click)="startsWithSearchString = ''"
+                                                        [ngStyle]="{ background: '#aaffaa' }"
+                                                        class="search-or-tag-general search-word"
+                                                        >
+                                                        {{ startsWithSearchString }}
+                                                      </span>
+                                                    }
+                                                  </div>
+                                                </div>
+                                              }
 
-      <!-- durationFilter -->
-    @if (settingsButtons['durationFilter'].toggled) {
-      <div class="slider-container" @sliderAppear>
-        <app-slider-filter
-          (newSliderFilterSelected)="newLengthFilterSelected($event)"
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [labelFormatPipe]="'lengthPipe'"
-          [maximumValue]="durationOutlierCutoff"
-          [minimumValue]="0"
-          [lengthFilter]="true"
-          [steps]="50"
-         />
-      </div>
-    }
+                                              <!-- durationFilter -->
+                                              @if (settingsButtons['durationFilter'].toggled) {
+                                                <div class="slider-container" @sliderAppear>
+                                                  <app-slider-filter
+                                                    (newSliderFilterSelected)="newLengthFilterSelected($event)"
+                                                    [darkMode]="settingsButtons['darkMode'].toggled"
+                                                    [labelFormatPipe]="'lengthPipe'"
+                                                    [maximumValue]="durationOutlierCutoff"
+                                                    [minimumValue]="0"
+                                                    [lengthFilter]="true"
+                                                    [steps]="50"
+                                                    />
+                                                  </div>
+                                                }
 
-      <!-- sizeFilter -->
-    @if (settingsButtons['sizeFilter'].toggled) {
-      <div class="slider-container" @sliderAppear>
-        <app-slider-filter
-          (newSliderFilterSelected)="newSizeFilterSelected($event)"
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [labelFormatPipe]="'fileSizePipe'"
-          [maximumValue]="sizeOutlierCutoff"
-          [minimumValue]="0"
-          [sizeFilter]="true"
-          [steps]="50"
-         />
-      </div>
-    }
+                                                <!-- sizeFilter -->
+                                                @if (settingsButtons['sizeFilter'].toggled) {
+                                                  <div class="slider-container" @sliderAppear>
+                                                    <app-slider-filter
+                                                      (newSliderFilterSelected)="newSizeFilterSelected($event)"
+                                                      [darkMode]="settingsButtons['darkMode'].toggled"
+                                                      [labelFormatPipe]="'fileSizePipe'"
+                                                      [maximumValue]="sizeOutlierCutoff"
+                                                      [minimumValue]="0"
+                                                      [sizeFilter]="true"
+                                                      [steps]="50"
+                                                      />
+                                                    </div>
+                                                  }
 
-      <!-- timesPlayedFilter -->
-    @if (settingsButtons['timesPlayedFilter'].toggled) {
-      <div class="slider-container" @sliderAppear>
-        <app-slider-filter
-          (newSliderFilterSelected)="newTimesPlayedFilterSelected($event)"
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [labelFormatPipe]="'timesPlayedPipe'"
-          [maximumValue]="timesPlayedCutoff"
-          [minimumValue]="-1"
-          [timesPlayed]="true"
-          [steps]="50"
-         />
-      </div>
-    }
+                                                  <!-- timesPlayedFilter -->
+                                                  @if (settingsButtons['timesPlayedFilter'].toggled) {
+                                                    <div class="slider-container" @sliderAppear>
+                                                      <app-slider-filter
+                                                        (newSliderFilterSelected)="newTimesPlayedFilterSelected($event)"
+                                                        [darkMode]="settingsButtons['darkMode'].toggled"
+                                                        [labelFormatPipe]="'timesPlayedPipe'"
+                                                        [maximumValue]="timesPlayedCutoff"
+                                                        [minimumValue]="-1"
+                                                        [timesPlayed]="true"
+                                                        [steps]="50"
+                                                        />
+                                                      </div>
+                                                    }
 
-      <!-- yearFilter -->
-    @if (settingsButtons['yearFilter'].toggled) {
-      <div class="slider-container" @sliderAppear>
-        <app-slider-filter
-            (newSliderFilterSelected)="newYearFilterSelected($event)"
-            [darkMode]="settingsButtons['darkMode'].toggled"
-            [labelFormatPipe]="'yearPipe'"
-            [maximumValue]="yearCutoff"
-            [minimumValue]="yearMinCutoff"
-            [yearFilter]="true"
-            [steps]="50"
-         />
-      </div>
-    }
+                                                    <!-- yearFilter -->
+                                                    @if (settingsButtons['yearFilter'].toggled) {
+                                                      <div class="slider-container" @sliderAppear>
+                                                        <app-slider-filter
+                                                          (newSliderFilterSelected)="newYearFilterSelected($event)"
+                                                          [darkMode]="settingsButtons['darkMode'].toggled"
+                                                          [labelFormatPipe]="'yearPipe'"
+                                                          [maximumValue]="yearCutoff"
+                                                          [minimumValue]="yearMinCutoff"
+                                                          [yearFilter]="true"
+                                                          [steps]="50"
+                                                          />
+                                                        </div>
+                                                      }
 
-    <!-- resolution filter & its frequency histogram -->
-    @if (settingsButtons['resolutionFilter'].toggled) {
-      <div class="slider-container" @sliderAppear>
-      <app-resolution-filter
-        (newResFilterSelected)="newResFilterSelected($event)"
-        [freqLeftBound]="freqLeftBound"
-        [freqRightBound]="freqRightBound"
-        [resolutionFreqArr]="resolutionFreqArr"
-        [resolutionNames]="resolutionNames"
-        [settingsButtons]="settingsButtons"
-       />
-      </div>
-    }
+                                                      <!-- resolution filter & its frequency histogram -->
+                                                      @if (settingsButtons['resolutionFilter'].toggled) {
+                                                        <div class="slider-container" @sliderAppear>
+                                                          <app-resolution-filter
+                                                            (newResFilterSelected)="newResFilterSelected($event)"
+                                                            [freqLeftBound]="freqLeftBound"
+                                                            [freqRightBound]="freqRightBound"
+                                                            [resolutionFreqArr]="resolutionFreqArr"
+                                                            [resolutionNames]="resolutionNames"
+                                                            [settingsButtons]="settingsButtons"
+                                                            />
+                                                          </div>
+                                                        }
 
-      <!-- star filter & its frequency histogram -->
-    @if (settingsButtons['starFilter'].toggled) {
-      <div class="slider-container" @sliderAppear>
-      <app-star-filter
-        (newStarFilterSelected)="newStarFilterSelected($event)"
-        [settingsButtons]="settingsButtons"
-        [starRatingFreqArr]="starRatingFreqArr"
-        [starLeftBound]="starLeftBound"
-        [starRightBound]="starRightBound"
-        [starRatingNames]="starRatingNames"
-       />
-      </div>
-    }
+                                                        <!-- star filter & its frequency histogram -->
+                                                        @if (settingsButtons['starFilter'].toggled) {
+                                                          <div class="slider-container" @sliderAppear>
+                                                            <app-star-filter
+                                                              (newStarFilterSelected)="newStarFilterSelected($event)"
+                                                              [settingsButtons]="settingsButtons"
+                                                              [starRatingFreqArr]="starRatingFreqArr"
+                                                              [starLeftBound]="starLeftBound"
+                                                              [starRightBound]="starRightBound"
+                                                              [starRatingNames]="starRatingNames"
+                                                              />
+                                                            </div>
+                                                          }
 
-      <!-- Lev Distance -->
-    @if (showSimilar) {
-      <div class="lev-distance">
-        <span class="lev-description">
-          {{ 'SIDEBAR.similarTo' | translate }}
-        </span>
-        <span class="search-or-tag-general search-word" (click)="showSimilar = false">
-          {{ findMostSimilar }}
-        </span>
-      </div>
-    }
+                                                          <!-- Lev Distance -->
+                                                          @if (showSimilar) {
+                                                            <div class="lev-distance">
+                                                              <span class="lev-description">
+                                                                {{ 'SIDEBAR.similarTo' | translate }}
+                                                              </span>
+                                                              <span class="search-or-tag-general search-word" (click)="showSimilar = false">
+                                                                {{ findMostSimilar }}
+                                                              </span>
+                                                            </div>
+                                                          }
 
-      <!-- Playlist only view -->
-    @if (settingsButtons['showOnlyPlaylist'].toggled) {
-      <div class="lev-distance">
-        <span
-          class="search-or-tag-general search-word"
-          (click)="settingsButtons['showOnlyPlaylist'].toggled = false"
-        >
-          {{ 'SIDEBAR.playlistShowingOnly' | translate }}
-        </span>
+                                                          <!-- Playlist only view -->
+                                                          @if (settingsButtons['showOnlyPlaylist'].toggled) {
+                                                            <div class="lev-distance">
+                                                              <span
+                                                                class="search-or-tag-general search-word"
+                                                                (click)="settingsButtons['showOnlyPlaylist'].toggled = false"
+                                                                >
+                                                                {{ 'SIDEBAR.playlistShowingOnly' | translate }}
+                                                              </span>
 
-        <span
-          class="delete-playlist"
-          (click)="emptyPlaylist()"
-          title="{{ 'SIDEBAR.playlistRemoveAll' | translate }}"
-        >
-          ✕
-        </span>
-      </div>
-    }
+                                                              <span
+                                                                class="delete-playlist"
+                                                                (click)="emptyPlaylist()"
+                                                                title="{{ 'SIDEBAR.playlistRemoveAll' | translate }}"
+                                                                >
+                                                                ✕
+                                                              </span>
+                                                            </div>
+                                                          }
 
-      <!-- Favorites only view -->
-    @if (settingsButtons['showOnlyFavorites'].toggled) {
-      <div class="lev-distance">
-        <span
-          class="search-or-tag-general search-word"
-          (click)="settingsButtons['showOnlyFavorites'].toggled = false"
-        >
-          {{ 'SIDEBAR.favoritesShowingOnly' | translate }}
-        </span>
-      </div>
-    }
+                                                          <!-- Favorites only view -->
+                                                          @if (settingsButtons['showOnlyFavorites'].toggled) {
+                                                            <div class="lev-distance">
+                                                              <span
+                                                                class="search-or-tag-general search-word"
+                                                                (click)="settingsButtons['showOnlyFavorites'].toggled = false"
+                                                                >
+                                                                {{ 'SIDEBAR.favoritesShowingOnly' | translate }}
+                                                              </span>
+                                                            </div>
+                                                          }
 
-      <!-- Duplicates -->
-    @if (settingsButtons['duplicateLength'].toggled
-      || settingsButtons['duplicateSize'].toggled
-      || settingsButtons['duplicateHash'].toggled) {
-      <div
-        class="lev-distance"
-      >
-        <span class="lev-description">
-          {{ 'SIDEBAR.duplicate' | translate }}
-        </span>
-      @if (settingsButtons['duplicateLength'].toggled) {
-        <span
-          class="search-or-tag-general search-word on-new-line"
-          (click)="settingsButtons['duplicateLength'].toggled = false"
-        >
-          {{ 'SIDEBAR.dupeByLength' | translate }}
-        </span>
-      }
-      @if (settingsButtons['duplicateSize'].toggled) {
-        <span
-          class="search-or-tag-general search-word on-new-line"
-          (click)="settingsButtons['duplicateSize'].toggled = false"
-        >
-          {{ 'SIDEBAR.dupeBySize' | translate }}
-        </span>
-      }
-      @if (settingsButtons['duplicateHash'].toggled) {
-        <span
-          class="search-or-tag-general search-word on-new-line"
-          (click)="settingsButtons['duplicateHash'].toggled = false"
-        >
-          {{ 'SIDEBAR.dupeByHash' | translate }}
-        </span>
-      }
-      </div>
-    }
+                                                          <!-- Duplicates -->
+                                                          @if (settingsButtons['duplicateLength'].toggled
+                                                            || settingsButtons['duplicateSize'].toggled
+                                                            || settingsButtons['duplicateHash'].toggled) {
+                                                            <div
+                                                              class="lev-distance"
+                                                              >
+                                                              <span class="lev-description">
+                                                                {{ 'SIDEBAR.duplicate' | translate }}
+                                                              </span>
+                                                              @if (settingsButtons['duplicateLength'].toggled) {
+                                                                <span
+                                                                  class="search-or-tag-general search-word on-new-line"
+                                                                  (click)="settingsButtons['duplicateLength'].toggled = false"
+                                                                  >
+                                                                  {{ 'SIDEBAR.dupeByLength' | translate }}
+                                                                </span>
+                                                              }
+                                                              @if (settingsButtons['duplicateSize'].toggled) {
+                                                                <span
+                                                                  class="search-or-tag-general search-word on-new-line"
+                                                                  (click)="settingsButtons['duplicateSize'].toggled = false"
+                                                                  >
+                                                                  {{ 'SIDEBAR.dupeBySize' | translate }}
+                                                                </span>
+                                                              }
+                                                              @if (settingsButtons['duplicateHash'].toggled) {
+                                                                <span
+                                                                  class="search-or-tag-general search-word on-new-line"
+                                                                  (click)="settingsButtons['duplicateHash'].toggled = false"
+                                                                  >
+                                                                  {{ 'SIDEBAR.dupeByHash' | translate }}
+                                                                </span>
+                                                              }
+                                                            </div>
+                                                          }
 
-      <!-- SORT ORDER -->
-      <app-sort-order
-        (sortTypeChange)="selectFilterOrder($event)"
-        [settingsButtons]="settingsButtons"
-       />
+                                                          <!-- SORT ORDER -->
+                                                          <app-sort-order
+                                                            (sortTypeChange)="selectFilterOrder($event)"
+                                                            [settingsButtons]="settingsButtons"
+                                                            />
 
-    @if (settingsButtons['hideOffline'].toggled) {
-      <div
-        (click)="settingsButtons['hideOffline'].toggled = false"
-        class="search-or-tag-general search-word hiding-offline"
-      >
-        {{ 'SIDEBAR.hidingOffline' | translate }}
-      </div>
-    }
+                                                            @if (settingsButtons['hideOffline'].toggled) {
+                                                              <div
+                                                                (click)="settingsButtons['hideOffline'].toggled = false"
+                                                                class="search-or-tag-general search-word hiding-offline"
+                                                                >
+                                                                {{ 'SIDEBAR.hidingOffline' | translate }}
+                                                              </div>
+                                                            }
 
-      <!-- total found -->
-      <div class="filtering-total total-found" [ngClass]="{ 'total-found-dark': settingsButtons['darkMode'].toggled }">
-        @if (numberOfVideosFound < (imageElementService.imageElements | deleteFilePipe : deletePipeTrigger()).length) {
-          <span
-            title="{{ 'BUTTONS.clearAllFiltersHint' | translate }}"
-            class="clear-all-filters"
-            (click)="clearAllFilters()"
-          ><em>{{ numberOfVideosFound | number:'.0' }}</em> {{ 'SIDEBAR.found' | translate }}</span>
-        } @else {
-          <span><em>{{ numberOfVideosFound | number:'.0' }}</em> {{ 'SIDEBAR.found' | translate }}</span>
-        }
-      </div>
+                                                            <!-- total found -->
+                                                            <div class="filtering-total total-found" [ngClass]="{ 'total-found-dark': settingsButtons['darkMode'].toggled }">
+                                                              @if (numberOfVideosFound < (imageElementService.imageElements | deleteFilePipe : deletePipeTrigger()).length) {
+                                                                <span
+                                                                  title="{{ 'BUTTONS.clearAllFiltersHint' | translate }}"
+                                                                  class="clear-all-filters"
+                                                                  (click)="clearAllFilters()"
+                                                                  ><em>{{ numberOfVideosFound | number:'.0' }}</em> {{ 'SIDEBAR.found' | translate }}</span>
+                                                                } @else {
+                                                                  <span><em>{{ numberOfVideosFound | number:'.0' }}</em> {{ 'SIDEBAR.found' | translate }}</span>
+                                                                }
+                                                              </div>
 
-      <!-- Persons (face recognition, §8.1) -->
-    @if (settingsButtons['showPersonsSidebar'].toggled && faceService.persons.length > 0) {
-      <div class="persons-sidebar">
-        <div class="persons-sidebar-heading">
-          <span>{{ 'PERSONS.heading' | translate }}</span>
-          <span class="persons-view-all" (click)="personsViewOpen = true">
-            {{ 'PERSONS.viewAll' | translate }}
-          </span>
-        </div>
-        @for (person of faceService.sidebarPersons(10); track person.personId) {
-          <div
-            class="persons-sidebar-row"
-            [ngClass]="{ 'persons-sidebar-active': personFilterId === person.personId }"
-            (click)="personFilterClicked(person.personId)"
-            title="{{ 'PERSONS.filterHint' | translate }}"
-          >
-            <img
-              class="persons-sidebar-thumb"
-              [src]="filePathService.createFaceCropPath(appState.selectedOutputFolder, appState.hubName, person.representativeFaceId)"
-              alt=""
-            >
-            <span class="persons-sidebar-name">{{ person.name || ('PERSONS.unnamed' | translate: { num: faceService.personNumber(person) }) }}</span>
-            <span class="persons-sidebar-count">{{ person.videoHashes.length }}</span>
-          </div>
-        }
-        @if (personFilterId) {
-          <div class="persons-sidebar-clear" (click)="personFilterId = ''">
-            {{ 'PERSONS.clearFilter' | translate }}
-          </div>
-        }
-      </div>
-    }
+                                                              <!-- Persons (face recognition, §8.1) -->
+                                                              @if (settingsButtons['showPersonsSidebar'].toggled && faceService.persons.length > 0) {
+                                                                <div class="persons-sidebar">
+                                                                  <div class="persons-sidebar-heading">
+                                                                    <span>{{ 'PERSONS.heading' | translate }}</span>
+                                                                    <span class="persons-view-all" (click)="personsViewOpen = true">
+                                                                      {{ 'PERSONS.viewAll' | translate }}
+                                                                    </span>
+                                                                  </div>
+                                                                  @for (person of faceService.sidebarPersons(10); track person.personId) {
+                                                                    <div
+                                                                      class="persons-sidebar-row"
+                                                                      [ngClass]="{ 'persons-sidebar-active': personFilterId === person.personId }"
+                                                                      (click)="personFilterClicked(person.personId)"
+                                                                      title="{{ 'PERSONS.filterHint' | translate }}"
+                                                                      >
+                                                                      <img
+                                                                        class="persons-sidebar-thumb"
+                                                                        [src]="filePathService.createFaceCropPath(appState.selectedOutputFolder, appState.hubName, person.representativeFaceId)"
+                                                                        alt=""
+                                                                        >
+                                                                        <span class="persons-sidebar-name">{{ person.name || ('PERSONS.unnamed' | translate: { num: faceService.personNumber(person) }) }}</span>
+                                                                        <span class="persons-sidebar-count">{{ person.videoHashes.length }}</span>
+                                                                      </div>
+                                                                    }
+                                                                    @if (personFilterId) {
+                                                                      <div class="persons-sidebar-clear" (click)="personFilterId = ''">
+                                                                        {{ 'PERSONS.clearFilter' | translate }}
+                                                                      </div>
+                                                                    }
+                                                                  </div>
+                                                                }
 
-      <!-- Recently opened -->
-      <app-recently-opened-hubs
-        (openFromHistory)="openFromHistory($event)"
-        [settingsButtons]="settingsButtons"
-        [vhaFileHistory]="vhaFileHistory"
-       />
+                                                                <!-- Recently opened -->
+                                                                <app-recently-opened-hubs
+                                                                  (openFromHistory)="openFromHistory($event)"
+                                                                  [settingsButtons]="settingsButtons"
+                                                                  [vhaFileHistory]="vhaFileHistory"
+                                                                  />
 
-    </div> <!-- closing the SIDEBAR -->
+                                                                </div> <!-- closing the SIDEBAR -->
 
-    <!-- ============================================== -->
-    <!-- ===========    THE GALLERY PANE    =========== -->
-    <!-- ============================================== -->
+                                                                <!-- ============================================== -->
+                                                                <!-- ===========    THE GALLERY PANE    =========== -->
+                                                                <!-- ============================================== -->
 
-    <virtual-scroller
-      #scroll
-      id="scrollDiv"
-      class="gallery-container"
+                                                                <virtual-scroller
+                                                                  #scroll
+                                                                  id="scrollDiv"
+                                                                  class="gallery-container"
 
       [ngStyle]="{
           'height': 'calc(100vh - ' + (
@@ -898,7 +899,7 @@
                       ) + 'px)'
         }"
 
-      [enableUnequalChildrenSizes]="appState.currentView === 'showFullView'"
+                                                                  [enableUnequalChildrenSizes]="appState.currentView === 'showFullView'"
 
       [ngClass]="{
           'gallery-container-full-width': settingsButtons['hideSidebar'].toggled,
@@ -909,7 +910,7 @@
                                              appState.currentView === 'showClips')
         }"
 
-      [bufferAmount]="0"
+                                                                  [bufferAmount]="0"
 
       [items]="imageElementService.imageElements
 
@@ -1015,44 +1016,44 @@
                                                                 || (sortType === 'default' && fuzzySearchString.length > 2))
 
                 | playlistPipe"
-    >
+                                                                  >
 
-      <!-- ==================================== THUMBNAILS ==================================== -->
+                                                                  <!-- ==================================== THUMBNAILS ==================================== -->
 
-    @if (appState.currentView === 'showThumbnails') {
-      @for (item of scroll.viewPortItems; track item.uuid) {
-        <app-thumbnail
-          (videoClick)=" (item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick($event, item)"
-          (rightClick)=" (item.cleanName === '*FOLDER*') ? doNothing()                               : rightMouseClicked($event.mouseEvent, $event.item)"
+                                                                  @if (appState.currentView === 'showThumbnails') {
+                                                                    @for (item of scroll.viewPortItems; track item.uuid) {
+                                                                      <app-thumbnail
+                                                                        (videoClick)=" (item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick($event, item)"
+                                                                        (rightClick)=" (item.cleanName === '*FOLDER*') ? doNothing()                               : rightMouseClicked($event.mouseEvent, $event.item)"
 
-          (sheetClick)="this.openThumbnailSheet(item)"
-          (drop)="droppedSomethingOverVideo($event, item)"
+                                                                        (sheetClick)="this.openThumbnailSheet(item)"
+                                                                        (drop)="droppedSomethingOverVideo($event, item)"
 
-          (refreshPlaylist)="refreshPlaylistIfShowing()"
+                                                                        (refreshPlaylist)="refreshPlaylistIfShowing()"
 
-          [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
-          (dragstart)="draggingVideoFile($event, item)"
+                                                                        [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
+                                                                        (dragstart)="draggingVideoFile($event, item)"
 
-          [video]="item"
+                                                                        [video]="item"
 
-          [connected]="sourceFolderService.sourceFolderConnected[item.inputSource]"
+                                                                        [connected]="sourceFolderService.sourceFolderConnected[item.inputSource]"
 
-          [elHeight]="previewHeight + textPaddingHeight"
-          [elWidth]="previewWidth"
-          [folderPath]="appState.selectedOutputFolder"
-          [hubName]="appState.hubName"
-          [imgHeight]="previewHeight"
-          [showFavorites]="settingsButtons['favorites'].toggled"
+                                                                        [elHeight]="previewHeight + textPaddingHeight"
+                                                                        [elWidth]="previewWidth"
+                                                                        [folderPath]="appState.selectedOutputFolder"
+                                                                        [hubName]="appState.hubName"
+                                                                        [imgHeight]="previewHeight"
+                                                                        [showFavorites]="settingsButtons['favorites'].toggled"
 
-          [compactView]="settingsButtons['compactView'].toggled"
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [hoverScrub]="settingsButtons['hoverScrub'].toggled"
-          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-          [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
-          [showMeta]="settingsButtons['showMoreInfo'].toggled"
-          [thumbAutoAdvance]="settingsButtons['thumbAutoAdvance'].toggled"
+                                                                        [compactView]="settingsButtons['compactView'].toggled"
+                                                                        [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                        [hoverScrub]="settingsButtons['hoverScrub'].toggled"
+                                                                        [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                        [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
+                                                                        [showMeta]="settingsButtons['showMoreInfo'].toggled"
+                                                                        [thumbAutoAdvance]="settingsButtons['thumbAutoAdvance'].toggled"
 
-          style="display: inline-block"
+                                                                        style="display: inline-block"
           [ngStyle]="{
               height:   previewHeight
                       + textPaddingHeight
@@ -1060,224 +1061,224 @@
                       + 'px',
               width: previewWidth
             }"
-         />
-      }
-    }
+                                                                        />
+                                                                      }
+                                                                    }
 
-    <!-- ==================================== FILMSTRIP ==================================== -->
+                                                                    <!-- ==================================== FILMSTRIP ==================================== -->
 
-    @if (appState.currentView === 'showFilmstrip') {
-      @for (item of scroll.viewPortItems; track item.uuid) {
-        <app-filmstrip-item
-          (videoClick)="handleClick($event, item)"
-          (rightClick)="(item.cleanName === '*FOLDER*') ? doNothing() : rightMouseClicked($event.mouseEvent, $event.item)"
+                                                                    @if (appState.currentView === 'showFilmstrip') {
+                                                                      @for (item of scroll.viewPortItems; track item.uuid) {
+                                                                        <app-filmstrip-item
+                                                                          (videoClick)="handleClick($event, item)"
+                                                                          (rightClick)="(item.cleanName === '*FOLDER*') ? doNothing() : rightMouseClicked($event.mouseEvent, $event.item)"
 
-          (drop)="droppedSomethingOverVideo($event, item)"
+                                                                          (drop)="droppedSomethingOverVideo($event, item)"
 
-          [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
-          (dragstart)="draggingVideoFile($event, item)"
+                                                                          [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
+                                                                          (dragstart)="draggingVideoFile($event, item)"
 
-          [video]="item"
+                                                                          [video]="item"
 
-          [elHeight]="previewHeight + textPaddingHeight"
-          [folderPath]="appState.selectedOutputFolder"
-          [hubName]="appState.hubName"
-          [imgHeight]="previewHeight"
-          [showFavorites]="settingsButtons['favorites'].toggled"
+                                                                          [elHeight]="previewHeight + textPaddingHeight"
+                                                                          [folderPath]="appState.selectedOutputFolder"
+                                                                          [hubName]="appState.hubName"
+                                                                          [imgHeight]="previewHeight"
+                                                                          [showFavorites]="settingsButtons['favorites'].toggled"
 
-          [compactView]="settingsButtons['compactView'].toggled"
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [hoverScrub]="settingsButtons['hoverScrub'].toggled"
-          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-          [showMeta]="settingsButtons['showMoreInfo'].toggled"
+                                                                          [compactView]="settingsButtons['compactView'].toggled"
+                                                                          [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                          [hoverScrub]="settingsButtons['hoverScrub'].toggled"
+                                                                          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                          [showMeta]="settingsButtons['showMoreInfo'].toggled"
 
-          style="display: block"
+                                                                          style="display: block"
           [ngStyle]="{
               height:   previewHeight
                       + textPaddingHeight
                       + (settingsButtons['compactView'].toggled ? 0 : 10)
                       + 'px'
             }"
-         />
-      }
-    }
+                                                                          />
+                                                                        }
+                                                                      }
 
-      <!-- ==================================== FULL VIEW ==================================== -->
+                                                                      <!-- ==================================== FULL VIEW ==================================== -->
 
-    @if (appState.currentView === 'showFullView') {
-      @for (item of scroll.viewPortItems; track item.uuid) {
-        <app-full-item
-          (videoClick)="handleClick($event, item)"
-          (rightClick)="rightMouseClicked($event.mouseEvent, $event.item)"
+                                                                      @if (appState.currentView === 'showFullView') {
+                                                                        @for (item of scroll.viewPortItems; track item.uuid) {
+                                                                          <app-full-item
+                                                                            (videoClick)="handleClick($event, item)"
+                                                                            (rightClick)="rightMouseClicked($event.mouseEvent, $event.item)"
 
-          (drop)="droppedSomethingOverVideo($event, item)"
+                                                                            (drop)="droppedSomethingOverVideo($event, item)"
 
-          [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
-          (dragstart)="draggingVideoFile($event, item)"
+                                                                            [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
+                                                                            (dragstart)="draggingVideoFile($event, item)"
 
-          [video]="item"
+                                                                            [video]="item"
 
-          [elHeight]="previewHeight + textPaddingHeight"
-          [folderPath]="appState.selectedOutputFolder"
-          [galleryWidth]="galleryWidth"
-          [hubName]="appState.hubName"
-          [imgHeight]="previewHeight"
-          [showFavorites]="settingsButtons['favorites'].toggled"
+                                                                            [elHeight]="previewHeight + textPaddingHeight"
+                                                                            [folderPath]="appState.selectedOutputFolder"
+                                                                            [galleryWidth]="galleryWidth"
+                                                                            [hubName]="appState.hubName"
+                                                                            [imgHeight]="previewHeight"
+                                                                            [showFavorites]="settingsButtons['favorites'].toggled"
 
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-          [showMeta]="settingsButtons['showMoreInfo'].toggled"
+                                                                            [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                            [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                            [showMeta]="settingsButtons['showMoreInfo'].toggled"
 
-          style="display: block"
-         />
-      }
-    }
+                                                                            style="display: block"
+                                                                            />
+                                                                          }
+                                                                        }
 
-      <!-- ==================================== FILES / TEXT ==================================== -->
+                                                                        <!-- ==================================== FILES / TEXT ==================================== -->
 
-    @if (appState.currentView === 'showFiles') {
-      @for (item of scroll.viewPortItems; track item.uuid) {
-        <app-file-item
-          (click)="      (item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick({ mouseEvent: $event }, item)"
-          (dblclick)="   (item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick({ mouseEvent: $event }, item, true)"
-          (contextmenu)="(item.cleanName === '*FOLDER*') ? doNothing()                               : rightMouseClicked($event, item)"
+                                                                        @if (appState.currentView === 'showFiles') {
+                                                                          @for (item of scroll.viewPortItems; track item.uuid) {
+                                                                            <app-file-item
+                                                                              (click)="      (item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick({ mouseEvent: $event }, item)"
+                                                                              (dblclick)="   (item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick({ mouseEvent: $event }, item, true)"
+                                                                              (contextmenu)="(item.cleanName === '*FOLDER*') ? doNothing()                               : rightMouseClicked($event, item)"
 
-          (drop)="droppedSomethingOverVideo($event, item)"
+                                                                              (drop)="droppedSomethingOverVideo($event, item)"
 
-          [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
-          (dragstart)="draggingVideoFile($event, item)"
-          [video]="item"
-          [showFavorites]="settingsButtons['favorites'].toggled"
+                                                                              [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
+                                                                              (dragstart)="draggingVideoFile($event, item)"
+                                                                              [video]="item"
+                                                                              [showFavorites]="settingsButtons['favorites'].toggled"
 
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-          [showMeta]="settingsButtons['showMoreInfo'].toggled"
+                                                                              [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                              [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                              [showMeta]="settingsButtons['showMoreInfo'].toggled"
 
-          style="display: block"
-         />
-      }
-    }
+                                                                              style="display: block"
+                                                                              />
+                                                                            }
+                                                                          }
 
-      <!-- ==================================== DETAILS / META ==================================== -->
+                                                                          <!-- ==================================== DETAILS / META ==================================== -->
 
-    @if (appState.currentView === 'showDetails' || appState.currentView === 'showDetails2') {
-      @for (item of scroll.viewPortItems; track item.uuid) {
-        <app-details-item
-          (videoClick)="handleClick($event, item)"
-          (rightClick)="rightMouseClicked($event.mouseEvent, $event.item)"
-          (filterTag)="handleTagWordClicked($event.tag.name, $event.event)"
-          (filterPerson)="personFilterClicked($event)"
-          (sheetClick)="this.openThumbnailSheet(item)"
+                                                                          @if (appState.currentView === 'showDetails' || appState.currentView === 'showDetails2') {
+                                                                            @for (item of scroll.viewPortItems; track item.uuid) {
+                                                                              <app-details-item
+                                                                                (videoClick)="handleClick($event, item)"
+                                                                                (rightClick)="rightMouseClicked($event.mouseEvent, $event.item)"
+                                                                                (filterTag)="handleTagWordClicked($event.tag.name, $event.event)"
+                                                                                (filterPerson)="personFilterClicked($event)"
+                                                                                (sheetClick)="this.openThumbnailSheet(item)"
 
-          (drop)="droppedSomethingOverVideo($event, item)"
+                                                                                (drop)="droppedSomethingOverVideo($event, item)"
 
-          (refreshPlaylist)="refreshPlaylistIfShowing()"
+                                                                                (refreshPlaylist)="refreshPlaylistIfShowing()"
 
-          [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
-          (dragstart)="draggingVideoFile($event, item)"
+                                                                                [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
+                                                                                (dragstart)="draggingVideoFile($event, item)"
 
-          [video]="item"
+                                                                                [video]="item"
 
-          [preferredVideoPlayer]="appState.preferredVideoPlayer"
-          [settingsButtons]="settingsButtons"
-          [videoPlayerArgs]="appState.videoPlayerArgs"
+                                                                                [preferredVideoPlayer]="appState.preferredVideoPlayer"
+                                                                                [settingsButtons]="settingsButtons"
+                                                                                [videoPlayerArgs]="appState.videoPlayerArgs"
 
-          [connected]="sourceFolderService.sourceFolderConnected[item.inputSource]"
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [elHeight]="previewHeight"
-          [elWidth]="previewWidth"
-          [folderPath]="appState.selectedOutputFolder"
-          [hoverScrub]="settingsButtons['hoverScrub'].toggled"
-          [hubName]="appState.hubName"
-          [imgHeight]="previewHeight"
-          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-          [maxWidth]="galleryWidth - 40"
-          [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
-          [selectedSourceFolder]="sourceFolderService.selectedSourceFolder[item.inputSource]?.path"
-          [showAutoFileTags]="settingsButtons['autoFileTags'].toggled"
-          [showAutoFolderTags]="settingsButtons['autoFolderTags'].toggled"
-          [showFavorites]="settingsButtons['favorites'].toggled"
-          [showManualTags]="settingsButtons['manualTags'].toggled"
-          [showMeta]="settingsButtons['showMoreInfo'].toggled"
-          [showTwoColumns]="appState.currentView === 'showDetails2'"
-          [showVideoNotes]="settingsButtons['showVideoNotes'].toggled"
-          [star]="item.stars"
-          [thumbAutoAdvance]="settingsButtons['thumbAutoAdvance'].toggled"
+                                                                                [connected]="sourceFolderService.sourceFolderConnected[item.inputSource]"
+                                                                                [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                                [elHeight]="previewHeight"
+                                                                                [elWidth]="previewWidth"
+                                                                                [folderPath]="appState.selectedOutputFolder"
+                                                                                [hoverScrub]="settingsButtons['hoverScrub'].toggled"
+                                                                                [hubName]="appState.hubName"
+                                                                                [imgHeight]="previewHeight"
+                                                                                [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                                [maxWidth]="galleryWidth - 40"
+                                                                                [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
+                                                                                [selectedSourceFolder]="sourceFolderService.selectedSourceFolder[item.inputSource]?.path"
+                                                                                [showAutoFileTags]="settingsButtons['autoFileTags'].toggled"
+                                                                                [showAutoFolderTags]="settingsButtons['autoFolderTags'].toggled"
+                                                                                [showFavorites]="settingsButtons['favorites'].toggled"
+                                                                                [showManualTags]="settingsButtons['manualTags'].toggled"
+                                                                                [showMeta]="settingsButtons['showMoreInfo'].toggled"
+                                                                                [showTwoColumns]="appState.currentView === 'showDetails2'"
+                                                                                [showVideoNotes]="settingsButtons['showVideoNotes'].toggled"
+                                                                                [star]="item.stars"
+                                                                                [thumbAutoAdvance]="settingsButtons['thumbAutoAdvance'].toggled"
 
-          [renameResponse]="renameFileResponseBehaviorSubject"
+                                                                                [renameResponse]="renameFileResponseBehaviorSubject"
 
-          [ngStyle]="{ display: appState.currentView === 'showDetails' ? 'block' : 'inline-block' }"
-         />
-      }
-    }
+                                                                                [ngStyle]="{ display: appState.currentView === 'showDetails' ? 'block' : 'inline-block' }"
+                                                                                />
+                                                                              }
+                                                                            }
 
-      <!-- ==================================== CLIPS ==================================== -->
+                                                                            <!-- ==================================== CLIPS ==================================== -->
 
-    @if (appState.currentView === 'showClips') {
-      @for (item of scroll.viewPortItems; track item.uuid) {
-        <app-clip-item
-          (videoClick)="(item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick($event, item)"
-          (rightClick)="(item.cleanName === '*FOLDER*') ? doNothing()                               : rightMouseClicked($event.mouseEvent, $event.item)"
+                                                                            @if (appState.currentView === 'showClips') {
+                                                                              @for (item of scroll.viewPortItems; track item.uuid) {
+                                                                                <app-clip-item
+                                                                                  (videoClick)="(item.cleanName === '*FOLDER*') ? handleFolderIconClicked(item.partialPath) : handleClick($event, item)"
+                                                                                  (rightClick)="(item.cleanName === '*FOLDER*') ? doNothing()                               : rightMouseClicked($event.mouseEvent, $event.item)"
 
-          (sheetClick)="this.openThumbnailSheet(item)"
+                                                                                  (sheetClick)="this.openThumbnailSheet(item)"
 
-          (drop)="droppedSomethingOverVideo($event, item)"
+                                                                                  (drop)="droppedSomethingOverVideo($event, item)"
 
-          [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
-          (dragstart)="draggingVideoFile($event, item)"
+                                                                                  [draggable]="settingsButtons['dragVideoOutOfApp'].toggled"
+                                                                                  (dragstart)="draggingVideoFile($event, item)"
 
-          [video]="item"
+                                                                                  [video]="item"
 
-          [elHeight]="previewHeight + textPaddingHeight"
-          [elWidth]="previewWidth"
-          [folderPath]="appState.selectedOutputFolder"
-          [hubName]="appState.hubName"
-          [imgHeight]="previewHeight"
+                                                                                  [elHeight]="previewHeight + textPaddingHeight"
+                                                                                  [elWidth]="previewWidth"
+                                                                                  [folderPath]="appState.selectedOutputFolder"
+                                                                                  [hubName]="appState.hubName"
+                                                                                  [imgHeight]="previewHeight"
 
-          [autoplay]="settingsButtons['autoplayClips'].toggled"
-          [compactView]="settingsButtons['compactView'].toggled"
-          [darkMode]="settingsButtons['darkMode'].toggled"
-          [forceMute]="settingsButtons['muteClips'].toggled"
-          [defaultThumbnailMode]="settingsButtons['clipsThumbnail'].toggled"
-          [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
-          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-          [showMeta]="settingsButtons['showMoreInfo'].toggled"
+                                                                                  [autoplay]="settingsButtons['autoplayClips'].toggled"
+                                                                                  [compactView]="settingsButtons['compactView'].toggled"
+                                                                                  [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                                  [forceMute]="settingsButtons['muteClips'].toggled"
+                                                                                  [defaultThumbnailMode]="settingsButtons['clipsThumbnail'].toggled"
+                                                                                  [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
+                                                                                  [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                                  [showMeta]="settingsButtons['showMoreInfo'].toggled"
 
-          style="display: inline-block"
-         />
-      }
-    }
+                                                                                  style="display: inline-block"
+                                                                                  />
+                                                                                }
+                                                                              }
 
-      <div class="bottom-of-scroller-spacer"></div>
+                                                                              <div class="bottom-of-scroller-spacer"></div>
 
-    </virtual-scroller>
+                                                                            </virtual-scroller>
 
-  @if (numberOfVideosFound === 0) {
-    <div
-      class="no-results"
+                                                                            @if (numberOfVideosFound === 0) {
+                                                                              <div
+                                                                                class="no-results"
       [ngStyle]="{
         'padding-left': settingsButtons['hideSidebar'].toggled ? 0 : '190px',
         'color': settingsButtons['darkMode'].toggled ? '#aaaaaa' : 'initial'
       }"
-    >
-      @if ((appState.currentView === 'showClips' && currentScreenshotSettings.clipSnippets === 0)) {
-        {{ 'SETTINGS.noClipsExtracted' | translate }}
-      } @else {
-        {{ 'SETTINGS.noResultsFound' | translate }}
-      }
-    </div>
-  }
+                                                                                >
+                                                                                @if ((appState.currentView === 'showClips' && currentScreenshotSettings.clipSnippets === 0)) {
+                                                                                  {{ 'SETTINGS.noClipsExtracted' | translate }}
+                                                                                } @else {
+                                                                                  {{ 'SETTINGS.noResultsFound' | translate }}
+                                                                                }
+                                                                              </div>
+                                                                            }
 
-  </div> <!-- end of window-content -->
+                                                                          </div> <!-- end of window-content -->
 
-</div> <!-- end of window -->
+                                                                        </div> <!-- end of window -->
 
-<!-- ===========    Bottom Tray Section    =========== -->
+                                                                        <!-- ===========    Bottom Tray Section    =========== -->
 
-<!-- -----------       five tabs     ----------------- -->
+                                                                        <!-- -----------       five tabs     ----------------- -->
 
-<div
-  class="all-settings-tabs bottom-tray-tabs"
+                                                                        <div
+                                                                          class="all-settings-tabs bottom-tray-tabs"
   [ngClass]="{
     'bottom-tray-tabs-dark': settingsButtons['darkMode'].toggled,
     'bottom-tray-tabs-open': settingsButtons['showDetailsTray'].toggled
@@ -1286,233 +1287,233 @@
                           || settingsButtons['showRelatedVideosTray'].toggled
                           || settingsButtons['showTagTray'].toggled
   }"
->
-@if (                         !settingsButtons['showFreq'].hidden) {
-  <button
-    (click)="                     toggleButton('showFreq')"
-    [ngClass]="{ 'active-tab': settingsButtons['showFreq'].toggled }"
-  >
-    {{ 'SETTINGS.trayCloud'     | translate }}
-  </button>
-}
+                                                                          >
+                                                                          @if (                         !settingsButtons['showFreq'].hidden) {
+                                                                            <button
+                                                                              (click)="                     toggleButton('showFreq')"
+                                                                              [ngClass]="{ 'active-tab': settingsButtons['showFreq'].toggled }"
+                                                                              >
+                                                                              {{ 'SETTINGS.trayCloud'     | translate }}
+                                                                            </button>
+                                                                          }
 
-@if (                         !settingsButtons['showTagTray'].hidden) {
-  <button
-    (click)="                     toggleButton('showTagTray')"
-    [ngClass]="{ 'active-tab': settingsButtons['showTagTray'].toggled }"
-  >
-    {{ 'SETTINGS.trayTags'      | translate }}
-  </button>
-}
+                                                                          @if (                         !settingsButtons['showTagTray'].hidden) {
+                                                                            <button
+                                                                              (click)="                     toggleButton('showTagTray')"
+                                                                              [ngClass]="{ 'active-tab': settingsButtons['showTagTray'].toggled }"
+                                                                              >
+                                                                              {{ 'SETTINGS.trayTags'      | translate }}
+                                                                            </button>
+                                                                          }
 
-@if (                         !settingsButtons['showRelatedVideosTray'].hidden) {
-  <button
-    (click)="                     toggleButton('showRelatedVideosTray')"
-    [ngClass]="{ 'active-tab': settingsButtons['showRelatedVideosTray'].toggled }"
-  >
-    {{ 'SETTINGS.traySimilar'   | translate }}
-  </button>
-}
+                                                                          @if (                         !settingsButtons['showRelatedVideosTray'].hidden) {
+                                                                            <button
+                                                                              (click)="                     toggleButton('showRelatedVideosTray')"
+                                                                              [ngClass]="{ 'active-tab': settingsButtons['showRelatedVideosTray'].toggled }"
+                                                                              >
+                                                                              {{ 'SETTINGS.traySimilar'   | translate }}
+                                                                            </button>
+                                                                          }
 
-@if (                         !settingsButtons['showRecentlyPlayed'].hidden) {
-  <button
-    (click)="                     toggleButton('showRecentlyPlayed')"
-    [ngClass]="{ 'active-tab': settingsButtons['showRecentlyPlayed'].toggled }"
-  >
-    {{ 'SETTINGS.recentlyPlayed' | translate }}
-  </button>
-}
+                                                                          @if (                         !settingsButtons['showRecentlyPlayed'].hidden) {
+                                                                            <button
+                                                                              (click)="                     toggleButton('showRecentlyPlayed')"
+                                                                              [ngClass]="{ 'active-tab': settingsButtons['showRecentlyPlayed'].toggled }"
+                                                                              >
+                                                                              {{ 'SETTINGS.recentlyPlayed' | translate }}
+                                                                            </button>
+                                                                          }
 
-@if (                         !settingsButtons['showDetailsTray'].hidden) {
-  <button
-    (click)="                     toggleButton('showDetailsTray')"
-    [ngClass]="{ 'active-tab': settingsButtons['showDetailsTray'].toggled }"
-  >
-    {{ 'SETTINGS.showDetailsTray' | translate }}
-  </button>
-}
-</div>
+                                                                          @if (                         !settingsButtons['showDetailsTray'].hidden) {
+                                                                            <button
+                                                                              (click)="                     toggleButton('showDetailsTray')"
+                                                                              [ngClass]="{ 'active-tab': settingsButtons['showDetailsTray'].toggled }"
+                                                                              >
+                                                                              {{ 'SETTINGS.showDetailsTray' | translate }}
+                                                                            </button>
+                                                                          }
+                                                                        </div>
 
-<!-- -----------       bottom tray contents     ----------------- -->
+                                                                        <!-- -----------       bottom tray contents     ----------------- -->
 
-<!-- bottom tray container & close button -->
+                                                                        <!-- bottom tray container & close button -->
 
-@if (settingsButtons['showDetailsTray'].toggled
-  || settingsButtons['showFreq'].toggled
-  || settingsButtons['showRecentlyPlayed'].toggled
-  || settingsButtons['showRelatedVideosTray'].toggled
-  || settingsButtons['showTagTray'].toggled) {
-<div
-  class="bottom-tray"
-  [ngClass]="{ 'bottom-tray-dark': settingsButtons['darkMode'].toggled }"
-  @bottomTrayAnimation
->
-  <div
-    (click)="toggleAllTrayViewsButtonsOff()"
-    class="close-bottom-tray"
-    [ngClass]="{ 'close-bottom-tray-dark': settingsButtons['darkMode'].toggled }"
-    title="{{ 'SETTINGS.closeBottomTray' | translate }}"
-  >
-    <app-icon class="close-modal-icon" [icon]="'icon-close'" />
-  </div>
+                                                                        @if (settingsButtons['showDetailsTray'].toggled
+                                                                          || settingsButtons['showFreq'].toggled
+                                                                          || settingsButtons['showRecentlyPlayed'].toggled
+                                                                          || settingsButtons['showRelatedVideosTray'].toggled
+                                                                          || settingsButtons['showTagTray'].toggled) {
+                                                                          <div
+                                                                            class="bottom-tray"
+                                                                            [ngClass]="{ 'bottom-tray-dark': settingsButtons['darkMode'].toggled }"
+                                                                            @bottomTrayAnimation
+                                                                            >
+                                                                            <div
+                                                                              (click)="toggleAllTrayViewsButtonsOff()"
+                                                                              class="close-bottom-tray"
+                                                                              [ngClass]="{ 'close-bottom-tray-dark': settingsButtons['darkMode'].toggled }"
+                                                                              title="{{ 'SETTINGS.closeBottomTray' | translate }}"
+                                                                              >
+                                                                              <app-icon class="close-modal-icon" [icon]="'icon-close'" />
+                                                                            </div>
 
-<!-- SIMILAR & RECENT -- similar to last clicked, and list of recently played -->
-@if (settingsButtons['showRelatedVideosTray'].toggled
-  || settingsButtons['showRecentlyPlayed'].toggled) {
-  <app-similar-tray
-    (handleClick)="handleClick($event.expectedEvent, $event.item)"
-    (openDetailsView)="this.openThumbnailSheet($event)"
-    (rightMouseClicked)="rightMouseClicked($event.mouseEvent, $event.item)"
-    (showMoreRecentlyPlayed)="sortByRecentlyPlayed()"
-    (refreshPlaylist)="refreshPlaylistIfShowing()"
+                                                                            <!-- SIMILAR & RECENT -- similar to last clicked, and list of recently played -->
+                                                                            @if (settingsButtons['showRelatedVideosTray'].toggled
+                                                                              || settingsButtons['showRecentlyPlayed'].toggled) {
+                                                                              <app-similar-tray
+                                                                                (handleClick)="handleClick($event.expectedEvent, $event.item)"
+                                                                                (openDetailsView)="this.openThumbnailSheet($event)"
+                                                                                (rightMouseClicked)="rightMouseClicked($event.mouseEvent, $event.item)"
+                                                                                (showMoreRecentlyPlayed)="sortByRecentlyPlayed()"
+                                                                                (refreshPlaylist)="refreshPlaylistIfShowing()"
 
-    [appState]="appState"
-    [currentClickedItemName]="currentClickedItemName"
-    [previewHeightRelated]="previewHeightRelated"
-    [previewWidthRelated]="previewWidthRelated"
-    [settingsButtons]="settingsButtons"
-    [showRecentNotSimilar]="settingsButtons['showRecentlyPlayed'].toggled"
-   />
-}
+                                                                                [appState]="appState"
+                                                                                [currentClickedItemName]="currentClickedItemName"
+                                                                                [previewHeightRelated]="previewHeightRelated"
+                                                                                [previewWidthRelated]="previewWidthRelated"
+                                                                                [settingsButtons]="settingsButtons"
+                                                                                [showRecentNotSimilar]="settingsButtons['showRecentlyPlayed'].toggled"
+                                                                                />
+                                                                              }
 
-<!-- TAGS -->
-@if (settingsButtons['showTagTray'].toggled) {
-  <app-tag-tray
-    (handleTagWordClicked)="handleTagWordClicked($event.tag.name, $event.event)"
-    (selectAll)="selectAllVisible()"
-    (selectNone)="unselectAllTags()"
-    (toggleBatchTaggingMode)="toggleBatchTaggingMode()"
-    [appState]="appState"
-    [batchTaggingMode]="batchTaggingMode"
-    [darkMode]="settingsButtons['darkMode'].toggled"
-    [updateTotalSelectedTrigger]="tagBatchModeSelectionChangedTrigger"
-   />
-}
+                                                                              <!-- TAGS -->
+                                                                              @if (settingsButtons['showTagTray'].toggled) {
+                                                                                <app-tag-tray
+                                                                                  (handleTagWordClicked)="handleTagWordClicked($event.tag.name, $event.event)"
+                                                                                  (selectAll)="selectAllVisible()"
+                                                                                  (selectNone)="unselectAllTags()"
+                                                                                  (toggleBatchTaggingMode)="toggleBatchTaggingMode()"
+                                                                                  [appState]="appState"
+                                                                                  [batchTaggingMode]="batchTaggingMode"
+                                                                                  [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                                  [updateTotalSelectedTrigger]="tagBatchModeSelectionChangedTrigger"
+                                                                                  />
+                                                                                }
 
-<!-- WORD CLOUD -->
-@if (settingsButtons['showFreq'].toggled) {
-  <div class="cloud-frequency">
-    <div class="word-cloud-buttons">
-      <app-button (toggleButton)="toggleButton($any($event))" [button]="'manualTags'"     [settingsButtons]="settingsButtons" />
-      <app-button (toggleButton)="toggleButton($any($event))" [button]="'autoFileTags'"   [settingsButtons]="settingsButtons" />
-      <app-button (toggleButton)="toggleButton($any($event))" [button]="'autoFolderTags'" [settingsButtons]="settingsButtons" />
-      <app-button (toggleButton)="toggleButton($any($event))" [button]="'sortAutoTags'"   [settingsButtons]="settingsButtons" />
-    </div>
+                                                                                <!-- WORD CLOUD -->
+                                                                                @if (settingsButtons['showFreq'].toggled) {
+                                                                                  <div class="cloud-frequency">
+                                                                                    <div class="word-cloud-buttons">
+                                                                                      <app-button (toggleButton)="toggleButton($any($event))" [button]="'manualTags'"     [settingsButtons]="settingsButtons" />
+                                                                                      <app-button (toggleButton)="toggleButton($any($event))" [button]="'autoFileTags'"   [settingsButtons]="settingsButtons" />
+                                                                                      <app-button (toggleButton)="toggleButton($any($event))" [button]="'autoFolderTags'" [settingsButtons]="settingsButtons" />
+                                                                                      <app-button (toggleButton)="toggleButton($any($event))" [button]="'sortAutoTags'"   [settingsButtons]="settingsButtons" />
+                                                                                    </div>
 
-  @if (settingsButtons['manualTags'].toggled
-    || settingsButtons['autoFileTags'].toggled
-    || settingsButtons['autoFolderTags'].toggled) {
-    <div class="word-cloud-tags">
-    @for (word of (wordFreqArr | wordCloudSortPipe : settingsButtons['sortAutoTags'].toggled); track $index) {
-      <span
-        [ngStyle]="{'font-size': word.height + 'px' }"
-        (click)="handleTagWordClicked(word.word, $event)"
-      >
-        {{ word.word }}
-      </span>
-    }
-    </div>
-  } @else {
-      <span class="please-select-tag" @modalAnimation>
-        {{ 'TAGS.pleaseEnable' | translate }}
-      </span>
-  }
-  </div>
-}
+                                                                                    @if (settingsButtons['manualTags'].toggled
+                                                                                      || settingsButtons['autoFileTags'].toggled
+                                                                                      || settingsButtons['autoFolderTags'].toggled) {
+                                                                                      <div class="word-cloud-tags">
+                                                                                        @for (word of (wordFreqArr | wordCloudSortPipe : settingsButtons['sortAutoTags'].toggled); track $index) {
+                                                                                          <span
+                                                                                            [ngStyle]="{'font-size': word.height + 'px' }"
+                                                                                            (click)="handleTagWordClicked(word.word, $event)"
+                                                                                            >
+                                                                                            {{ word.word }}
+                                                                                          </span>
+                                                                                        }
+                                                                                      </div>
+                                                                                    } @else {
+                                                                                      <span class="please-select-tag" @modalAnimation>
+                                                                                        {{ 'TAGS.pleaseEnable' | translate }}
+                                                                                      </span>
+                                                                                    }
+                                                                                  </div>
+                                                                                }
 
-<!-- DETAILS -- for the last-clicked file -->
-@if (settingsButtons['showDetailsTray'].toggled) {
-  <div
-    class="current-clicked"
-    >
-    @if (currentClickedItem) {
-      <app-thumbnail
-        (rightClick)="rightMouseClicked($event.mouseEvent, $event.item)"
-        (videoClick)="handleClick($event, currentClickedItem)"
-        (sheetClick)="this.openThumbnailSheet(currentClickedItem)"
+                                                                                <!-- DETAILS -- for the last-clicked file -->
+                                                                                @if (settingsButtons['showDetailsTray'].toggled) {
+                                                                                  <div
+                                                                                    class="current-clicked"
+                                                                                    >
+                                                                                    @if (currentClickedItem) {
+                                                                                      <app-thumbnail
+                                                                                        (rightClick)="rightMouseClicked($event.mouseEvent, $event.item)"
+                                                                                        (videoClick)="handleClick($event, currentClickedItem)"
+                                                                                        (sheetClick)="this.openThumbnailSheet(currentClickedItem)"
 
-        [elHeight]="144"
-        [elWidth]="256"
-        [folderPath]="appState.selectedOutputFolder"
-        [hubName]="appState.hubName"
-        [imgHeight]="144"
+                                                                                        [elHeight]="144"
+                                                                                        [elWidth]="256"
+                                                                                        [folderPath]="appState.selectedOutputFolder"
+                                                                                        [hubName]="appState.hubName"
+                                                                                        [imgHeight]="144"
 
-        [video]="currentClickedItem"
+                                                                                        [video]="currentClickedItem"
 
-        [connected]="sourceFolderService.sourceFolderConnected[currentClickedItem.inputSource]"
+                                                                                        [connected]="sourceFolderService.sourceFolderConnected[currentClickedItem.inputSource]"
 
-        [darkMode]="settingsButtons['darkMode'].toggled"
-        [hoverScrub]="settingsButtons['hoverScrub'].toggled"
-        [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-        [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
-        [showMeta]="false"
-       />
+                                                                                        [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                                        [hoverScrub]="settingsButtons['hoverScrub'].toggled"
+                                                                                        [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                                        [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
+                                                                                        [showMeta]="false"
+                                                                                        />
 
-      <app-meta-item
-        class="meta-container top-offset"
+                                                                                        <app-meta-item
+                                                                                          class="meta-container top-offset"
 
-        (filterTag)="handleTagWordClicked($event.tag.name, $event.event)"
-        (filterPerson)="personFilterClicked($event)"
+                                                                                          (filterTag)="handleTagWordClicked($event.tag.name, $event.event)"
+                                                                                          (filterPerson)="personFilterClicked($event)"
 
-        [video]="currentClickedItem"
+                                                                                          [video]="currentClickedItem"
 
-        [settingsButtons]="settingsButtons"
+                                                                                          [settingsButtons]="settingsButtons"
 
-        [imgHeight]="144"
-        [maxWidth]="galleryWidth - 80"
-        [star]="currentClickedItem.stars"
+                                                                                          [imgHeight]="144"
+                                                                                          [maxWidth]="galleryWidth - 80"
+                                                                                          [star]="currentClickedItem.stars"
 
-        [focusOnAddTag]="true"
-        [darkMode]="settingsButtons['darkMode'].toggled"
-        [largerFont]="settingsButtons['fontSizeLarger'].toggled"
-        [showAutoFileTags]="settingsButtons['autoFileTags'].toggled"
-        [showAutoFolderTags]="settingsButtons['autoFolderTags'].toggled"
-        [showManualTags]="settingsButtons['manualTags'].toggled"
-        [showMeta]="settingsButtons['showMoreInfo'].toggled"
-        [showVideoNotes]="settingsButtons['showVideoNotes'].toggled"
+                                                                                          [focusOnAddTag]="true"
+                                                                                          [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                                          [largerFont]="settingsButtons['fontSizeLarger'].toggled"
+                                                                                          [showAutoFileTags]="settingsButtons['autoFileTags'].toggled"
+                                                                                          [showAutoFolderTags]="settingsButtons['autoFolderTags'].toggled"
+                                                                                          [showManualTags]="settingsButtons['manualTags'].toggled"
+                                                                                          [showMeta]="settingsButtons['showMoreInfo'].toggled"
+                                                                                          [showVideoNotes]="settingsButtons['showVideoNotes'].toggled"
 
-        [selectedSourceFolder]="sourceFolderService.selectedSourceFolder[currentClickedItem.inputSource].path"
-        [renameResponse]="renameFileResponseBehaviorSubject.asObservable()"
-       />
-    } @else {
-      <div class="must-click-first" [ngClass]="{ 'must-click-dark-mode': settingsButtons['darkMode'].toggled }">
-        {{ 'TAGS.detailsBottomTray' | translate }}
-      </div>
-    }
-  </div>
-}
+                                                                                          [selectedSourceFolder]="sourceFolderService.selectedSourceFolder[currentClickedItem.inputSource].path"
+                                                                                          [renameResponse]="renameFileResponseBehaviorSubject.asObservable()"
+                                                                                          />
+                                                                                        } @else {
+                                                                                          <div class="must-click-first" [ngClass]="{ 'must-click-dark-mode': settingsButtons['darkMode'].toggled }">
+                                                                                            {{ 'TAGS.detailsBottomTray' | translate }}
+                                                                                          </div>
+                                                                                        }
+                                                                                      </div>
+                                                                                    }
 
-</div>
-}   <!-- end of bottom tray section (just below all the tabs) -->
+                                                                                  </div>
+                                                                                  }   <!-- end of bottom tray section (just below all the tabs) -->
 
-<!-- WIZARD -->
-@if (wizard.showWizard) {
-<app-wizard
-  @myWizardAnimation
+                                                                                  <!-- WIZARD -->
+                                                                                  @if (wizard.showWizard) {
+                                                                                    <app-wizard
+                                                                                      @myWizardAnimation
 
-  (clearRecentlyViewedHistory)="clearRecentlyViewedHistory()"
-  (hideWizard)="hideWizard()"
-  (importFresh)="importFresh()"
-  (loadFromFile)="loadFromFile()"
-  (openFromHistory)="openFromHistory($event)"
-  (removeFromHistory)="removeFromHistory($event)"
-  (selectOutputDirectory)="selectOutputDirectory()"
-  (selectSourceDirectory)="selectSourceDirectory()"
+                                                                                      (clearRecentlyViewedHistory)="clearRecentlyViewedHistory()"
+                                                                                      (hideWizard)="hideWizard()"
+                                                                                      (importFresh)="importFresh()"
+                                                                                      (loadFromFile)="loadFromFile()"
+                                                                                      (openFromHistory)="openFromHistory($event)"
+                                                                                      (removeFromHistory)="removeFromHistory($event)"
+                                                                                      (selectOutputDirectory)="selectOutputDirectory()"
+                                                                                      (selectSourceDirectory)="selectSourceDirectory()"
 
-  [canCloseWizard]="canCloseWizard"
-  [importStage]="importStage"
-  [vhaFileHistory]="vhaFileHistory"
-  [wizard]="wizard"
- />
-}
+                                                                                      [canCloseWizard]="canCloseWizard"
+                                                                                      [importStage]="importStage"
+                                                                                      [vhaFileHistory]="vhaFileHistory"
+                                                                                      [wizard]="wizard"
+                                                                                      />
+                                                                                    }
 
-<!-- TAG COLOR PICKER -->
-@if (showTagColorPicker) {
-<app-tag-color-picker
-  [position]="tagColorPickerPosition"
-  [currentColor]="currentTagColor"
-  [darkMode]="settingsButtons['darkMode'].toggled"
-  (colorSelected)="onTagColorSelected($event)"
-  (close)="onTagColorPickerClose()"
- />
-}
+                                                                                    <!-- TAG COLOR PICKER -->
+                                                                                    @if (showTagColorPicker) {
+                                                                                      <app-tag-color-picker
+                                                                                        [position]="tagColorPickerPosition"
+                                                                                        [currentColor]="currentTagColor"
+                                                                                        [darkMode]="settingsButtons['darkMode'].toggled"
+                                                                                        (colorSelected)="onTagColorSelected($event)"
+                                                                                        (close)="onTagColorPickerClose()"
+                                                                                        />
+                                                                                      }

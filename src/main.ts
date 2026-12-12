@@ -1,6 +1,6 @@
 import './desktop/process-shim';
 
-import { NgZone, enableProdMode } from '@angular/core';
+import { NgZone, enableProdMode, provideZoneChangeDetection } from '@angular/core';
 import { platformBrowserDynamic } from '@angular/platform-browser-dynamic';
 
 import { AppModule } from './app/app.module';
@@ -16,9 +16,7 @@ if (AppConfig.production) {
 }
 
 platformBrowserDynamic()
-  .bootstrapModule(AppModule, {
-    preserveWhitespaces: false
-  })
+  .bootstrapModule(AppModule, { applicationProviders: [provideZoneChangeDetection()], preserveWhitespaces: false,})
   .then((moduleRef) => {
     // Route Tauri event dispatch through the Angular zone so replies
     // (face index updates, progress, ...) trigger change detection
