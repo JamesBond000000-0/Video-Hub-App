@@ -345,12 +345,14 @@ export const SettingsButtons: SettingsButtonsType = {
   },
   'doubleClickMode': {
     description: 'BUTTONS.doubleClickModeDescription',
-    hidden: true,
+    hidden: false,
     iconName: 'icon-double-click',
     moreInfo: 'BUTTONS.doubleClickMoreInfo',
     settingsHeading: 'SETTINGS.doubleClickMode',
     title: 'BUTTONS.doubleClickModeHint',
-    toggled: false
+    // Default ON: a single click selects instead of launching the
+    // external player by accident; double-click opens the video.
+    toggled: true
   },
   'dragVideoOutOfApp': {
     description: 'BUTTONS.dragVideoOutOfAppDescription',

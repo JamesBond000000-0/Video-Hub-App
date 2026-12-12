@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import type { AppStateInterface } from '../../common/app-state';
 import type { SettingsButtonsType } from '../../common/settings-buttons';
@@ -7,6 +7,7 @@ import type { SettingsButtonsType } from '../../common/settings-buttons';
   standalone: false,
   selector: 'app-title-bar',
   templateUrl: './title-bar.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./title-bar.component.scss']
 })
 export class TitleBarComponent {

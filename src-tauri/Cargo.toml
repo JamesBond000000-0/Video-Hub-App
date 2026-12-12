@@ -6,7 +6,7 @@ authors = ["Boris Yakubchik and Video Hub App contributors"]
 license = "MIT"
 repository = "https://github.com/whyboris/Video-Hub-App"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.94"
 
 [lib]
 name = "video_hub_app_lib"

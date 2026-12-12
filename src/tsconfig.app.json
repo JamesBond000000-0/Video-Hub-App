@@ -11,5 +11,8 @@
     "app-builds",
     "node_modules",
     "**/*.worker.ts"
-  ]
+  ],
+  "angularCompilerOptions": {
+    "strictTemplates": false
+  }
 }

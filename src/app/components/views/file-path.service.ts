@@ -95,33 +95,6 @@ export class FilePathService {
   }
 
   /**
-   * Faces whose display crop turned out to be missing. Display crops exist
-   * only for faces that were group representatives at scan time; a pinned
-   * representative from another face has none, so templates fall back to
-   * the aligned crop (which exists for every face). The fallback must live
-   * in the [src] binding value: an imperative img.src write is overwritten
-   * by the next change-detection cycle and the broken URL is re-requested.
-   */
-  private readonly failedFaceCrops = new Set<string>();
-
-  /** Record a missing display crop; returns true only the first time. */
-  markFaceCropFailed(faceId: string): boolean {
-    if (this.failedFaceCrops.has(faceId)) {
-      return false;
-    }
-    this.failedFaceCrops.add(faceId);
-    return true;
-  }
-
-  /** Display crop URL, or the aligned-crop fallback for known-missing crops. */
-  createFaceCropPathOrAligned(folderPath: string, hubName: string, faceId: string): string {
-    if (this.failedFaceCrops.has(faceId)) {
-      return this.createFaceAlignedPath(folderPath, hubName, faceId);
-    }
-    return this.createFaceCropPath(folderPath, hubName, faceId);
-  }
-
-  /**
    * return file name without extension
    * e.g. `video.mp4` => `video`
    */

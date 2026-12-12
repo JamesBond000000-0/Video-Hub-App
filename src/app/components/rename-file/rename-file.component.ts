@@ -1,5 +1,5 @@
 import type { OnInit, ElementRef, OnDestroy } from '@angular/core';
-import { ChangeDetectorRef, input, viewChild } from '@angular/core';
+import { ChangeDetectorRef, input, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import { Component } from '@angular/core';
 
 import type { Observable, Subscription } from 'rxjs';
@@ -13,6 +13,7 @@ import type { RenameFileResponse } from '../../../../interfaces/shared-interface
   standalone: false,
   selector: 'app-rename-file',
   templateUrl: './rename-file.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [
     '../rightclick.scss',
     '../wizard-button.scss',

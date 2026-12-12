@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import { ImageElementService } from './../../services/image-element.service';
 import { SourceFolderService } from '../statistics/source-folder.service';
@@ -18,6 +18,7 @@ import type { SettingsButtonsType } from '../../common/settings-buttons';
     '../buttons.scss',
     './similar-tray.component.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [modalAnimation, similarResultsText]
 })
 export class SimilarTrayComponent {

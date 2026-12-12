@@ -1,10 +1,11 @@
 import type { OnInit, OnDestroy} from '@angular/core';
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 @Component({
   standalone: false,
   selector: 'app-slider-filter',
   templateUrl: './slider-filter.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [ './slider-filter.component.scss' ]
 })
 export class SliderFilterComponent implements OnInit, OnDestroy {

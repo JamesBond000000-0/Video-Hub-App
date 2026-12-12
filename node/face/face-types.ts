@@ -123,8 +123,8 @@ export interface FaceVideoEntry {
   status: 'done' | 'none' | 'error';
   scannedAt: number;              // epoch ms
   frameCount: number;             // frames sampled (§5.1)
-  faces?: FaceRecord[];           // Electron payloads carry full records
-  groups?: FaceGroupSummary[];    // Tauri slim payloads carry summaries instead
+  faces: FaceRecord[];            // Electron payloads carry full records
+  groups?: FaceGroupSummary[];    // Tauri slim payloads carry summaries instead (faces then absent at runtime)
   error?: string;
 }
 

@@ -47,9 +47,7 @@ if (!isTauriRuntime && (window as any).myElectron?.receiveFromMain) {
 }
 
 platformBrowserDynamic()
-  .bootstrapModule(AppModule, {
-    preserveWhitespaces: false
-  })
+  .bootstrapModule(AppModule, { applicationProviders: [provideZoneChangeDetection()], preserveWhitespaces: false,})
   .then((moduleRef) => {
     appRef = moduleRef.injector.get(ApplicationRef);
     // Tauri event dispatch runs the subscriber callbacks and then ticks

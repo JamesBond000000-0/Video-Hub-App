@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import type { SettingsButtonKey, SettingsButtonsType } from '../../common/settings-buttons';
 
@@ -6,6 +6,7 @@ import type { SettingsButtonKey, SettingsButtonsType } from '../../common/settin
   standalone: false,
   selector: 'app-button',
   templateUrl: './button.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [
     '../buttons.scss',
     './button.component.scss'

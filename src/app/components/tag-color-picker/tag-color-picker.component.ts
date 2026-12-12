@@ -1,4 +1,4 @@
-import { Component, OnInit, input, output } from '@angular/core';
+import { Component, OnInit, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import { ContextMenuCoordinate } from '../../../../interfaces/shared-interfaces';
 
@@ -6,6 +6,7 @@ import { ContextMenuCoordinate } from '../../../../interfaces/shared-interfaces'
   standalone: false,
   selector: 'app-tag-color-picker',
   templateUrl: './tag-color-picker.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./tag-color-picker.component.scss']
 })
 export class TagColorPickerComponent implements OnInit {

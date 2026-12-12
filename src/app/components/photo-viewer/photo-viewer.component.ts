@@ -1,4 +1,4 @@
-import { Component, HostListener, input, output } from '@angular/core';
+import { Component, HostListener, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import { FilePathService } from '../views/file-path.service';
 
@@ -16,6 +16,7 @@ import type { ImageElement } from '../../../../interfaces/final-object.interface
   standalone: false,
   selector: 'app-photo-viewer',
   templateUrl: './photo-viewer.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./photo-viewer.component.scss']
 })
 export class PhotoViewerComponent {

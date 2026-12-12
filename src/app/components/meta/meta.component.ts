@@ -1,5 +1,5 @@
 import type { OnInit, ElementRef, OnDestroy } from '@angular/core';
-import { ChangeDetectorRef, input, output, viewChild } from '@angular/core';
+import { ChangeDetectorRef, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import { Component, Input } from '@angular/core';
 
 import type { Subscription, Observable } from 'rxjs';
@@ -20,6 +20,7 @@ import { SettingsButtons } from '../../common/settings-buttons';
   standalone: false,
   selector: 'app-meta-item',
   templateUrl: './meta.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [ './meta.component.scss' ]
 })
 export class MetaComponent implements OnInit, OnDestroy {

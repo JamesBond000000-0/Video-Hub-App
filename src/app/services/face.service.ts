@@ -81,6 +81,7 @@ export class FaceService {
   private faceGroupsByVideoMap = new Map<string, FaceGroupForDisplay[]>();
   private sortedSidebarPersons: PersonRecord[] = [];
   private earliestByPersonMap = new Map<string, number>();
+  private displayCropFaceIds = new Set<string>();
   private personFacesCache = new Map<string, PersonFaceInfo[]>();
 
   private initialized = false;
@@ -276,6 +277,7 @@ export class FaceService {
 
     const groupsByPerson = new Map<string, PersonGroupInfo[]>();
     const groupsByVideo = new Map<string, FaceGroupForDisplay[]>();
+    const displayCrops = new Set<string>();
     const videos = (this.faceIndex && this.faceIndex.videos) || {};
     Object.keys(videos).forEach((hash) => {
       const entry = videos[hash];
@@ -295,6 +297,7 @@ export class FaceService {
           if (!summary.representativeFaceId) {
             return;
           }
+          displayCrops.add(summary.representativeFaceId);
           const times = [...summary.times].sort((a, b) => a - b);
           pushGroup({
             key: hash + '#' + summary.groupId,
@@ -346,6 +349,7 @@ export class FaceService {
           if (!group.representativeFaceId) {
             return;
           }
+          displayCrops.add(group.representativeFaceId);
           pushGroup(group);
           displayGroups.push({
             groupId: group.groupId,
@@ -379,6 +383,16 @@ export class FaceService {
       }
     });
     this.earliestByPersonMap = earliest;
+    this.displayCropFaceIds = displayCrops;
+  }
+
+  /**
+   * Whether a 256px display crop exists for this face (only group
+   * representatives got one at scan time). Faces without one must be
+   * shown via their aligned crop instead.
+   */
+  hasDisplayCrop(faceId: string): boolean {
+    return this.displayCropFaceIds.has(faceId);
   }
 
   /** Earliest sampled second this person was detected at (undefined if none). */

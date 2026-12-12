@@ -1,4 +1,4 @@
-import { Component, Input, input, output, viewChild } from '@angular/core';
+import { Component, Input, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import type { ElementRef } from '@angular/core';
 
 import { ManualTagsService } from './manual-tags.service';
@@ -9,6 +9,7 @@ import type { Tag, TagEmit } from '../../../../interfaces/shared-interfaces';
   standalone: false,
   selector: 'app-view-tags-component',
   templateUrl: 'view-tags.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['../search.scss',
               'view-tags.component.scss',
               '../../fonts/icons.scss']

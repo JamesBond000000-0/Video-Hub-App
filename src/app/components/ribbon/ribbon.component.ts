@@ -1,4 +1,4 @@
-import { Component, Input, input, output } from '@angular/core';
+import { Component, Input, input, output, ChangeDetectionStrategy } from '@angular/core';
 import { buttonAnimation } from '../../common/animations';
 import type { SettingsButtonsType, SettingsButtonKey } from '../../common/settings-buttons';
 
@@ -10,6 +10,7 @@ import type { SettingsButtonsType, SettingsButtonKey } from '../../common/settin
     '../buttons.scss',
     './ribbon.component.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [buttonAnimation]
 })
 export class RibbonComponent {

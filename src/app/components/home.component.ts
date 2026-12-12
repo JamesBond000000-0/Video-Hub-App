@@ -1,5 +1,5 @@
 import type { AfterViewInit, ElementRef, OnInit } from '@angular/core';
-import { ChangeDetectorRef, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, signal, viewChild } from '@angular/core';
 import { Component, HostListener } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 
@@ -33,6 +33,7 @@ import { SortOrderComponent } from './sort-order/sort-order.component';
 import type { ContextMenuCoordinate } from '../../../interfaces/shared-interfaces';
 import type { FinalObject, ImageElement, ScreenshotSettings, FaceSettings, PhotoSettings, ResolutionString } from '../../../interfaces/final-object.interface';
 import type { ImportStage } from '../../../node/main-support';
+import type { PersonRecord } from '../../../node/face/face-types';
 import type { ServerDetails } from './statistics/statistics.component';
 import type { RemoteSettings, SettingsButtonSavedProperties, SettingsObject } from '../../../interfaces/settings-object.interface';
 import type { SortType } from '../pipes/sorting.pipe';
@@ -94,6 +95,7 @@ import {
     './resolution.scss',
     './rightclick.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [
     bottomTrayAnimation,
     buttonAnimation,
@@ -301,6 +303,9 @@ export class HomeComponent implements OnInit, AfterViewInit {
 
   personsViewOpen = false;      // person list modal (§8.2)
   personFilterId = '';          // person filter (§8.1); '' = off
+
+  /** Faces whose display crop is missing (see sidebarCropPath). */
+  private missingDisplayCrops = new Set<string>();
   private faceSettingsSnapshot: FaceSettings = { ...DEFAULT_FACE_SETTINGS };
 
   // ========================================================================
@@ -430,7 +435,7 @@ export class HomeComponent implements OnInit, AfterViewInit {
   ) { }
 
   ngOnInit() {
-    this.translate.setDefaultLang('en');
+    this.translate.setFallbackLang('en').subscribe();
     this.changeLanguage('en');
 
     this.faceService.initialize();
@@ -1330,14 +1335,20 @@ export class HomeComponent implements OnInit, AfterViewInit {
   }
 
   /**
-   * Sidebar person thumbnail failed to load (pinned representative without
-   * a display crop): record it in FilePathService so the [src] binding
-   * falls back to the aligned crop from the next cycle on.
+   * Sidebar avatar URL for a person. Display crops (256px) exist only
+   * for faces that were group representatives at scan time; a pinned
+   * representative from another face falls back to its aligned crop
+   * (same rule as the People cards).
    */
-  public onPersonSidebarThumbError(person: { representativeFaceId: string }): void {
-    if (this.filePathService.markFaceCropFailed(person.representativeFaceId)) {
-      this.cd.detectChanges();
-    }
+  sidebarCropPath(person: PersonRecord): string {
+    const faceId = person.representativeFaceId;
+    return this.missingDisplayCrops.has(faceId) || !this.faceService.hasDisplayCrop(faceId)
+      ? this.filePathService.createFaceAlignedPath(this.appState.selectedOutputFolder, this.appState.hubName, faceId)
+      : this.filePathService.createFaceCropPath(this.appState.selectedOutputFolder, this.appState.hubName, faceId);
+  }
+
+  onSidebarCropError(person: PersonRecord): void {
+    this.missingDisplayCrops.add(person.representativeFaceId);
   }
 
   /**
@@ -1705,6 +1716,10 @@ export class HomeComponent implements OnInit, AfterViewInit {
     this.settingTabToShow = 2;
     this.settingsModalOpen = !this.settingsModalOpen;
     if (this.settingsModalOpen) {
+      // Modals are mutually exclusive: opening Settings closes the
+      // Persons view (they stack at nearly the same position, which
+      // made the close button look unresponsive).
+      this.personsViewOpen = false;
       this.settingsTriggerElement = document.activeElement as HTMLElement;
       setTimeout(() => {
         document.querySelector<HTMLElement>('.settings-modal .close-settings')?.focus();

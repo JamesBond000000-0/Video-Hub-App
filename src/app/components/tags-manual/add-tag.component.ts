@@ -1,4 +1,4 @@
-import { Component, input, output, viewChild } from '@angular/core';
+import { Component, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 import { ManualTagsService } from './manual-tags.service';
 
@@ -8,6 +8,7 @@ import type { OnInit, ElementRef } from '@angular/core';
   standalone: false,
   selector: 'app-add-tag-component',
   templateUrl: 'add-tag.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['../search-input.scss',
               'add-tag.component.scss']
 })
