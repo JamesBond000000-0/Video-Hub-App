@@ -1,5 +1,8 @@
+@use '../variables';
+
 .persons-view {
   max-height: calc(100vh - 120px);
+  overscroll-behavior: contain;
   overflow-y: auto;
   padding: 10px 16px 16px;
 }
@@ -7,7 +10,8 @@
 .persons-header {
   align-items: center;
   display: flex;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 12px;
 
   .persons-title {
@@ -33,6 +37,7 @@
 }
 
 .person-card {
+  border-radius: 8px;
   text-align: center;
 
   &.person-hidden {
@@ -42,7 +47,6 @@
   &.person-selected {
     outline: 2px solid currentColor;
     outline-offset: 2px;
-    border-radius: 6px;
   }
 
   .person-crop {
@@ -81,11 +85,22 @@
   .person-hide-button {
     background: none;
     border: none;
+    border-radius: 6px;
     cursor: pointer;
     font-size: 11px;
     margin-top: 2px;
     opacity: 0.7;
+    padding: 2px 6px;
     text-decoration: underline;
+    text-underline-offset: 2px;
+    -webkit-tap-highlight-color: transparent;
+
+    @media (hover: hover) {
+      &:hover {
+        background-color: variables.$gray-10;
+        opacity: 1;
+      }
+    }
   }
 
   .person-select {
@@ -140,14 +155,18 @@
     .face-time-chip {
       background: none;
       border: 1px solid currentColor;
-      border-radius: 8px;
+      border-radius: 999px;
       color: inherit;
       cursor: pointer;
       font-size: 11px;
-      padding: 1px 6px;
+      padding: 1px 7px;
+      -webkit-tap-highlight-color: transparent;
 
-      &:hover {
-        text-decoration: underline;
+      @media (hover: hover) {
+        &:hover {
+          background-color: variables.$gray-10;
+          text-decoration: underline;
+        }
       }
     }
 
@@ -159,10 +178,27 @@
     .person-hide-button {
       background: none;
       border: none;
+      border-radius: 6px;
       cursor: pointer;
       font-size: 11px;
       opacity: 0.7;
+      padding: 2px 6px;
       text-decoration: underline;
+      text-underline-offset: 2px;
+      -webkit-tap-highlight-color: transparent;
+
+      @media (hover: hover) {
+        &:hover {
+          background-color: variables.$gray-10;
+          opacity: 1;
+        }
+      }
+
+      &:disabled {
+        cursor: default;
+        opacity: 0.45;
+        pointer-events: none;
+      }
     }
   }
 
@@ -177,4 +213,150 @@
       opacity: 0.75;
     }
   }
+}
+
+// ============================================================================
+// People-surface buttons. The settings toolbar's icon-button classes
+// (21px boxes with square corners) were being reused for full text
+// buttons here, which is why they looked tacked on. These classes use
+// the same gray tokens/density as the rest of the app, sized for text.
+// ============================================================================
+
+.persons-btn {
+  -webkit-tap-highlight-color: transparent;
+  align-items: center;
+  background: variables.$gray-15;
+  border: 1px solid variables.$gray-30;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.18), inset 0 1px 0 oklch(1 0 0 / 0.35);
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 13px;
+  gap: 6px;
+  justify-content: center;
+  padding: 6px 12px;
+  transition: background-color 120ms ease, color 120ms ease, transform 60ms ease;
+
+  @media (hover: hover) {
+    &:hover {
+      background-color: variables.$gray-10;
+    }
+  }
+
+  &:active {
+    transform: translateY(1px);
+  }
+
+  &:focus-visible {
+    outline: 2px solid variables.$pretty-blue;
+    outline-offset: 2px;
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.45;
+    pointer-events: none;
+  }
+}
+
+// Toggled on (merge mode entered): same pressed language as the
+// settings toolbar's toggled state.
+.persons-btn-toggled {
+  background: variables.$gray-40;
+  box-shadow: inset 0 1px 3px oklch(0 0 0 / 0.25);
+  color: variables.$white;
+  transform: translateY(1px);
+}
+
+// Armed confirmation (second click executes a destructive merge/move):
+// the app's existing armed red, from the wizard/edit-mode buttons.
+.persons-btn-armed {
+  background: variables.$pretty-red;
+  border-color: variables.$dark-red;
+  color: variables.$black;
+  font-weight: bold;
+
+  @media (hover: hover) {
+    &:hover {
+      background-color: variables.$pretty-red-lighter;
+    }
+  }
+}
+
+// Quiet text buttons (Cancel, Hide/Groups links, Show more).
+.persons-btn-quiet {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: 12px;
+  padding: 4px 8px;
+
+  @media (hover: hover) {
+    &:hover {
+      background-color: variables.$gray-10;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+  }
+}
+
+.persons-dark {
+  .persons-btn {
+    background: variables.$gray-85;
+    border-color: variables.$gray-70;
+    box-shadow: 0 1px 2px oklch(0 0 0 / 0.4), inset 0 1px 0 oklch(1 0 0 / 0.08);
+  }
+
+  .persons-btn-toggled {
+    background: variables.$black;
+  }
+
+  .persons-btn-quiet:hover {
+    background-color: variables.$gray-80;
+  }
+
+  .person-hide-button:hover {
+    background-color: variables.$gray-80;
+  }
+
+  .face-time-chip:hover {
+    background-color: variables.$gray-80;
+  }
+}
+
+// Merge confirmation bar as its own surface, above the grid.
+.merge-bar {
+  align-items: center;
+  background: variables.$gray-05;
+  border: 1px solid variables.$gray-30;
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+
+  & > span {
+    flex: 1 1 260px;
+  }
+}
+
+.persons-dark .merge-bar {
+  background: variables.$gray-85;
+  border-color: variables.$gray-70;
+}
+
+// Content images get a hairline inset outline in pure black/white.
+.person-crop,
+.group-crop {
+  border: 1px solid transparent;
+  box-shadow: inset 0 0 0 1px oklch(0 0 0 / 0.1);
+}
+
+.persons-dark .person-crop,
+.persons-dark .group-crop {
+  box-shadow: inset 0 0 0 1px oklch(1 0 0 / 0.1);
 }
