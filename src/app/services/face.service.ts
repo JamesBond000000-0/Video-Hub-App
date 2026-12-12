@@ -63,6 +63,14 @@ export class FaceService {
   personsByVideo: Record<string, string[]> = {};
   personsVersion = 0; // bumped on every index receipt; used as a pipe trigger
 
+  // Derived caches rebuilt once per index receipt (rebuildDerivedCache):
+  // template bindings read these O(1) maps instead of re-scanning every
+  // face on each change-detection cycle.
+  private personByIdMap = new Map<string, PersonRecord>();
+  private groupsByPersonMap = new Map<string, PersonGroupInfo[]>();
+  private faceGroupsByVideoMap = new Map<string, FaceGroupForDisplay[]>();
+  private sortedSidebarPersons: PersonRecord[] = [];
+
   private initialized = false;
 
   constructor(
@@ -75,7 +83,7 @@ export class FaceService {
   }
 
   personById(personId: string): PersonRecord {
-    return this.persons.filter((p) => p.personId === personId)[0];
+    return this.personByIdMap.get(personId);
   }
 
   /** Numeric part of a person ID, for the "Person N" fallback label. */
@@ -86,10 +94,7 @@ export class FaceService {
 
   /** Sidebar order (§8.1): most videos first; hidden persons excluded. */
   sidebarPersons(limit: number): PersonRecord[] {
-    return this.persons
-      .filter((p) => !p.hidden)
-      .sort((a, b) => (b.videoHashes.length - a.videoHashes.length) || (b.faceCount - a.faceCount))
-      .slice(0, limit);
+    return this.sortedSidebarPersons.slice(0, limit);
   }
 
   initialize(): void {
@@ -122,8 +127,23 @@ export class FaceService {
       if (payload && payload.stats) {
         this.stats = payload.stats;
       }
-      this.personsByVideo = (payload && payload.personsByVideo) || {};
+      if (payload && payload.personsByVideo) {
+        this.personsByVideo = payload.personsByVideo;
+      } else if (this.modelMismatch) {
+        this.personsByVideo = {};
+      } else {
+        // Slim payload: rebuild video -> person IDs from the persons'
+        // own videoHashes (same content the backend map carried).
+        const derived: Record<string, string[]> = {};
+        this.persons.forEach((person) => {
+          (person.videoHashes || []).forEach((hash) => {
+            (derived[hash] = derived[hash] || []).push(person.personId);
+          });
+        });
+        this.personsByVideo = derived;
+      }
       this.personsVersion++;
+      this.rebuildDerivedCache();
       this.applyPersonsCache();
     });
 
@@ -204,52 +224,115 @@ export class FaceService {
   }
 
   /**
+   * Rebuild every derived view from the just-received index, once.
+   * Supports both payload shapes: Electron's full face records and
+   * Tauri's slim per-group summaries. Afterwards `groupsOfPerson`,
+   * `faceGroupsForVideo`, `personById` and `sidebarPersons` are map
+   * lookups, so change detection never re-scans the index.
+   */
+  private rebuildDerivedCache(): void {
+    this.personByIdMap = new Map(this.persons.map((p) => [p.personId, p]));
+    this.sortedSidebarPersons = this.persons
+      .filter((p) => !p.hidden)
+      .sort((a, b) => (b.videoHashes.length - a.videoHashes.length) || (b.faceCount - a.faceCount));
+
+    const groupsByPerson = new Map<string, PersonGroupInfo[]>();
+    const groupsByVideo = new Map<string, FaceGroupForDisplay[]>();
+    const videos = (this.faceIndex && this.faceIndex.videos) || {};
+    Object.keys(videos).forEach((hash) => {
+      const entry = videos[hash];
+      if (!entry) {
+        return;
+      }
+      const displayGroups: FaceGroupForDisplay[] = [];
+      const pushGroup = (group: PersonGroupInfo) => {
+        const owner = group.personId || '';
+        if (!groupsByPerson.has(owner)) {
+          groupsByPerson.set(owner, []);
+        }
+        groupsByPerson.get(owner).push(group);
+      };
+      if (entry.groups) {
+        entry.groups.forEach((summary) => {
+          if (!summary.representativeFaceId) {
+            return;
+          }
+          const times = [...summary.times].sort((a, b) => a - b);
+          pushGroup({
+            key: hash + '#' + summary.groupId,
+            videoHash: hash,
+            groupId: summary.groupId,
+            representativeFaceId: summary.representativeFaceId,
+            faceCount: summary.faceCount,
+            times,
+            personId: summary.personId || '',
+          });
+          displayGroups.push({
+            groupId: summary.groupId,
+            representativeFaceId: summary.representativeFaceId,
+            times,
+            personId: summary.personId || '',
+          });
+        });
+      } else if (entry.faces) {
+        // Legacy full-record shape (Electron): aggregate per group.
+        const byKey = new Map<string, PersonGroupInfo>();
+        entry.faces.forEach((face) => {
+          if (face.groupId < 0) {
+            return;
+          }
+          const key = hash + '#' + face.groupId;
+          if (!byKey.has(key)) {
+            byKey.set(key, {
+              key,
+              videoHash: hash,
+              groupId: face.groupId,
+              representativeFaceId: '',
+              faceCount: 0,
+              times: [],
+              personId: face.personId || '',
+            });
+          }
+          const group = byKey.get(key);
+          group.faceCount++;
+          group.times.push(face.t);
+          if (face.personId) {
+            group.personId = face.personId;
+          }
+          if (face.representative) {
+            group.representativeFaceId = face.faceId;
+          }
+        });
+        byKey.forEach((group) => {
+          group.times.sort((a, b) => a - b);
+          if (!group.representativeFaceId) {
+            return;
+          }
+          pushGroup(group);
+          displayGroups.push({
+            groupId: group.groupId,
+            representativeFaceId: group.representativeFaceId,
+            times: group.times,
+            personId: group.personId,
+          });
+        });
+      }
+      groupsByVideo.set(hash, displayGroups);
+    });
+    const byFaceCountThenKey = (a: PersonGroupInfo, b: PersonGroupInfo) =>
+      (b.faceCount - a.faceCount) || (a.key < b.key ? -1 : 1);
+    groupsByPerson.forEach((list) => list.sort(byFaceCountThenKey));
+    this.groupsByPersonMap = groupsByPerson;
+    this.faceGroupsByVideoMap = groupsByVideo;
+  }
+
+  /**
    * All (video, group)s belonging to a person, across videos (Phase 3).
    * Pass '' for the groups no person currently owns (unassigned),
    * e.g. after a group was manually moved back to unassigned.
    */
   groupsOfPerson(personId: string): PersonGroupInfo[] {
-    if (!this.faceIndex || !this.faceIndex.videos) {
-      return [];
-    }
-    const byKey = new Map<string, PersonGroupInfo>();
-    Object.keys(this.faceIndex.videos).forEach((hash) => {
-      const entry = this.faceIndex.videos[hash];
-      if (!entry || !entry.faces) {
-        return;
-      }
-      entry.faces.forEach((face) => {
-        if (face.groupId < 0 || (face.personId || '') !== personId) {
-          return;
-        }
-        const key = hash + '#' + face.groupId;
-        if (!byKey.has(key)) {
-          byKey.set(key, {
-            key,
-            videoHash: hash,
-            groupId: face.groupId,
-            representativeFaceId: '',
-            faceCount: 0,
-            times: [],
-            personId,
-          });
-        }
-        const group = byKey.get(key);
-        group.faceCount++;
-        group.times.push(face.t);
-        if (face.representative) {
-          group.representativeFaceId = face.faceId;
-        }
-      });
-    });
-    const result: PersonGroupInfo[] = [];
-    byKey.forEach((group) => {
-      group.times.sort((a, b) => a - b);
-      if (group.representativeFaceId) {
-        result.push(group);
-      }
-    });
-    return result.sort((a, b) => (b.faceCount - a.faceCount) || (a.key < b.key ? -1 : 1));
+    return this.groupsByPersonMap.get(personId) || [];
   }
 
   sendSettings(settings: FaceSettings): void {
@@ -272,35 +355,7 @@ export class FaceService {
    * in that order). Empty when the video has no face data.
    */
   faceGroupsForVideo(hash: string): FaceGroupForDisplay[] {
-    if (!this.faceIndex || !this.faceIndex.videos) {
-      return [];
-    }
-    const entry = this.faceIndex.videos[hash];
-    if (!entry || !entry.faces || entry.faces.length === 0) {
-      return [];
-    }
-    const groups = new Map<number, FaceGroupForDisplay>();
-    entry.faces.forEach((face) => {
-      if (!groups.has(face.groupId)) {
-        groups.set(face.groupId, { groupId: face.groupId, representativeFaceId: '', times: [], personId: '' });
-      }
-      const group = groups.get(face.groupId);
-      group.times.push(face.t);
-      if (face.personId) {
-        group.personId = face.personId;
-      }
-      if (face.representative) {
-        group.representativeFaceId = face.faceId;
-      }
-    });
-    const result: FaceGroupForDisplay[] = [];
-    groups.forEach((group) => {
-      group.times.sort((a, b) => a - b);
-      if (group.representativeFaceId) {
-        result.push(group);
-      }
-    });
-    return result;
+    return this.faceGroupsByVideoMap.get(hash) || [];
   }
 
 }

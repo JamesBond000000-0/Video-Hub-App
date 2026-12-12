@@ -123,8 +123,18 @@ export interface FaceVideoEntry {
   status: 'done' | 'none' | 'error';
   scannedAt: number;              // epoch ms
   frameCount: number;             // frames sampled (§5.1)
-  faces: FaceRecord[];
+  faces?: FaceRecord[];           // Electron payloads carry full records
+  groups?: FaceGroupSummary[];    // Tauri slim payloads carry summaries instead
   error?: string;
+}
+
+/** Per-(video, group) summary used by the Tauri slim payload. */
+export interface FaceGroupSummary {
+  groupId: number;
+  personId: string;               // '' when unassigned
+  representativeFaceId: string;   // '' when no face carries the rep flag
+  faceCount: number;
+  times: number[];                // appearance times (seconds)
 }
 
 export interface FaceIndexFile {
@@ -156,7 +166,9 @@ export interface FaceIndexPayload {
   // Derived cache for the .vha2 `ImageElement.persons` field (§6.5):
   // video hash -> person IDs appearing in it. Empty when there is no
   // (valid) face index, in which case the renderer clears the cache.
-  personsByVideo: Record<string, string[]>;
+  // Optional: the Tauri slim payload omits it and the renderer
+  // rebuilds the map from `persons[].videoHashes`.
+  personsByVideo?: Record<string, string[]>;
 }
 
 export interface FaceStats {

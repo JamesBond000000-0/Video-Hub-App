@@ -75,6 +75,11 @@ export class DetailsComponent {
 
   starRatingHack: StarRating; // updates stars when heart toggled in app-thumbnail
 
+  // faceGroups() memo, keyed by video hash + persons version: the meta
+  // template calls it twice per change-detection cycle.
+  private cachedFaceGroupsKey = '';
+  private cachedFaceGroups: FaceDisplayGroup[] = [];
+
   constructor(
     public faceService: FaceService,
     public filePathService: FilePathService,
@@ -91,7 +96,12 @@ export class DetailsComponent {
     if (!video || !video.hash) {
       return [];
     }
-    return this.faceService.faceGroupsForVideo(video.hash).map((group) => {
+    const cacheKey = video.hash + '@' + this.faceService.personsVersion;
+    if (this.cachedFaceGroupsKey === cacheKey) {
+      return this.cachedFaceGroups;
+    }
+    this.cachedFaceGroupsKey = cacheKey;
+    this.cachedFaceGroups = this.faceService.faceGroupsForVideo(video.hash).map((group) => {
       const person = group.personId ? this.faceService.personById(group.personId) : undefined;
       return {
         cropPath: this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), group.representativeFaceId),
@@ -101,6 +111,7 @@ export class DetailsComponent {
         personNumber: person ? this.faceService.personNumber(person) : 0,
       };
     });
+    return this.cachedFaceGroups;
   }
 
   private formatFaceTime(totalSeconds: number): string {

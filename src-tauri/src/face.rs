@@ -227,28 +227,82 @@ fn compute_stats(index: Option<&Value>) -> Value {
   stats
 }
 
-/// Mirror of FaceStore.personsByVideo in node/face/face-store.ts.
-fn persons_by_video(index: &Value) -> Value {
-  let mut out = Map::new();
+/// Slim index for the IPC payload: per-video face records (~200 B
+/// each) are replaced by per-group summaries, which is all the
+/// renderer consumes (persons view + details strip). At 200k faces
+/// this shrinks the payload by roughly an order of magnitude and the
+/// derived `personsByVideo` map is dropped entirely (the frontend
+/// rebuilds it from `persons[].videoHashes`). The on-disk index.json
+/// format is unchanged.
+fn slim_index(index: &Value) -> Value {
+  let mut videos_out = Map::new();
   if let Some(videos) = index.get("videos").and_then(Value::as_object) {
     for (hash, entry) in videos {
-      let mut ids = BTreeSet::new();
+      // Group summaries in first-appearance order.
+      let mut order: Vec<i64> = Vec::new();
+      let mut groups: std::collections::HashMap<i64, (String, String, u64, Vec<f64>)> =
+        std::collections::HashMap::new();
       if let Some(faces) = entry.get("faces").and_then(Value::as_array) {
         for face in faces {
-          if let Some(person_id) = face.get("personId").and_then(Value::as_str) {
-            ids.insert(person_id.to_string());
+          let group_id = face.get("groupId").and_then(Value::as_i64).unwrap_or(-1);
+          if group_id < 0 {
+            continue;
           }
+          if !groups.contains_key(&group_id) {
+            order.push(group_id);
+            groups.insert(group_id, (String::new(), String::new(), 0, Vec::new()));
+          }
+          let (person_id, representative, count, times) =
+            groups.get_mut(&group_id).expect("group summary");
+          if person_id.is_empty() {
+            if let Some(id) = face.get("personId").and_then(Value::as_str) {
+              *person_id = id.to_string();
+            }
+          }
+          if face.get("representative").and_then(Value::as_bool) == Some(true) {
+            *representative = face
+              .get("faceId")
+              .and_then(Value::as_str)
+              .unwrap_or_default()
+              .to_string();
+          }
+          *count += 1;
+          times.push(face.get("t").and_then(Value::as_f64).unwrap_or(0.0));
         }
       }
-      if !ids.is_empty() {
-        out.insert(
-          hash.clone(),
-          Value::Array(ids.into_iter().map(Value::from).collect()),
-        );
+      let groups_json: Vec<Value> = order
+        .iter()
+        .map(|group_id| {
+          let (person_id, representative, count, times) =
+            groups.get(group_id).expect("group summary");
+          json!({
+            "groupId": group_id,
+            "personId": person_id,
+            "representativeFaceId": representative,
+            "faceCount": count,
+            "times": times,
+          })
+        })
+        .collect();
+      let mut slim_entry = json!({
+        "status": entry.get("status").cloned().unwrap_or(Value::String("none".into())),
+        "scannedAt": entry.get("scannedAt").cloned().unwrap_or(Value::from(0)),
+        "frameCount": entry.get("frameCount").cloned().unwrap_or(Value::from(0)),
+        "groups": groups_json,
+      });
+      if let Some(error) = entry.get("error") {
+        slim_entry["error"] = error.clone();
       }
+      videos_out.insert(hash.clone(), slim_entry);
     }
   }
-  Value::Object(out)
+  json!({
+    "version": index.get("version").cloned().unwrap_or(Value::from(1)),
+    "modelId": index.get("modelId").cloned().unwrap_or(Value::Null),
+    "clusterThreshold": index.get("clusterThreshold").cloned().unwrap_or(json!(0.5)),
+    "persons": index.get("persons").cloned().unwrap_or(json!([])),
+    "videos": Value::Object(videos_out),
+  })
 }
 
 /// Mirror of FaceStore.load + payload() for read-only use: builds the
@@ -371,17 +425,12 @@ impl FaceStore {
       .unwrap_or(false);
     json!({
       "index": if Self::has_data(&self.faces_dir) || has_videos {
-        self.index.clone()
+        slim_index(&self.index)
       } else {
         Value::Null
       },
       "modelMismatch": self.model_mismatch,
       "stats": compute_stats(if self.model_mismatch { None } else { Some(&self.index) }),
-      "personsByVideo": if self.model_mismatch {
-        json!({})
-      } else {
-        persons_by_video(&self.index)
-      }
     })
   }
 
@@ -978,7 +1027,7 @@ mod tests {
     assert_eq!(payload["index"], Value::Null);
     assert_eq!(payload["modelMismatch"], Value::Bool(false));
     assert_eq!(payload["stats"]["totalPersons"], 0);
-    assert_eq!(payload["personsByVideo"], json!({}));
+    assert!(payload.get("personsByVideo").is_none(), "slim payload drops the derived map");
     fs::remove_dir_all(dir).ok();
   }
 
@@ -1010,7 +1059,7 @@ mod tests {
   }
 
   #[test]
-  fn payload_computes_stats_and_persons_by_video() {
+  fn payload_computes_stats_and_slim_groups() {
     let dir = temp_dir("faces-sample");
     fs::write(dir.join("index.json"), sample_index("buffalo_l-r50").to_string())
       .expect("write index");
@@ -1021,7 +1070,14 @@ mod tests {
     assert_eq!(payload["stats"]["totalFaces"], 3);
     assert_eq!(payload["stats"]["totalGroups"], 2);
     assert_eq!(payload["stats"]["totalPersons"], 1);
-    assert_eq!(payload["personsByVideo"], json!({ "hashA": ["p000001"] }));
+    // Slim videos carry group summaries, not face records.
+    let groups = &payload["index"]["videos"]["hashA"]["groups"];
+    assert_eq!(groups.as_array().map(Vec::len), Some(2));
+    assert_eq!(groups[0]["personId"], "p000001");
+    assert_eq!(groups[0]["faceCount"], 2);
+    assert_eq!(groups[1]["personId"], "");
+    assert!(payload["index"]["videos"]["hashA"].get("faces").is_none());
+    assert!(payload.get("personsByVideo").is_none());
     fs::remove_dir_all(dir).ok();
   }
 
@@ -1033,7 +1089,7 @@ mod tests {
     let payload = index_payload(&dir, &settings("quality"));
     assert_eq!(payload["modelMismatch"], Value::Bool(true));
     assert_eq!(payload["stats"]["totalPersons"], 0);
-    assert_eq!(payload["personsByVideo"], json!({}));
+    assert!(payload.get("personsByVideo").is_none());
     // The stored index itself is still reported, like the Electron store.
     assert_eq!(payload["index"]["modelId"], "buffalo_sc-mbf");
     fs::remove_dir_all(dir).ok();
@@ -1179,12 +1235,17 @@ mod tests {
         ("p000004".into(), "".into(), false, "vidC-0000".into(), 1),
       ]
     );
-    let payload = store.payload();
-    let index = &payload["index"];
+    // Pin state lives in the stored index (the IPC payload is slimmed).
+    let index = store.index();
     assert_eq!(index["manualUnassigned"], json!(["vidB#0"]));
     assert_eq!(index["manualRepFaces"]["p000001"], json!("vidA-0001"));
     let vid_b0 = &index["videos"]["vidB"]["faces"][0];
     assert!(vid_b0.get("personId").is_none(), "moved group is unassigned");
+    // The slim payload summarizes vidB#0 as an unassigned group.
+    let payload = store.payload();
+    let slim_groups = &payload["index"]["videos"]["vidB"]["groups"];
+    assert_eq!(slim_groups[0]["personId"], "");
+    assert_eq!(slim_groups[0]["groupId"], 0);
 
     // A mismatched store refuses pin edits but still allows renames,
     // exactly like the TS store (assertWritable is not called there).

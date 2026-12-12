@@ -26,6 +26,23 @@ pub const BUFFALO_SC_URL: &str =
 pub const LVFACE_T_URL: &str =
   "https://huggingface.co/bytedance-research/LVFace/resolve/main/LVFace-T_Glint360K/LVFace-T_Glint360K.onnx";
 
+/// Pinned SHA-256 of the downloadable artifacts (computed from the
+/// official sources; the LVFace value also matches the LFS oid in
+/// the Hugging Face API). A mismatch means the download is corrupt,
+/// replaced, or upstream changed the file — fail closed and keep any
+/// previously working models. Update these deliberately when
+/// upstream releases change.
+pub const BUFFALO_L_SHA256: &str =
+  "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f";
+pub const BUFFALO_SC_SHA256: &str =
+  "57d31b56b6ffa911c8a73cfc1707c73cab76efe7f13b675a05223bf42de47c72";
+pub const LVFACE_T_SHA256: &str =
+  "bf8da0e1e93c432d9a1d874a9ba0990f5859f970e8864b3990f2f33d11f9cdb3";
+
+fn sha256_hex(digest: &[u8]) -> String {
+  digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 const QUALITY_FILES: [&str; 3] = ["det_10g.onnx", "w600k_r50.onnx", "genderage.onnx"];
 const LIGHT_FILES: [&str; 2] = ["det_500m.onnx", "w600k_mbf.onnx"];
 const LVFACE_REC_FILE: &str = "LVFace-T_Glint360K.onnx";
@@ -58,7 +75,10 @@ fn download_file(
   url: &str,
   dest: &Path,
   cancel: &AtomicBool,
+  expected_sha256: Option<&str>,
 ) -> Result<(), String> {
+  use sha2::Digest;
+  let mut hasher = sha2::Sha256::new();
   let client = reqwest::blocking::Client::builder()
     .user_agent("VideoHubApp/3 (face model download)")
     // Bound connection stalls and (generously) the whole transfer so a
@@ -107,6 +127,7 @@ fn download_file(
         return Err(format!("Download failed for {url}: {error}"));
       }
     };
+    hasher.update(&buffer[..read]);
     if let Err(error) = file.write_all(&buffer[..read]) {
       cleanup(file);
       return Err(format!("Cannot write {}: {error}", part_path.display()));
@@ -125,6 +146,15 @@ fn download_file(
     return Err(format!(
       "Download of {url} was incomplete: got {received} of {total} bytes"
     ));
+  }
+  if let Some(expected) = expected_sha256 {
+    let actual = sha256_hex(&hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected) {
+      cleanup(file);
+      return Err(format!(
+        "SHA-256 mismatch for {url}: expected {expected}, got {actual}; refusing to use this file"
+      ));
+    }
   }
   drop(file);
   fs::rename(&part_path, dest)
@@ -207,9 +237,10 @@ fn download_buffalo_pack(
   files: &[&str],
   models_root: &Path,
   cancel: &AtomicBool,
+  expected_sha256: &str,
 ) -> Result<(), String> {
   let temp_zip = models_root.join(format!(".download-{dest_pack}.zip"));
-  let result = download_file(app, label, url, &temp_zip, cancel).and_then(|()| {
+  let result = download_file(app, label, url, &temp_zip, cancel, Some(expected_sha256)).and_then(|()| {
     emit_progress(app, progress_payload(label, "extracting", 0, 0, ""));
     extract_zip_entries(&temp_zip, &models_root.join(dest_pack), files, cancel)
   });
@@ -233,7 +264,7 @@ fn ensure_lvface_detector(
   if !quality_det.is_file() {
     // The zip's files must land in quality/ (where the copy below
     // reads det_10g.onnx from), while progress reports under lvface.
-    download_buffalo_pack(app, "lvface", "quality", BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel)?;
+    download_buffalo_pack(app, "lvface", "quality", BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel, BUFFALO_L_SHA256)?;
   }
   fs::create_dir_all(models_root.join("lvface"))
     .map_err(|error| format!("Cannot create lvface folder: {error}"))?;
@@ -255,8 +286,8 @@ pub fn run_download(
     .map_err(|error| format!("Cannot create {}: {error}", models_root.display()))?;
 
   match pack {
-    "quality" => download_buffalo_pack(app, pack, pack, BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel)?,
-    "light" => download_buffalo_pack(app, pack, pack, BUFFALO_SC_URL, &LIGHT_FILES, models_root, cancel)?,
+    "quality" => download_buffalo_pack(app, pack, pack, BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel, BUFFALO_L_SHA256)?,
+    "light" => download_buffalo_pack(app, pack, pack, BUFFALO_SC_URL, &LIGHT_FILES, models_root, cancel, BUFFALO_SC_SHA256)?,
     "lvface" => {
       download_file(
         app,
@@ -264,6 +295,7 @@ pub fn run_download(
         LVFACE_T_URL,
         &models_root.join("lvface").join(LVFACE_REC_FILE),
         cancel,
+        Some(LVFACE_T_SHA256),
       )?;
       ensure_lvface_detector(app, models_root, cancel)?;
     }
@@ -291,6 +323,20 @@ pub fn run_download(
 mod tests {
   use super::*;
   use std::io::Write as _;
+
+  #[test]
+  fn sha256_hex_matches_known_vector_and_detects_mismatch() {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"abc");
+    let digest = hasher.finalize();
+    // NIST example digest for "abc".
+    assert_eq!(
+      sha256_hex(&digest),
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert!(sha256_hex(&digest) != BUFFALO_L_SHA256);
+  }
 
   #[test]
   fn only_known_packs_are_downloadable() {

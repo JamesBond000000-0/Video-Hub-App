@@ -43,8 +43,45 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
+/**
+ * Does this value contain anything the codec must transform (a Map on
+ * the way out, a tagged map on the way in)? Payloads without either
+ * (the common case — e.g. the whole face index) skip the deep clone
+ * entirely and cross as-is; the scan allocates nothing.
+ */
+function containsIpcSpecial(value: unknown, seen = new Set<object>()): boolean {
+  if (value instanceof Map) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      return false;
+    }
+    seen.add(value);
+    return value.some((entry) => containsIpcSpecial(entry, seen));
+  }
+  if (isPlainObject(value)) {
+    if (seen.has(value)) {
+      return false;
+    }
+    seen.add(value);
+    if (IPC_MAP_KEY in value) {
+      return true;
+    }
+    return Object.values(value).some((entry) => containsIpcSpecial(entry, seen));
+  }
+  return false;
+}
+
 /** Convert values which JSON cannot represent but the existing IPC API uses. */
 export function encodeIpcValue(value: unknown): unknown {
+  if (!containsIpcSpecial(value)) {
+    return value;
+  }
+  return encodeIpcValueInner(value);
+}
+
+function encodeIpcValueInner(value: unknown): unknown {
   if (value instanceof Map) {
     return {
       [IPC_MAP_KEY]: Array.from(value.entries(), ([key, entryValue]) => [
@@ -69,6 +106,13 @@ export function encodeIpcValue(value: unknown): unknown {
 
 /** Restore values tagged by encodeIpcValue after they cross the Tauri boundary. */
 export function decodeIpcValue(value: unknown): unknown {
+  if (!containsIpcSpecial(value)) {
+    return value;
+  }
+  return decodeIpcValueInner(value);
+}
+
+function decodeIpcValueInner(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(decodeIpcValue);
   }

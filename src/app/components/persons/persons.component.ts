@@ -58,14 +58,56 @@ export class PersonsComponent {
     public imageElementService: ImageElementService
   ) { }
 
+  // Sorted-persons memo, keyed by the face index version: the template
+  // calls persons() several times per change-detection cycle.
+  private cachedPersonsList: PersonRecord[] = null;
+  private cachedPersonsVersion = -1;
+
   /** Visible persons first (most videos first), hidden ones last. */
   persons(): PersonRecord[] {
-    return [...this.faceService.persons].sort((a, b) => {
-      if (a.hidden !== b.hidden) {
-        return a.hidden ? 1 : -1;
-      }
-      return (b.videoHashes.length - a.videoHashes.length) || (b.faceCount - a.faceCount);
-    });
+    const version = this.faceService.personsVersion;
+    if (this.cachedPersonsList === null || this.cachedPersonsVersion !== version) {
+      this.cachedPersonsVersion = version;
+      this.cachedPersonsList = [...this.faceService.persons].sort((a, b) => {
+        if (a.hidden !== b.hidden) {
+          return a.hidden ? 1 : -1;
+        }
+        return (b.videoHashes.length - a.videoHashes.length) || (b.faceCount - a.faceCount);
+      });
+    }
+    return this.cachedPersonsList;
+  }
+
+  // --- Windowed grid rendering -------------------------------------
+  // Rendering thousands of cards (each with an eager <img>) freezes
+  // the view. Render an initial window and grow it as the scroll
+  // container nears the bottom; variable card heights make true
+  // virtual-scrolling unsound here, windowing keeps the CSS grid.
+  visibleCount = 200;
+  expandedGroupLimit = 100;
+  unassignedGroupLimit = 100;
+
+  visiblePersons(): PersonRecord[] {
+    return this.persons().slice(0, this.visibleCount);
+  }
+
+  hasMorePersons(): boolean {
+    return this.visibleCount < this.persons().length;
+  }
+
+  onPersonsScroll(event: Event): void {
+    const el = event.target as HTMLElement;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 600 && this.hasMorePersons()) {
+      this.visibleCount += 200;
+    }
+  }
+
+  visibleExpandedGroups(person: PersonRecord): PersonGroupInfo[] {
+    return this.groupsOf(person).slice(0, this.expandedGroupLimit);
+  }
+
+  visibleUnassignedGroups(): PersonGroupInfo[] {
+    return this.unassignedGroups().slice(0, this.unassignedGroupLimit);
   }
 
   cropPath(person: PersonRecord): string {
@@ -161,6 +203,7 @@ export class PersonsComponent {
     this.groupSelection.clear();
     this.moveTarget = '';
     this.groupActionArmed = false;
+    this.expandedGroupLimit = 100;
   }
 
   expandedPerson(): PersonRecord {

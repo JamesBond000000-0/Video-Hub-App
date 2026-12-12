@@ -1747,6 +1747,13 @@ mod tests {
 
     store.recluster(0.5).expect("recluster with downloaded embeddings");
     let payload = store.payload();
+    // Slim payload: group summaries instead of face records, and no
+    // derived personsByVideo map.
+    let slim_video = &payload["index"]["videos"][&job.hash];
+    assert!(slim_video.get("faces").is_none(), "faces must not ship in the payload");
+    assert_eq!(slim_video["groups"].as_array().map(Vec::len), Some(1));
+    assert_eq!(slim_video["groups"][0]["faceCount"], result.faces.len());
+    assert!(payload.get("personsByVideo").is_none());
     println!("stats: {}", payload["stats"]);
     assert_eq!(payload["stats"]["scannedVideos"], 1);
     assert!(payload["stats"]["totalFaces"].as_u64().unwrap_or(0) >= 1);
