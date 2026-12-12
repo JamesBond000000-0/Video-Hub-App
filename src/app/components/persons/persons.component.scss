@@ -39,6 +39,12 @@
     opacity: 0.45;
   }
 
+  &.person-selected {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
   .person-crop {
     border-radius: 6px;
     cursor: pointer;
@@ -122,6 +128,27 @@
 
     .group-meta {
       font-size: 12px;
+    }
+
+    .group-times {
+      align-items: center;
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .face-time-chip {
+      background: none;
+      border: 1px solid currentColor;
+      border-radius: 8px;
+      color: inherit;
+      cursor: pointer;
+      font-size: 11px;
+      padding: 1px 6px;
+
+      &:hover {
+        text-decoration: underline;
+      }
     }
 
     .group-representative {

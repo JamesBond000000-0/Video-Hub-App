@@ -185,6 +185,9 @@
       [darkMode]="settingsButtons['darkMode'].toggled"
       [folderPath]="appState.selectedOutputFolder"
       [hubName]="appState.hubName"
+      [openAtTimestamp]="settingsButtons['openAtTimestamp'].toggled"
+      [preferredVideoPlayer]="appState.preferredVideoPlayer"
+      [videoPlayerArgs]="appState.videoPlayerArgs"
      />
   </div>
 }
@@ -1162,7 +1165,9 @@
 
           [video]="item"
 
+          [preferredVideoPlayer]="appState.preferredVideoPlayer"
           [settingsButtons]="settingsButtons"
+          [videoPlayerArgs]="appState.videoPlayerArgs"
 
           [connected]="sourceFolderService.sourceFolderConnected[item.inputSource]"
           [darkMode]="settingsButtons['darkMode'].toggled"

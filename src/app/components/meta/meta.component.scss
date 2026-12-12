@@ -188,9 +188,21 @@ textarea {
       margin-top: 2px;
       max-width: 72px;
       opacity: 0.75;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      text-align: center;
+    }
+
+    .face-strip-time {
+      background: none;
+      border: none;
+      color: inherit;
+      cursor: pointer;
+      font: inherit;
+      padding: 0 2px;
+      text-decoration: underline;
+
+      &:hover {
+        opacity: 1;
+      }
     }
 
     .face-strip-person {

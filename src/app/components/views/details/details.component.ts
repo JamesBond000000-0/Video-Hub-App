@@ -18,6 +18,7 @@ export interface YearEmission {
 export interface FaceDisplayGroup {
   cropPath: string;   // file:// URL of the representative display crop
   timesLabel: string; // appearance times, e.g. "0:12, 1:03"
+  times: number[];    // appearance times in seconds (clickable: play from here)
   personId: string;   // clustered person ('' when unclustered)
   personName: string; // user-assigned person name ('' when unnamed)
   personNumber: number; // numeric part of the person ID, for the fallback label
@@ -47,6 +48,8 @@ export class DetailsComponent {
   readonly video = input<ImageElement>();
 
   readonly settingsButtons = input<any>();
+  readonly preferredVideoPlayer = input<string>('');
+  readonly videoPlayerArgs = input<string>('');
 
   readonly connected = input<boolean>();
   readonly darkMode = input<boolean>();
@@ -106,6 +109,7 @@ export class DetailsComponent {
       return {
         cropPath: this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), group.representativeFaceId),
         timesLabel: group.times.map((t) => this.formatFaceTime(t)).join(', '),
+        times: group.times,
         personId: group.personId,
         personName: person ? person.name : '',
         personNumber: person ? this.faceService.personNumber(person) : 0,

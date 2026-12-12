@@ -5,6 +5,7 @@ import { Component, Input } from '@angular/core';
 import type { Subscription, Observable } from 'rxjs';
 
 import { FilePathService } from '../views/file-path.service';
+import { FaceService } from './../../services/face.service';
 import { ImageElementService } from './../../services/image-element.service';
 import { ManualTagsService } from '../tags-manual/manual-tags.service';
 
@@ -32,6 +33,8 @@ export class MetaComponent implements OnInit, OnDestroy {
   @Input() video: ImageElement;
 
   readonly settingsButtons = input<any>();
+  readonly preferredVideoPlayer = input<string>('');
+  readonly videoPlayerArgs = input<string>('');
 
   readonly focusOnAddTag = input<boolean>(false);
   readonly darkMode = input<boolean>();
@@ -68,9 +71,24 @@ export class MetaComponent implements OnInit, OnDestroy {
   constructor(
     private cd: ChangeDetectorRef,
     public filePathService: FilePathService,
+    public faceService: FaceService,
     public imageElementService: ImageElementService,
     public manualTagsService: ManualTagsService
   ) { }
+
+  /** Play this video from a detected-face timestamp (face strip chips). */
+  playFaceAt(seconds: number): void {
+    const fullPath = this.filePathService.getPathFromImageElement(this.video);
+    const openAtTimestamp = this.settingsButtons()?.['openAtTimestamp']?.toggled ?? false;
+    this.faceService.playVideoAt(fullPath, seconds, this.preferredVideoPlayer(), this.videoPlayerArgs(), openAtTimestamp);
+  }
+
+  formatFaceTime(totalSeconds: number): string {
+    const rounded = Math.round(totalSeconds);
+    const minutes = Math.floor(rounded / 60);
+    const seconds = rounded % 60;
+    return minutes + ':' + String(seconds).padStart(2, '0');
+  }
 
   ngOnInit() {
     this.starRatingHack = this.star();

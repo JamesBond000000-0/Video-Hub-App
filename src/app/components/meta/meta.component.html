@@ -191,7 +191,15 @@
     @for (group of faceGroups(); track group.cropPath) {
       <div class="face-strip-item">
         <img [src]="group.cropPath" width="48" height="48" alt="">
-        <span class="face-strip-times">{{ group.timesLabel }}</span>
+        <span class="face-strip-times">
+          @for (t of group.times; track t) {
+            <button
+              class="face-strip-time"
+              (click)="playFaceAt(t)"
+              title="{{ 'PERSONS.playFromHere' | translate }}"
+            >{{ formatFaceTime(t) }}</button>
+          }
+        </span>
         @if (group.personId) {
           <span
             class="face-strip-person"

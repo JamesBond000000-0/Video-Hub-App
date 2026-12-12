@@ -31,6 +31,9 @@ export class PersonsComponent {
   readonly hubName = input<string>();
   readonly darkMode = input<boolean>();
   readonly attributesEnabled = input<boolean>(false);
+  readonly preferredVideoPlayer = input<string>('');
+  readonly videoPlayerArgs = input<string>('');
+  readonly openAtTimestamp = input<boolean>(false);
 
   readonly personClicked = output<string>();
   readonly scanRequested = output<void>();
@@ -177,6 +180,54 @@ export class PersonsComponent {
       this.mergeSelection.add(personId);
     }
     this.mergeArmed = false;
+  }
+
+  /**
+   * Ctrl/Cmd+click toggles merge selection directly (and enters merge
+   * mode so the merge bar appears); a plain click keeps the existing
+   * filter behavior handled by the crop image.
+   */
+  onCardClick(event: MouseEvent, person: PersonRecord): void {
+    if (!event.ctrlKey && !event.metaKey) {
+      return;
+    }
+    event.preventDefault();
+    this.mergeMode = true;
+    this.toggleMergeSelection(person.personId);
+  }
+
+  onCropClick(event: MouseEvent, person: PersonRecord): void {
+    if (event.ctrlKey || event.metaKey) {
+      return; // handled by onCardClick (merge selection)
+    }
+    this.personClicked.emit(person.personId);
+  }
+
+  /** Earliest sampled second this person appears at ("first at 0:44"). */
+  earliestLabel(person: PersonRecord): string {
+    const t = this.faceService.earliestTimeOfPerson(person.personId);
+    return t === undefined ? '' : this.formatTime(t);
+  }
+
+  /** Unique, sorted detection seconds of a group for the time chips. */
+  displayTimes(group: PersonGroupInfo): number[] {
+    return [...new Set(group.times)].sort((a, b) => a - b);
+  }
+
+  /** Play the group's video from a detected second. */
+  playGroupAt(group: PersonGroupInfo, seconds: number): void {
+    const element = this.imageElementService.imageElements.find((e) => e.hash === group.videoHash);
+    if (!element) {
+      return;
+    }
+    const fullPath = this.filePathService.getPathFromImageElement(element);
+    this.faceService.playVideoAt(
+      fullPath,
+      seconds,
+      this.preferredVideoPlayer(),
+      this.videoPlayerArgs(),
+      this.openAtTimestamp()
+    );
   }
 
   /** First click arms the confirm, second click executes the merge. */

@@ -70,6 +70,7 @@ export class FaceService {
   private groupsByPersonMap = new Map<string, PersonGroupInfo[]>();
   private faceGroupsByVideoMap = new Map<string, FaceGroupForDisplay[]>();
   private sortedSidebarPersons: PersonRecord[] = [];
+  private earliestByPersonMap = new Map<string, number>();
 
   private initialized = false;
 
@@ -324,6 +325,57 @@ export class FaceService {
     groupsByPerson.forEach((list) => list.sort(byFaceCountThenKey));
     this.groupsByPersonMap = groupsByPerson;
     this.faceGroupsByVideoMap = groupsByVideo;
+
+    const earliest = new Map<string, number>();
+    groupsByPerson.forEach((list, personId) => {
+      if (!personId) {
+        return;
+      }
+      let min: number = undefined;
+      list.forEach((group) => group.times.forEach((t) => {
+        if (min === undefined || t < min) {
+          min = t;
+        }
+      }));
+      if (min !== undefined) {
+        earliest.set(personId, min);
+      }
+    });
+    this.earliestByPersonMap = earliest;
+  }
+
+  /** Earliest sampled second this person was detected at (undefined if none). */
+  earliestTimeOfPerson(personId: string): number {
+    return this.earliestByPersonMap.get(personId);
+  }
+
+  /**
+   * Play a video file, seeking to `seconds` when the configured
+   * preferred player supports it (mirrors HomeComponent's player
+   * argument logic: VLC/mpv seconds, MPC milliseconds, PotPlayer
+   * seconds). Without a preferred player this falls back to the OS
+   * default opening (no seek possible).
+   */
+  playVideoAt(fullPath: string, seconds: number, preferredPlayer: string, playerArgs: string, openAtTimestamp: boolean): void {
+    if (!preferredPlayer) {
+      (window as any).myElectron.sendToMain('open-media-file', fullPath);
+      return;
+    }
+    let timestampArgs = '';
+    if (openAtTimestamp) {
+      const player = preferredPlayer.toLowerCase();
+      if (player.includes('vlc')) {
+        timestampArgs = '--start-time=' + seconds.toString();
+      } else if (player.includes('mpc')) {
+        timestampArgs = '/start ' + (1000 * seconds).toString();
+      } else if (player.includes('pot')) {
+        timestampArgs = '/seek=' + seconds.toString();
+      } else if (player.includes('mpv')) {
+        timestampArgs = '--start=' + seconds.toString();
+      }
+    }
+    const finalArgs = (timestampArgs + ' ' + (playerArgs || '')).trim();
+    (window as any).myElectron.sendToMain('open-media-file-at-timestamp', preferredPlayer, fullPath, finalArgs);
   }
 
   /**

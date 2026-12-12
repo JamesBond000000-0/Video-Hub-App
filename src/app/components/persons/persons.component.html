@@ -44,7 +44,12 @@
   } @else {
     <div class="persons-grid">
       @for (person of visiblePersons(); track person.personId) {
-        <div class="person-card" [ngClass]="{ 'person-hidden': person.hidden }">
+        <div
+          class="person-card"
+          [ngClass]="{ 'person-hidden': person.hidden, 'person-selected': mergeSelection.has(person.personId) }"
+          (click)="onCardClick($event, person)"
+          title="{{ 'PERSONS.mergeSelectHint' | translate }}"
+        >
           @if (mergeMode) {
             <label class="person-select">
               <input
@@ -60,7 +65,7 @@
             loading="lazy"
             decoding="async"
             [src]="cropPath(person)"
-            (click)="personClicked.emit(person.personId)"
+            (click)="onCropClick($event, person)"
             title="{{ 'PERSONS.filterHint' | translate }}"
           >
           @if (editingPersonId === person.personId) {
@@ -84,6 +89,11 @@
           <div class="person-stats">
             {{ 'PERSONS.videosFaces' | translate: { videos: person.videoHashes.length, faces: person.faceCount } }}
           </div>
+          @if (earliestLabel(person)) {
+            <div class="person-stats">
+              {{ 'PERSONS.firstAt' | translate: { time: earliestLabel(person) } }}
+            </div>
+          }
           @if (person.attributes) {
             <div class="person-attributes">
               {{ attributeLabel(person) }}
@@ -119,6 +129,18 @@
             <span class="group-meta">
               {{ group.videoHash.slice(0, 8) }}…
               · {{ 'PERSONS.groupFaces' | translate: { faces: group.faceCount, time: formatTime(group.times[0]) } }}
+            </span>
+            <span class="group-times">
+              @for (t of displayTimes(group).slice(0, 20); track t) {
+                <button
+                  class="face-time-chip"
+                  (click)="playGroupAt(group, t)"
+                  title="{{ 'PERSONS.playFromHere' | translate }}"
+                >{{ formatTime(t) }}</button>
+              }
+              @if (displayTimes(group).length > 20) {
+                <span>+{{ displayTimes(group).length - 20 }}</span>
+              }
             </span>
             @if (isRepresentativeGroup(expanded, group)) {
               <span class="group-representative">{{ 'PERSONS.representative' | translate }}</span>
@@ -182,6 +204,18 @@
             <span class="group-meta">
               {{ group.videoHash.slice(0, 8) }}…
               · {{ 'PERSONS.groupFaces' | translate: { faces: group.faceCount, time: formatTime(group.times[0]) } }}
+            </span>
+            <span class="group-times">
+              @for (t of displayTimes(group).slice(0, 20); track t) {
+                <button
+                  class="face-time-chip"
+                  (click)="playGroupAt(group, t)"
+                  title="{{ 'PERSONS.playFromHere' | translate }}"
+                >{{ formatTime(t) }}</button>
+              }
+              @if (displayTimes(group).length > 20) {
+                <span>+{{ displayTimes(group).length - 20 }}</span>
+              }
             </span>
             <button
               class="person-hide-button"
