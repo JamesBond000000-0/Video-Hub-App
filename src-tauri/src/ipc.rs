@@ -507,6 +507,62 @@ fn face_get_person_faces(window: &Window, state: &VhaState, args: &[Value]) -> R
   )
 }
 
+/// Mark/restore a false detection (face-set-face-excluded): toggles
+/// the face's exclusion, re-clusters, then refreshes both the index
+/// payload and the detected-faces viewer list. Runs on a worker
+/// thread under the face-work lock, like the other store writers
+/// (re-clustering must not occupy the IPC thread).
+fn face_set_face_excluded(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+  let face_id = string_arg(args, 0);
+  let excluded = args.get(1).and_then(Value::as_bool).unwrap_or(true);
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let settings = state.face_settings()?;
+  let lock = state.face_work_lock();
+  let window = window.clone();
+  std::thread::spawn(move || {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = face::hub_store(&hub.asset_folder, &settings);
+    let person_id = find_face_person_id(store.index(), &face_id);
+    match store.set_face_excluded(&face_id, excluded) {
+      Ok(true) => {
+        // Index first, person faces second: the index receipt clears
+        // the frontend's person-faces cache, so the refreshed list
+        // must land after it.
+        let _ = emit_to_angular(&window, "face-index-returning", vec![store.payload()]);
+        if let Some(person_id) = person_id {
+          let faces = face::collect_person_faces(store.index(), &person_id);
+          let _ = emit_to_angular(
+            &window,
+            "face-person-faces-returning",
+            vec![Value::String(person_id), Value::Array(faces)],
+          );
+        }
+      }
+      Ok(false) => {}
+      Err(error) => eprintln!("face exclusion failed for {face_id}: {error}"),
+    }
+  });
+  Ok(())
+}
+
+/// The person a face currently belongs to (its stored personId, retained
+/// for excluded faces so the viewer can refresh/restore them).
+fn find_face_person_id(index: &Value, face_id: &str) -> Option<String> {
+  let videos = index.get("videos").and_then(Value::as_object)?;
+  for entry in videos.values() {
+    if let Some(faces) = entry.get("faces").and_then(Value::as_array) {
+      for face in faces {
+        if face.get("faceId").and_then(Value::as_str) == Some(face_id) {
+          return face.get("personId").and_then(Value::as_str).map(str::to_string);
+        }
+      }
+    }
+  }
+  None
+}
+
 fn face_settings_updated(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
   let patch = required_arg(args, 0)?;
   state.update_face_settings(patch)?;
@@ -1187,6 +1243,7 @@ pub fn ipc_send(
     "face-get-model-status" => face_model_status(&window, &state),
     "face-get-index" => face_get_index(&window, &state),
     "face-get-person-faces" => face_get_person_faces(&window, &state, &args),
+    "face-set-face-excluded" => face_set_face_excluded(&window, &state, &args),
     "face-settings-updated" => face_settings_updated(&window, &state, &args),
     "face-download-models" => face_download_models(&window, &state, &args),
     "face-download-cancel" => face_download_cancel(&state),

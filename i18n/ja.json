@@ -638,6 +638,10 @@
     "videosFaces": "ビデオ {{videos}}本 · 顔 {{faces}}件",
     "viewAll": "すべて表示",
     "useAsThumbnail": "サムネイルに使う",
-    "detectedFaces": "検出された顔"
+    "detectedFaces": "検出された顔",
+    "excludedBadge": "誤検出",
+    "excludeFaceHint": "右クリックでメニューを開く／Ctrl+クリックで複数選択",
+    "markFalseDetection": "誤検出として除外",
+    "restoreFace": "除外を解除"
   }
 }

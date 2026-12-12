@@ -4,7 +4,7 @@
 //! On-disk formats (faces/index.json v1, embeddings.bin) are unchanged.
 
 use std::{
-  collections::BTreeSet,
+  collections::{BTreeSet, HashSet},
   fs,
   path::{Path, PathBuf},
 };
@@ -191,6 +191,7 @@ fn compute_stats(index: Option<&Value>) -> Value {
       .map(|persons| persons.len())
       .unwrap_or(0),
   );
+  let excluded = excluded_face_ids(index);
   let mut scanned = 0u64;
   let mut with_faces = 0u64;
   let mut total_faces = 0u64;
@@ -202,17 +203,25 @@ fn compute_stats(index: Option<&Value>) -> Value {
       }
       scanned += 1;
       let faces = entry.get("faces").and_then(Value::as_array);
-      let face_count = faces.map(|faces| faces.len()).unwrap_or(0);
+      let live_faces: Vec<&Value> = faces
+        .map(|faces| {
+          faces
+            .iter()
+            .filter(|face| {
+              !excluded.contains(face.get("faceId").and_then(Value::as_str).unwrap_or_default())
+            })
+            .collect()
+        })
+        .unwrap_or_default();
+      let face_count = live_faces.len();
       if face_count > 0 {
         with_faces += 1;
         total_faces += face_count as u64;
         let mut groups = BTreeSet::new();
-        if let Some(faces) = faces {
-          for face in faces {
-            if let Some(group_id) = face.get("groupId").and_then(Value::as_i64) {
-              if group_id >= 0 {
-                groups.insert(group_id);
-              }
+        for face in &live_faces {
+          if let Some(group_id) = face.get("groupId").and_then(Value::as_i64) {
+            if group_id >= 0 {
+              groups.insert(group_id);
             }
           }
         }
@@ -242,8 +251,12 @@ fn slim_index(index: &Value) -> Value {
       let mut order: Vec<i64> = Vec::new();
       let mut groups: std::collections::HashMap<i64, (String, String, u64, Vec<f64>)> =
         std::collections::HashMap::new();
+      let excluded = excluded_face_ids(index);
       if let Some(faces) = entry.get("faces").and_then(Value::as_array) {
         for face in faces {
+          if excluded.contains(face.get("faceId").and_then(Value::as_str).unwrap_or_default()) {
+            continue;
+          }
           let group_id = face.get("groupId").and_then(Value::as_i64).unwrap_or(-1);
           if group_id < 0 {
             continue;
@@ -305,6 +318,62 @@ fn slim_index(index: &Value) -> Value {
   })
 }
 
+/// Face IDs the user marked as false detections (`excludedFaces` in
+/// the index). Excluded faces keep their (stale) personId for
+/// traceability/restore, but are skipped by clustering items, group
+/// summaries, and stats.
+pub fn excluded_face_ids(index: &Value) -> HashSet<String> {
+  index
+    .get("excludedFaces")
+    .and_then(Value::as_array)
+    .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect())
+    .unwrap_or_default()
+}
+
+/// Toggle one face's exclusion. Returns false when the face does not
+/// exist or the state did not change. Pure index manipulation — the
+/// caller re-clusters and saves.
+pub fn set_face_excluded_in_index(index: &mut Value, face_id: &str, excluded: bool) -> bool {
+  let exists = index
+    .get("videos")
+    .and_then(Value::as_object)
+    .map(|videos| {
+      videos.values().any(|entry| {
+        entry
+          .get("faces")
+          .and_then(Value::as_array)
+          .map(|faces| faces.iter().any(|f| f.get("faceId").and_then(Value::as_str) == Some(face_id)))
+          .unwrap_or(false)
+      })
+    })
+    .unwrap_or(false);
+  if !exists {
+    return false;
+  }
+  let mut ids: Vec<String> = index
+    .get("excludedFaces")
+    .and_then(Value::as_array)
+    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+    .unwrap_or_default();
+  let present = ids.iter().any(|id| id == face_id);
+  if excluded == present {
+    return false;
+  }
+  if excluded {
+    ids.push(face_id.to_string());
+  } else {
+    ids.retain(|id| id != face_id);
+  }
+  if ids.is_empty() {
+    if let Some(obj) = index.as_object_mut() {
+      obj.remove("excludedFaces");
+    }
+  } else {
+    index["excludedFaces"] = Value::Array(ids.into_iter().map(Value::String).collect());
+  }
+  true
+}
+
 /// Every face record belonging to one person, across videos, with its
 /// video hash attached. Backs the "detected faces" viewer (the slim
 /// payload carries only per-group summaries, so this is fetched on
@@ -314,6 +383,7 @@ pub fn collect_person_faces(index: &Value, person_id: &str) -> Vec<Value> {
   let Some(videos) = index.get("videos").and_then(Value::as_object) else {
     return out;
   };
+  let excluded = excluded_face_ids(index);
   for (hash, entry) in videos {
     let Some(faces) = entry.get("faces").and_then(Value::as_array) else {
       continue;
@@ -322,6 +392,10 @@ pub fn collect_person_faces(index: &Value, person_id: &str) -> Vec<Value> {
       if face.get("personId").and_then(Value::as_str) == Some(person_id) {
         let mut record = face.clone();
         record["videoHash"] = Value::String(hash.clone());
+        let face_id = face.get("faceId").and_then(Value::as_str).unwrap_or_default();
+        if excluded.contains(face_id) {
+          record["excluded"] = Value::Bool(true);
+        }
         out.push(record);
       }
     }
@@ -490,6 +564,10 @@ impl FaceStore {
     threshold: f64,
   ) -> Result<(), String> {
     self.assert_writable()?;
+    // Excluded (false-detection) faces keep their stale personId so the
+    // detected-faces viewer can still show/restore them; they are
+    // skipped by clustering items and summaries regardless.
+    let excluded = excluded_face_ids(&self.index);
     if let Some(videos) = self.index.get_mut("videos").and_then(Value::as_object_mut) {
       for entry in videos.values_mut() {
         if let Some(faces) = entry.get_mut("faces").and_then(Value::as_array_mut) {
@@ -504,8 +582,10 @@ impl FaceStore {
                 face["personId"] = Value::String(person_id.clone());
               }
               None => {
-                if let Some(obj) = face.as_object_mut() {
-                  obj.remove("personId");
+                if !excluded.contains(&face_id) {
+                  if let Some(obj) = face.as_object_mut() {
+                    obj.remove("personId");
+                  }
                 }
               }
             }
@@ -697,6 +777,19 @@ impl FaceStore {
     Ok(true)
   }
 
+  /// Mark a face as a false detection (or restore it). The face is
+  /// excluded from clustering/summaries/stats; on restore it rejoins
+  /// clustering. Re-clusters and persists when the state changed.
+  pub fn set_face_excluded(&mut self, face_id: &str, excluded: bool) -> Result<bool, String> {
+    self.assert_writable()?;
+    if !set_face_excluded_in_index(&mut self.index, face_id, excluded) {
+      return Ok(false);
+    }
+    let threshold = self.stored_threshold();
+    self.recluster(threshold)?;
+    Ok(true)
+  }
+
   pub fn set_person_representative(
     &mut self,
     person_id: &str,
@@ -818,6 +911,34 @@ impl FaceStore {
     });
     if let Some(error) = error {
       entry["error"] = Value::String(error.to_string());
+    }
+    // A rescan replaces this video's faces (regenerating the same
+    // faceIds), so false-detection exclusions for its previous faces
+    // must not carry over to the new records.
+    let previous_face_ids: Vec<String> = self
+      .index
+      .get("videos")
+      .and_then(|videos| videos.get(hash))
+      .and_then(|entry| entry.get("faces"))
+      .and_then(Value::as_array)
+      .map(|faces| {
+        faces
+          .iter()
+          .filter_map(|face| face.get("faceId").and_then(Value::as_str).map(str::to_string))
+          .collect()
+      })
+      .unwrap_or_default();
+    if !previous_face_ids.is_empty() {
+      if let Some(ids) = self.index.get_mut("excludedFaces").and_then(Value::as_array_mut) {
+        ids.retain(|id| {
+          id.as_str().map(|s| !previous_face_ids.iter().any(|old| old == s)).unwrap_or(true)
+        });
+        if ids.is_empty() {
+          if let Some(obj) = self.index.as_object_mut() {
+            obj.remove("excludedFaces");
+          }
+        }
+      }
     }
     if let Some(videos) = self.index.get_mut("videos").and_then(Value::as_object_mut) {
       videos.insert(hash.to_string(), entry);
@@ -1011,6 +1132,36 @@ mod tests {
     assert_eq!(faces[0]["videoHash"], "hashA");
     assert_eq!(faces[1]["faceId"], "hashA-0001");
     assert!(collect_person_faces(&index, "p999999").is_empty());
+  }
+
+  #[test]
+  fn excluded_faces_are_skipped_by_slim_stats_and_flagged_in_person_faces() {
+    let mut index = sample_index("buffalo_l-r50");
+    index["excludedFaces"] = json!(["hashA-0000"]);
+    // slim payload: group 0 keeps only the non-excluded face
+    let slim = slim_index(&index);
+    let groups = &slim["videos"]["hashA"]["groups"];
+    assert_eq!(groups[0]["faceCount"], 1);
+    assert_eq!(groups[0]["personId"], "p000001");
+    // stats: 3 faces - 1 excluded = 2
+    let stats = compute_stats(Some(&index));
+    assert_eq!(stats["totalFaces"], 2);
+    // person faces: both faces listed, the excluded one flagged
+    let faces = collect_person_faces(&index, "p000001");
+    assert_eq!(faces.len(), 2);
+    assert_eq!(faces[0]["excluded"], true);
+    assert!(faces[1].get("excluded").is_none());
+  }
+
+  #[test]
+  fn set_face_excluded_in_index_toggles_and_validates_existence() {
+    let mut index = sample_index("buffalo_l-r50");
+    assert!(set_face_excluded_in_index(&mut index, "hashA-0000", true));
+    assert_eq!(index["excludedFaces"], json!(["hashA-0000"]));
+    assert!(!set_face_excluded_in_index(&mut index, "hashA-0000", true), "idempotent");
+    assert!(set_face_excluded_in_index(&mut index, "hashA-0000", false));
+    assert!(index.get("excludedFaces").is_none(), "empty list is removed");
+    assert!(!set_face_excluded_in_index(&mut index, "nope-9999", true));
   }
 
   #[test]

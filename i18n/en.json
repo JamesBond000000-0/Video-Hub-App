@@ -560,7 +560,11 @@
     "videosFaces": "{{videos}} videos · {{faces}} faces",
     "viewAll": "View all",
     "useAsThumbnail": "Use as thumbnail",
-    "detectedFaces": "Detected faces"
+    "detectedFaces": "Detected faces",
+    "excludedBadge": "False detection",
+    "excludeFaceHint": "Right-click for the face menu; Ctrl+click to select multiple",
+    "markFalseDetection": "Mark as false detection",
+    "restoreFace": "Restore"
   },
   "TAGS": {
     "add": "Add",

@@ -1,4 +1,4 @@
-import { Component, input, output, type OnDestroy } from '@angular/core';
+import { Component, HostListener, input, output, type OnDestroy } from '@angular/core';
 
 import { TranslateService } from '@ngx-translate/core';
 
@@ -186,6 +186,8 @@ export class PersonsComponent implements OnDestroy {
   onCardContextMenu(event: MouseEvent, person: PersonRecord): void {
     event.preventDefault();
     this.viewerPersonId = person.personId;
+    this.faceSelection.clear();
+    this.closeFaceMenu();
     this.faceService.requestPersonFaces(person.personId);
     setTimeout(() => {
       document.querySelector('.faces-viewer')?.scrollIntoView({ behavior: this.reducedMotion ? 'auto' : 'smooth' });
@@ -202,12 +204,86 @@ export class PersonsComponent implements OnDestroy {
 
   closeFacesViewer(): void {
     this.viewerPersonId = '';
+    this.faceSelection.clear();
+    this.closeFaceMenu();
   }
 
-  pickFace(faceId: string): void {
-    if (this.viewerPersonId) {
-      this.faceService.setPersonRepresentative(this.viewerPersonId, faceId);
+  // Multi-selection + context menu in the viewer. Nothing destructive
+  // happens on a bare click/right-click: exclusion/restore/pin only
+  // run from an explicit menu choice (accident-safe).
+  faceSelection = new Set<string>();
+  faceMenuOpen = false;
+  faceMenuX = 0;
+  faceMenuY = 0;
+
+  onFaceClick(event: MouseEvent, face: PersonFaceInfo): void {
+    if (event.ctrlKey || event.metaKey) {
+      if (this.faceSelection.has(face.faceId)) {
+        this.faceSelection.delete(face.faceId);
+      } else {
+        this.faceSelection.add(face.faceId);
+      }
+      return;
     }
+    this.faceSelection = new Set([face.faceId]);
+    if (!face.excluded && this.viewerPersonId) {
+      this.faceService.setPersonRepresentative(this.viewerPersonId, face.faceId);
+    }
+  }
+
+  onFaceContextMenu(event: MouseEvent, face: PersonFaceInfo): void {
+    event.preventDefault();
+    if (!this.faceSelection.has(face.faceId)) {
+      this.faceSelection = new Set([face.faceId]);
+    }
+    this.faceMenuX = Math.min(event.clientX, window.innerWidth - 210);
+    this.faceMenuY = Math.min(event.clientY, window.innerHeight - 130);
+    this.faceMenuOpen = true;
+  }
+
+  closeFaceMenu(): void {
+    this.faceMenuOpen = false;
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscapeKey(): void {
+    this.closeFaceMenu();
+  }
+
+  selectedFaces(): PersonFaceInfo[] {
+    return this.viewerFaces().filter((f) => this.faceSelection.has(f.faceId));
+  }
+
+  selectedExcludableCount(): number {
+    return this.selectedFaces().filter((f) => !f.excluded).length;
+  }
+
+  selectedRestorableCount(): number {
+    return this.selectedFaces().filter((f) => f.excluded).length;
+  }
+
+  menuExcludeSelected(): void {
+    this.selectedFaces()
+      .filter((f) => !f.excluded)
+      .forEach((f) => this.faceService.setFaceExcluded(f.faceId, true));
+    this.faceSelection.clear();
+    this.closeFaceMenu();
+  }
+
+  menuRestoreSelected(): void {
+    this.selectedFaces()
+      .filter((f) => f.excluded)
+      .forEach((f) => this.faceService.setFaceExcluded(f.faceId, false));
+    this.faceSelection.clear();
+    this.closeFaceMenu();
+  }
+
+  menuSetRepresentative(): void {
+    const [face] = this.selectedFaces();
+    if (face && !face.excluded && this.viewerPersonId) {
+      this.faceService.setPersonRepresentative(this.viewerPersonId, face.faceId);
+    }
+    this.closeFaceMenu();
   }
 
   faceAlignedPath(faceId: string): string {

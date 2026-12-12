@@ -351,6 +351,65 @@
   outline-offset: 1px;
 }
 
+.face-thumb {
+  position: relative;
+}
+
+.face-thumb-excluded img {
+  filter: grayscale(1);
+  opacity: 0.45;
+}
+
+.face-thumb-badge {
+  background: variables.$gray-85;
+  border-radius: 6px;
+  color: variables.$white;
+  font-size: 10px;
+  left: 4px;
+  padding: 1px 5px;
+  position: absolute;
+  top: 4px;
+}
+
+.faces-viewer-hint {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.face-thumb-multisel img {
+  outline: 2px dashed variables.$pretty-blue;
+  outline-offset: 1px;
+}
+
+.face-menu-backdrop {
+  inset: 0;
+  position: fixed;
+  z-index: 998;
+}
+
+.face-context-menu {
+  background: variables.$gray-05;
+  border: 1px solid variables.$gray-30;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px oklch(0 0 0 / 0.25);
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  padding: 4px;
+  position: fixed;
+  z-index: 999;
+}
+
+.face-menu-item {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.persons-dark .face-context-menu {
+  background: variables.$gray-85;
+  border-color: variables.$gray-70;
+}
+
 // Content images get a hairline inset outline in pure black/white.
 .person-crop,
 .group-crop {

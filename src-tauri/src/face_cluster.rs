@@ -149,6 +149,8 @@ pub fn collect_group_items<F: Fn(i64) -> Result<Vec<f32>, String>>(
   index: &Value,
   read: &F,
 ) -> Result<Vec<GlobalGroupItem>, String> {
+  // Faces the user marked as false detections never enter clustering.
+  let excluded = crate::face::excluded_face_ids(index);
   let mut items = Vec::new();
   let Some(videos) = index.get("videos").and_then(Value::as_object) else {
     return Ok(items);
@@ -164,6 +166,9 @@ pub fn collect_group_items<F: Fn(i64) -> Result<Vec<f32>, String>>(
     let mut group_order: Vec<i64> = Vec::new();
     let mut groups: HashMap<i64, Vec<&Value>> = HashMap::new();
     for face in faces {
+      if excluded.contains(face_str(face, "faceId").as_str()) {
+        continue;
+      }
       let group_id = face_i64(face, "groupId");
       if group_id < 0 {
         continue;

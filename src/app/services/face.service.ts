@@ -34,6 +34,7 @@ export interface PersonFaceInfo {
   t: number;
   groupId: number;
   representative: boolean;
+  excluded?: boolean; // marked as a false detection by the user
 }
 
 /** One (video, within-video group) as used by the manual edit UI (Phase 3). */
@@ -206,6 +207,11 @@ export class FaceService {
   /** Cached faces of one person (undefined until the reply arrives). */
   personFaces(personId: string): PersonFaceInfo[] {
     return this.personFacesCache.get(personId);
+  }
+
+  /** Mark a face as a false detection (or restore it). */
+  setFaceExcluded(faceId: string, excluded: boolean): void {
+    (window as any).myElectron.sendToMain('face-set-face-excluded', faceId, excluded);
   }
 
   requestScanAll(imageElements: ImageElement[]): void {

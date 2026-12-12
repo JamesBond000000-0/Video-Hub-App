@@ -254,6 +254,7 @@
       <div class="faces-viewer">
         <div class="faces-viewer-header">
           <span>{{ 'PERSONS.detectedFaces' | translate }}: {{ personLabel(viewerPersonRef) }}</span>
+          <span class="faces-viewer-hint">{{ 'PERSONS.excludeFaceHint' | translate }}</span>
           <button
             type="button"
             class="text-btn text-btn-quiet"
@@ -266,15 +267,45 @@
             <button
               type="button"
               class="face-thumb"
-              [ngClass]="{ 'face-thumb-selected': face.faceId === viewerPersonRef.representativeFaceId }"
-              (click)="pickFace(face.faceId)"
+              [ngClass]="{ 'face-thumb-selected': face.faceId === viewerPersonRef.representativeFaceId, 'face-thumb-excluded': face.excluded, 'face-thumb-multisel': faceSelection.has(face.faceId) }"
+              (click)="onFaceClick($event, face)"
+              (contextmenu)="onFaceContextMenu($event, face)"
               [title]="'PERSONS.useAsThumbnail' | translate"
             >
               <img [src]="faceAlignedPath(face.faceId)" loading="lazy" decoding="async" alt="">
+              @if (face.excluded) {
+                <span class="face-thumb-badge">{{ 'PERSONS.excludedBadge' | translate }}</span>
+              }
               <span>{{ formatTime(face.t) }}@if (face.representative) { ★}</span>
             </button>
           }
         </div>
+      </div>
+    }
+
+    @if (faceMenuOpen) {
+      <div class="face-menu-backdrop" (click)="closeFaceMenu()"></div>
+      <div
+        class="face-context-menu"
+        role="menu"
+        [style.left.px]="faceMenuX"
+        [style.top.px]="faceMenuY"
+      >
+        @if (selectedExcludableCount() > 0) {
+          <button type="button" role="menuitem" class="text-btn text-btn-quiet face-menu-item" (click)="menuExcludeSelected()">
+            {{ 'PERSONS.markFalseDetection' | translate }} ({{ selectedExcludableCount() }})
+          </button>
+        }
+        @if (selectedRestorableCount() > 0) {
+          <button type="button" role="menuitem" class="text-btn text-btn-quiet face-menu-item" (click)="menuRestoreSelected()">
+            {{ 'PERSONS.restoreFace' | translate }} ({{ selectedRestorableCount() }})
+          </button>
+        }
+        @if (faceSelection.size === 1 && !selectedFaces()[0]?.excluded) {
+          <button type="button" role="menuitem" class="text-btn text-btn-quiet face-menu-item" (click)="menuSetRepresentative()">
+            {{ 'PERSONS.useAsThumbnail' | translate }}
+          </button>
+        }
       </div>
     }
   }
