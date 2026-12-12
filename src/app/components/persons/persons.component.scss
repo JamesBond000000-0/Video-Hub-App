@@ -38,6 +38,7 @@
 
 .person-card {
   border-radius: 8px;
+  position: relative;
   text-align: center;
 
   &.person-hidden {
@@ -240,6 +241,38 @@
   .face-time-chip:hover {
     background-color: variables.$gray-80;
   }
+}
+
+// Hover face-cycling affordances on person cards.
+.person-pin-btn {
+  background: variables.$gray-05;
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  z-index: 2;
+}
+
+.persons-dark .person-pin-btn {
+  background: variables.$gray-85;
+}
+
+.person-dots {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.person-dot {
+  background: currentColor;
+  border-radius: 50%;
+  height: 6px;
+  opacity: 0.3;
+  width: 6px;
+}
+
+.person-dot-active {
+  opacity: 1;
 }
 
 // Merge confirmation bar as its own surface, above the grid.

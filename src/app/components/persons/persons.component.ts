@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, type OnDestroy } from '@angular/core';
 
 import { FaceService, type PersonGroupInfo } from '../../services/face.service';
 import { ImageElementService } from '../../services/image-element.service';
@@ -25,7 +25,7 @@ import type { PersonRecord } from '../../../../node/face/face-types';
   templateUrl: './persons.component.html',
   styleUrls: ['./persons.component.scss']
 })
-export class PersonsComponent {
+export class PersonsComponent implements OnDestroy {
 
   readonly folderPath = input<string>();
   readonly hubName = input<string>();
@@ -113,8 +113,78 @@ export class PersonsComponent {
     return this.unassignedGroups().slice(0, this.unassignedGroupLimit);
   }
 
+  // --- Hover face cycling ------------------------------------------
+  // While a card is hovered, its crop cycles through the person's
+  // group representative crops (one per appearance), like a video
+  // thumbnail strip. The currently shown crop can be pinned as the
+  // person's thumbnail via the pin button. Auto-cycling is disabled
+  // under prefers-reduced-motion (the pin button still works).
+  hoveredPersonId = '';
+  cycleIndex = 0;
+  private cycleTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly reducedMotion =
+    typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  ngOnDestroy(): void {
+    this.stopCycle();
+  }
+
+  private stopCycle(): void {
+    if (this.cycleTimer !== null) {
+      clearInterval(this.cycleTimer);
+      this.cycleTimer = null;
+    }
+  }
+
+  /** Representative face crop of every group this person appears in. */
+  cardReps(person: PersonRecord): string[] {
+    return this.faceService
+      .groupsOfPerson(person.personId)
+      .map((g) => g.representativeFaceId)
+      .filter((faceId) => !!faceId);
+  }
+
+  /** Face whose crop the card currently shows. */
+  currentFaceId(person: PersonRecord): string {
+    if (this.hoveredPersonId !== person.personId) {
+      return person.representativeFaceId;
+    }
+    const reps = this.cardReps(person);
+    if (reps.length === 0) {
+      return person.representativeFaceId;
+    }
+    return reps[this.cycleIndex % reps.length];
+  }
+
+  onCardEnter(person: PersonRecord): void {
+    this.hoveredPersonId = person.personId;
+    const reps = this.cardReps(person);
+    const start = reps.indexOf(person.representativeFaceId);
+    this.cycleIndex = start >= 0 ? start : 0;
+    this.stopCycle();
+    if (reps.length > 1 && !this.reducedMotion) {
+      this.cycleTimer = setInterval(() => {
+        this.cycleIndex++;
+      }, 800);
+    }
+  }
+
+  onCardLeave(): void {
+    this.hoveredPersonId = '';
+    this.stopCycle();
+  }
+
+  /** Pin the currently shown crop as this person's thumbnail. */
+  pinCurrent(event: MouseEvent, person: PersonRecord): void {
+    event.stopPropagation();
+    const faceId = this.currentFaceId(person);
+    if (faceId && faceId !== person.representativeFaceId) {
+      this.faceService.setPersonRepresentative(person.personId, faceId);
+    }
+  }
+
   cropPath(person: PersonRecord): string {
-    return this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), person.representativeFaceId);
+    return this.filePathService.createFaceCropPath(this.folderPath(), this.hubName(), this.currentFaceId(person));
   }
 
   groupCropPath(group: PersonGroupInfo): string {

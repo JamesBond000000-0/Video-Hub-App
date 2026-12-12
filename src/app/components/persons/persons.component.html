@@ -53,6 +53,8 @@
           class="person-card"
           [ngClass]="{ 'person-hidden': person.hidden, 'person-selected': mergeSelection.has(person.personId) }"
           (click)="onCardClick($event, person)"
+          (mouseenter)="onCardEnter(person)"
+          (mouseleave)="onCardLeave()"
           title="{{ 'PERSONS.mergeSelectHint' | translate }}"
         >
           @if (mergeMode) {
@@ -73,6 +75,23 @@
             (click)="onCropClick($event, person)"
             title="{{ 'PERSONS.filterHint' | translate }}"
           >
+          @if (hoveredPersonId === person.personId && cardReps(person).length > 1) {
+            <div class="person-dots">
+              @for (rep of cardReps(person); track rep) {
+                <span class="person-dot" [ngClass]="{ 'person-dot-active': rep === currentFaceId(person) }"></span>
+              }
+            </div>
+            @if (currentFaceId(person) !== person.representativeFaceId) {
+              <button
+                type="button"
+                class="text-btn text-btn-quiet person-pin-btn"
+                (click)="pinCurrent($event, person)"
+                [attr.aria-label]="'PERSONS.useAsThumbnail' | translate"
+              >
+                {{ 'PERSONS.useAsThumbnail' | translate }}
+              </button>
+            }
+          }
           @if (editingPersonId === person.personId) {
             <input
               class="person-name-input"

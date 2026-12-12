@@ -558,7 +558,8 @@
     "unhide": "Unhide",
     "unnamed": "Person {{num}}",
     "videosFaces": "{{videos}} videos · {{faces}} faces",
-    "viewAll": "View all"
+    "viewAll": "View all",
+    "useAsThumbnail": "Use as thumbnail"
   },
   "TAGS": {
     "add": "Add",
