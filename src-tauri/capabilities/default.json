@@ -7,10 +7,26 @@
   ],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
     "core:webview:allow-set-webview-zoom",
     "core:webview:allow-clear-all-browsing-data",
     "dialog:default",
     "opener:default",
-    "opener:allow-open-path"
+    {
+      "identifier": "opener:allow-open-path",
+      "allow": [{ "path": "**" }]
+    },
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://**" },
+        { "url": "http://**" },
+        { "url": "mailto:**" }
+      ]
+    },
+    {
+      "identifier": "opener:allow-reveal-item-in-dir",
+      "allow": [{ "path": "**" }]
+    }
   ]
 }
