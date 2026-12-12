@@ -1,4 +1,4 @@
-import { Component, input, output, viewChild } from '@angular/core';
+import { Component, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 import { FilePathService } from '../file-path.service';
 import { FaceService } from './../../../services/face.service';
@@ -28,6 +28,7 @@ export interface FaceDisplayGroup {
   standalone: false,
   selector: 'app-details-item',
   templateUrl: './details.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [
       '../time-and-rez.scss',
       './details.component.scss',

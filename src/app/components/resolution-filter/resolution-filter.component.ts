@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import type { SettingsButtonsType } from '../../common/settings-buttons';
 import type { ResolutionString } from '../../../../interfaces/final-object.interface';
@@ -7,6 +7,7 @@ import type { ResolutionString } from '../../../../interfaces/final-object.inter
   standalone: false,
   selector: 'app-resolution-filter',
   templateUrl: './resolution-filter.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['../resolution.scss']
 })
 export class ResolutionFilterComponent {

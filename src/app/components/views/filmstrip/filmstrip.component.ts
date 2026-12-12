@@ -1,5 +1,5 @@
 import type { OnInit, ElementRef} from '@angular/core';
-import { Component, input, output, viewChild } from '@angular/core';
+import { Component, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 import { FilePathService } from '../file-path.service';
 
@@ -19,6 +19,7 @@ import type { RightClickEmit, VideoClickEmit } from '../../../../../interfaces/s
       '../selected.scss',
       './filmstrip.component.scss'
     ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [ textAppear, metaAppear ]
 })
 export class FilmstripComponent implements OnInit {

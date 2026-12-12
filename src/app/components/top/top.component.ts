@@ -1,4 +1,4 @@
-import { Component, effect, Input, input, output } from '@angular/core';
+import { Component, effect, Input, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import { FilePathService } from '../views/file-path.service';
 
@@ -8,6 +8,7 @@ import type { ImageElement } from '../../../../interfaces/final-object.interface
   standalone: false,
   selector: 'app-top-component',
   templateUrl: './top.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./top.component.scss',
               '../../fonts/icons.scss']
 })

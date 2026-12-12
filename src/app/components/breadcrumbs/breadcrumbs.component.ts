@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 import { breadcrumbsAppear, breadcrumbWordAppear } from '../../common/animations';
 
 import type { AppStateInterface } from '../../common/app-state';
@@ -9,6 +9,7 @@ import type { SettingsButtonsType } from '../../common/settings-buttons';
   selector: 'app-breadcrumbs',
   templateUrl: './breadcrumbs.component.html',
   styleUrls: ['./breadcrumbs.component.scss'],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [breadcrumbWordAppear, breadcrumbsAppear]
 })
 export class BreadcrumbsComponent {

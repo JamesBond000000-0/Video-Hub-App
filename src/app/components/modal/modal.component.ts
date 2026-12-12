@@ -1,4 +1,4 @@
-import { Component, Inject } from '@angular/core';
+import { Component, Inject, ChangeDetectionStrategy } from '@angular/core';
 import { MAT_DIALOG_DATA } from '@angular/material/dialog';
 
 import type { DialogData } from './modal.service';
@@ -7,6 +7,7 @@ import type { DialogData } from './modal.service';
   standalone: false,
   selector: 'app-modal',
   templateUrl: './modal.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./modal.component.scss'],
 })
 export class ModalComponent {

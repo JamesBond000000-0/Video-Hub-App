@@ -1194,7 +1194,7 @@
                                                                                 [largerFont]="settingsButtons['fontSizeLarger'].toggled"
                                                                                 [maxWidth]="galleryWidth - 40"
                                                                                 [returnToFirstScreenshot]="settingsButtons['returnToFirstScreenshot'].toggled"
-                                                                                [selectedSourceFolder]="sourceFolderService.selectedSourceFolder[item.inputSource]?.path"
+                                                                                [selectedSourceFolder]="$safeNavigationMigration(sourceFolderService.selectedSourceFolder[item.inputSource]?.path)"
                                                                                 [showAutoFileTags]="settingsButtons['autoFileTags'].toggled"
                                                                                 [showAutoFolderTags]="settingsButtons['autoFolderTags'].toggled"
                                                                                 [showFavorites]="settingsButtons['favorites'].toggled"

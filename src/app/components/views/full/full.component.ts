@@ -1,5 +1,5 @@
 import type { OnInit} from '@angular/core';
-import { Component, Input, input, output } from '@angular/core';
+import { Component, Input, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import { FilePathService } from '../file-path.service';
 
@@ -18,6 +18,7 @@ import type { RightClickEmit, VideoClickEmit } from '../../../../../interfaces/s
       '../film-and-full.scss',
       '../selected.scss'
     ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [ textAppear, metaAppear ]
 })
 export class FullViewComponent implements OnInit {

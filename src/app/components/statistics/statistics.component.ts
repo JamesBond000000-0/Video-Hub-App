@@ -1,5 +1,5 @@
 import type { OnInit, OnDestroy } from '@angular/core';
-import { ChangeDetectorRef, input, output } from '@angular/core';
+import { ChangeDetectorRef, input, output, ChangeDetectionStrategy } from '@angular/core';
 import { Component, Input } from '@angular/core';
 
 import type { Observable, Subscription } from 'rxjs';
@@ -31,6 +31,7 @@ export interface ServerDetails {
     './statistics.component.scss',
     './toggle.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [metaAppear, breadcrumbWordAppear]
 })
 export class StatisticsComponent implements OnInit, OnDestroy {

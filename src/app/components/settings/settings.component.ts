@@ -1,4 +1,4 @@
-import { Component, Input, input, output, viewChild } from '@angular/core';
+import { Component, Input, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 import { TranslateService } from '@ngx-translate/core';
 
@@ -17,6 +17,7 @@ import type { FaceDownloadProgress } from '../../services/face.service';
   standalone: false,
   selector: 'app-settings',
   templateUrl: './settings.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [
     '../buttons.scss',
     '../settings.scss',

@@ -1,4 +1,4 @@
-import { Component, Input, input, output } from '@angular/core';
+import { Component, Input, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import type { AllowedScreenshotHeight, AllowedScreenshotHeightString } from '../../../../interfaces/final-object.interface';
 import type { HistoryItem } from '../../../../interfaces/shared-interfaces';
@@ -18,6 +18,7 @@ import { historyItemRemove, slowFadeIn } from '../../common/animations';
     '../wizard-button.scss',
     './wizard.component.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [historyItemRemove, slowFadeIn]
 })
 export class WizardComponent {

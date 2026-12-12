@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 import { filterItemAppear } from '../../common/animations';
 
 import type { SettingsButtonsType } from '../../common/settings-buttons';
@@ -18,6 +18,7 @@ interface FilterEmit {
       '../search-input.scss',
       './search-boxes.component.scss'
     ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [filterItemAppear]
 })
 export class SearchBoxesComponent {

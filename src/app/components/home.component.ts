@@ -1,5 +1,5 @@
 import type { AfterViewInit, ElementRef, OnInit } from '@angular/core';
-import { ChangeDetectorRef, NgZone, signal, viewChild } from '@angular/core';
+import { ChangeDetectorRef, NgZone, signal, viewChild, ChangeDetectionStrategy } from '@angular/core';
 import { Component, HostListener } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 
@@ -94,6 +94,7 @@ import {
     './resolution.scss',
     './rightclick.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [
     bottomTrayAnimation,
     buttonAnimation,

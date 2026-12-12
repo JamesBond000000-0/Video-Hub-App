@@ -1,4 +1,4 @@
-import { Component, input, output, effect } from '@angular/core';
+import { Component, input, output, effect, ChangeDetectionStrategy } from '@angular/core';
 
 import { ImageElementService } from './../../services/image-element.service';
 import { ManualTagsService } from '../tags-manual/manual-tags.service';
@@ -19,6 +19,7 @@ import type { TagEmit } from '../../../../interfaces/shared-interfaces';
     '../wizard-button.scss',
     './tag-tray.component.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [modalAnimation]
 })
 export class TagTrayComponent {

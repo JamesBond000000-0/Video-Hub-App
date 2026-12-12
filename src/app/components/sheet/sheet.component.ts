@@ -1,5 +1,5 @@
 import type { OnInit } from '@angular/core';
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import * as path from 'path';
 import type { BehaviorSubject } from 'rxjs';
@@ -30,6 +30,7 @@ export interface DefaultScreenEmission {
   styleUrls: [ './../buttons.scss',
                './../views/time-and-rez.scss',
                './sheet.component.scss' ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [ modalAnimation, textAppear, metaAppear ]
 })
 export class SheetComponent implements OnInit {

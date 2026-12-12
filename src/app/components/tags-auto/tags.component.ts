@@ -1,5 +1,5 @@
 import type { OnDestroy, ElementRef, OnInit } from '@angular/core';
-import { Component, input, output, viewChild } from '@angular/core';
+import { Component, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 import { AutoTagsSaveService } from './tags-save.service';
 import { AutoTagsService, WordAndFreq } from './autotags.service';
@@ -15,6 +15,7 @@ import { slowFadeIn, donutAppear, metaAppear } from '../../common/animations';
               '../../fonts/icons.scss',
               '../wizard-button.scss',
               'tags.component.scss'],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [slowFadeIn, donutAppear, metaAppear]
 })
 export class TagsComponent implements OnInit, OnDestroy {

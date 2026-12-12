@@ -1,4 +1,4 @@
-import { Component, HostListener, input } from '@angular/core';
+import { Component, HostListener, input, ChangeDetectionStrategy } from '@angular/core';
 import { ShortcutsService, CustomShortcutAction } from './shortcuts.service';
 import type { SettingsButtonKey } from '../../common/settings-buttons';
 
@@ -6,6 +6,7 @@ import type { SettingsButtonKey } from '../../common/settings-buttons';
   standalone: false,
   selector: 'app-shortcuts',
   templateUrl: './shortcuts.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./shortcuts.component.scss']
 })
 export class ShortcutsComponent {

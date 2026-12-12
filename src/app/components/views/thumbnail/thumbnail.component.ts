@@ -1,5 +1,5 @@
 import type { OnInit, ElementRef, OnDestroy } from '@angular/core';
-import { Component, Input, input, output, viewChild } from '@angular/core';
+import { Component, Input, input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 import { FilePathService } from '../file-path.service';
 
@@ -19,6 +19,7 @@ import type { VideoClickEmit, RightClickEmit } from '../../../../../interfaces/s
     './thumbnail.component.scss',
     '../selected.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [textAppear, metaAppear]
 })
 export class ThumbnailComponent implements OnInit, OnDestroy {

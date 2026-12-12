@@ -1,4 +1,4 @@
-import { Component, HostListener, input, output, type OnDestroy } from '@angular/core';
+import { Component, HostListener, input, output, type OnDestroy, ChangeDetectionStrategy } from '@angular/core';
 
 import { TranslateService } from '@ngx-translate/core';
 
@@ -25,6 +25,7 @@ import type { PersonRecord } from '../../../../node/face/face-types';
   standalone: false,
   selector: 'app-persons',
   templateUrl: './persons.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: ['./persons.component.scss']
 })
 export class PersonsComponent implements OnDestroy {

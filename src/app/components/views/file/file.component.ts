@@ -1,4 +1,4 @@
-import { Component, Input, input } from '@angular/core';
+import { Component, Input, input, ChangeDetectionStrategy } from '@angular/core';
 
 import type { ImageElement } from '../../../../../interfaces/final-object.interface';
 import { ImageElementService } from './../../../services/image-element.service';
@@ -7,6 +7,7 @@ import { ImageElementService } from './../../../services/image-element.service';
   standalone: false,
   selector: 'app-file-item',
   templateUrl: './file.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [
       '../time-and-rez.scss',
       './file.component.scss',

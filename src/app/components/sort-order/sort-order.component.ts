@@ -1,5 +1,5 @@
 import type { ElementRef} from '@angular/core';
-import { Component, Input, output, viewChild } from '@angular/core';
+import { Component, Input, output, viewChild, ChangeDetectionStrategy } from '@angular/core';
 
 import type { SortType } from '../../pipes/sorting.pipe';
 import { sortFilterAppear } from '../../common/animations';
@@ -13,6 +13,7 @@ import type { SettingsButtonsType } from '../../common/settings-buttons';
     '../settings.scss',
     './sort-order.component.scss'
   ],
+  changeDetection: ChangeDetectionStrategy.Eager,
   animations: [sortFilterAppear]
 })
 export class SortOrderComponent {

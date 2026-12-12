@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, input, output, ChangeDetectionStrategy } from '@angular/core';
 
 import type { BehaviorSubject } from 'rxjs';
 
@@ -11,6 +11,7 @@ import type { SettingsButtonsType } from '../../common/settings-buttons';
   standalone: false,
   selector: 'app-rename-modal',
   templateUrl: './rename-modal.component.html',
+  changeDetection: ChangeDetectionStrategy.Eager,
   styleUrls: [
     '../buttons.scss',  // only for `close-modal-icon` class
     '../settings.scss', // only for `close-settings` class
