@@ -1652,12 +1652,60 @@ export class HomeComponent implements OnInit, AfterViewInit {
     (window as any).myElectron.sendToMain('clear-recent-documents');
   }
 
+  /** Element to refocus when the settings modal closes. */
+  private settingsTriggerElement: HTMLElement | null = null;
+
   /**
-   * Show or hide settings
+   * Show or hide settings. On open, focus moves into the modal (its
+   * close button); on close, focus returns to the trigger element.
    */
   toggleSettings(): void {
     this.settingTabToShow = 2;
     this.settingsModalOpen = !this.settingsModalOpen;
+    if (this.settingsModalOpen) {
+      this.settingsTriggerElement = document.activeElement as HTMLElement;
+      setTimeout(() => {
+        document.querySelector<HTMLElement>('.settings-modal .close-settings')?.focus();
+      }, 50);
+    } else {
+      this.settingsTriggerElement?.focus?.();
+      this.settingsTriggerElement = null;
+    }
+  }
+
+  /** i18n key of the active settings tab (modal aria-label). */
+  activeSettingsTabLabelKey(): string {
+    const keys = [
+      'SETTINGS.tabFilter',
+      'SETTINGS.tabView',
+      'SETTINGS.tabMain',
+      'SETTINGS.tabCurrentHub',
+      'SETTINGS.tabShortcuts',
+    ];
+    return keys[this.settingTabToShow] || keys[2];
+  }
+
+  /** Arrow/Home/End navigation between settings tabs (roving tabindex). */
+  onSettingsTabKeydown(event: KeyboardEvent): void {
+    const last = 4;
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') {
+      next = this.settingTabToShow >= last ? 0 : this.settingTabToShow + 1;
+    } else if (event.key === 'ArrowLeft') {
+      next = this.settingTabToShow <= 0 ? last : this.settingTabToShow - 1;
+    } else if (event.key === 'Home') {
+      next = 0;
+    } else if (event.key === 'End') {
+      next = last;
+    }
+    if (next === null) {
+      return;
+    }
+    event.preventDefault();
+    this.settingTabToShow = next;
+    this.cd.detectChanges();
+    const tabs = document.querySelectorAll<HTMLElement>('.all-settings-tabs button');
+    tabs[next]?.focus();
   }
 
   hideWizard(): void {

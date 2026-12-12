@@ -2,18 +2,18 @@
 
   <div class="persons-header">
     <span class="persons-title">{{ 'PERSONS.heading' | translate }}</span>
-    <button class="persons-btn" (click)="recluster()">
+    <button class="text-btn" (click)="recluster()">
       {{ 'PERSONS.recluster' | translate }}
     </button>
     @if (attributesEnabled()) {
-      <button class="persons-btn" (click)="recalcAttributes()">
+      <button class="text-btn" (click)="recalcAttributes()">
         {{ 'PERSONS.recalcAttributes' | translate }}
       </button>
     }
     @if (persons().length > 1) {
       <button
-        class="persons-btn"
-        [ngClass]="{ 'persons-btn-toggled': mergeMode }"
+        class="text-btn"
+        [ngClass]="{ 'text-btn-toggled': mergeMode }"
         (click)="toggleMergeMode()"
       >
         {{ 'PERSONS.mergePeople' | translate }}
@@ -25,15 +25,15 @@
     <div class="merge-bar">
       <span>{{ 'PERSONS.mergeHint' | translate }}</span>
       <button
-        class="persons-btn"
-        [ngClass]="{ 'persons-btn-armed': mergeArmed }"
+        class="text-btn"
+        [ngClass]="{ 'text-btn-armed': mergeArmed }"
         [disabled]="mergeSelection.size < 2"
         (click)="requestMerge()"
       >
         {{ (mergeArmed ? 'PERSONS.confirmMerge' : 'PERSONS.merge') | translate }}
         ({{ mergeSelection.size }})
       </button>
-      <button class="persons-btn persons-btn-quiet" (click)="toggleMergeMode()">
+      <button class="text-btn text-btn-quiet" (click)="toggleMergeMode()">
         {{ 'PERSONS.cancel' | translate }}
       </button>
     </div>
@@ -42,7 +42,7 @@
   @if (persons().length === 0) {
     <div class="persons-empty">
       <div>{{ 'PERSONS.empty' | translate }}</div>
-      <button class="persons-btn" (click)="scanRequested.emit()">
+      <button class="text-btn" (click)="scanRequested.emit()">
         {{ 'PERSONS.scanNow' | translate }}
       </button>
     </div>
@@ -157,7 +157,7 @@
           </div>
         }
         @if (groupsOf(expanded).length > expandedGroupLimit) {
-          <button class="persons-btn persons-btn-quiet" (click)="expandedGroupLimit = expandedGroupLimit + 100">
+          <button class="text-btn text-btn-quiet" (click)="expandedGroupLimit = expandedGroupLimit + 100">
             {{ 'PERSONS.showMoreGroups' | translate }}
           </button>
         }
@@ -175,8 +175,8 @@
               </select>
             </label>
             <button
-              class="persons-btn"
-              [ngClass]="{ 'persons-btn-armed': groupActionArmed }"
+              class="text-btn"
+              [ngClass]="{ 'text-btn-armed': groupActionArmed }"
               [disabled]="!groupActionPossible(expanded)"
               (click)="requestGroupAction(expanded)"
             >
@@ -233,7 +233,7 @@
           </div>
         }
         @if (unassignedGroups().length > unassignedGroupLimit) {
-          <button class="persons-btn persons-btn-quiet" (click)="unassignedGroupLimit = unassignedGroupLimit + 100">
+          <button class="text-btn text-btn-quiet" (click)="unassignedGroupLimit = unassignedGroupLimit + 100">
             {{ 'PERSONS.showMoreGroups' | translate }}
           </button>
         }

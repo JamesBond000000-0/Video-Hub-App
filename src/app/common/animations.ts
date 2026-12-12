@@ -1,6 +1,17 @@
 import { animate, style, transition, trigger } from '@angular/animations';
 
-export const modalAnimation = trigger('modalAnimation', [
+// Under prefers-reduced-motion the modal cross-fades instantly instead
+// of travelling (checked once at module load, like a CSS media query).
+const REDUCED_MOTION =
+  typeof window !== 'undefined' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+export const modalAnimation = REDUCED_MOTION
+  ? trigger('modalAnimation', [
+      transition(':enter', [style({ opacity: 0 }), animate('1ms ease-out', style({ opacity: 1 }))]),
+      transition(':leave', [style({ opacity: 1 }), animate('1ms ease-out', style({ opacity: 0 }))]),
+    ])
+  : trigger('modalAnimation', [
   transition(
     ':enter', [
       style({ transform: 'translateY(10px)', opacity: 0 }),

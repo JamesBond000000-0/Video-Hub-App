@@ -170,13 +170,15 @@
     class="settings-modal"
     @modalAnimation
   >
-    <div
+    <button
+      type="button"
       (click)="personsViewOpen = false"
       class="close-settings"
+      [attr.aria-label]="'SETTINGS.closeSettings' | translate"
       title="{{ 'SETTINGS.closeSettings' | translate }}"
     >
       <app-icon class="close-modal-icon" [icon]="'icon-close'" />
-    </div>
+    </button>
     <app-persons
       (personClicked)="personFilterClicked($event)"
       (scanRequested)="onFaceScanRequested()"
@@ -212,13 +214,15 @@
     class="settings-modal"
     @modalAnimation
   >
-    <div
+    <button
+      type="button"
       (click)="toggleButton('showTags')"
       class="close-settings"
+      [attr.aria-label]="'SETTINGS.closeSettings' | translate"
       title="{{ 'SETTINGS.closeSettings' | translate }}"
     >
       <app-icon class="close-modal-icon" [icon]="'icon-close'" />
-    </div>
+    </button>
     <app-tags-component [hubName]="appState.hubName" (tagClicked)="autoTagClicked($event)" />
   </div>
 }
@@ -232,27 +236,34 @@
 @if (settingsModalOpen) {
   <div
     class="all-settings-tabs"
+    role="tablist"
+    [attr.aria-label]="'SETTINGS.tabMain' | translate"
+    (keydown)="onSettingsTabKeydown($event)"
     @modalAnimation
   >
-    <button (click)="settingTabToShow = 0" [ngClass]="{ 'active-tab': settingTabToShow === 0 }">
+    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 0" [tabIndex]="settingTabToShow === 0 ? 0 : -1" (click)="settingTabToShow = 0" [ngClass]="{ 'active-tab': settingTabToShow === 0 }">
       {{ 'SETTINGS.tabFilter'     | translate }}
     </button>
-    <button (click)="settingTabToShow = 1" [ngClass]="{ 'active-tab': settingTabToShow === 1 }">
+    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 1" [tabIndex]="settingTabToShow === 1 ? 0 : -1" (click)="settingTabToShow = 1" [ngClass]="{ 'active-tab': settingTabToShow === 1 }">
       {{ 'SETTINGS.tabView'       | translate }}
     </button>
-    <button (click)="settingTabToShow = 2" [ngClass]="{ 'active-tab': settingTabToShow === 2 }">
+    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 2" [tabIndex]="settingTabToShow === 2 ? 0 : -1" (click)="settingTabToShow = 2" [ngClass]="{ 'active-tab': settingTabToShow === 2 }">
       {{ 'SETTINGS.tabMain'       | translate }}
     </button>
-    <button (click)="settingTabToShow = 3" [ngClass]="{ 'active-tab': settingTabToShow === 3 }">
+    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 3" [tabIndex]="settingTabToShow === 3 ? 0 : -1" (click)="settingTabToShow = 3" [ngClass]="{ 'active-tab': settingTabToShow === 3 }">
       {{ 'SETTINGS.tabCurrentHub' | translate }}
     </button>
-    <button (click)="settingTabToShow = 4" [ngClass]="{ 'active-tab': settingTabToShow === 4 }">
+    <button type="button" role="tab" [attr.aria-selected]="settingTabToShow === 4" [tabIndex]="settingTabToShow === 4 ? 0 : -1" (click)="settingTabToShow = 4" [ngClass]="{ 'active-tab': settingTabToShow === 4 }">
       {{ 'SETTINGS.tabShortcuts'  | translate }}
     </button>
   </div>
 
   <div
     class="settings-modal"
+    role="dialog"
+    aria-modal="true"
+    [attr.aria-label]="activeSettingsTabLabelKey() | translate"
+    (keydown.escape)="toggleSettings()"
     @modalAnimation
     #settingsModal
   >
@@ -260,13 +271,15 @@
     <!-- fade out & close button -->
 
     <div class="modal-fade-out">
-      <div
+      <button
+        type="button"
         (click)="toggleSettings()"
         class="close-settings close-settings-fade-out-override"
+        [attr.aria-label]="'SETTINGS.closeSettings' | translate"
         title="{{ 'SETTINGS.closeSettings' | translate }}"
       >
         <app-icon class="close-modal-icon" [icon]="'icon-close'" />
-      </div>
+      </button>
     </div>
 
     <!-- BUTTONS -->

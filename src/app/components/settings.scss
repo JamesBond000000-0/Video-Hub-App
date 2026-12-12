@@ -54,8 +54,13 @@ h3 {
   }
 
   .version-message {
+    background: none;
+    border: none;
     bottom: -25px;
+    color: inherit;
+    font: inherit;
     font-size: 12px;
+    padding: 0;
     position: absolute;
     right: 30px;
   }
@@ -79,10 +84,15 @@ h3 {
 }
 
 .close-settings {
+  background: none;
+  border: none;
+  color: inherit;
   cursor: pointer;
   float: right;
+  font: inherit;
   margin-right: 3px;
   opacity: 1;
+  padding: 2px;
   position: sticky;
   top: 1px;
   transform: translate(0, -11px);
@@ -157,6 +167,7 @@ h3 {
 .setting-heading {
   border-top: 1px solid variables.$gray-40;
   display: block;
+  font-weight: 600;
   margin-bottom: 24px;
   padding-top: 20px;
   text-align: center;
@@ -189,9 +200,14 @@ h3 {
 }
 
 .eye-icon-container {
+  background: none;
+  border: none;
+  color: inherit;
   cursor: pointer;
   display: block;
+  font: inherit;
   left: 42px;
+  padding: 2px;
   position: absolute;
   top: 1px;
 }
@@ -321,7 +337,8 @@ input[type="radio"]:checked:before {
   transition-property: opacity;
 }
 
-.more-info:hover + .tooltip-text {
+.more-info:hover + .tooltip-text,
+.more-info:focus-visible + .tooltip-text {
   opacity: 1;
   transition-delay: 0ms;
   transition-duration: 0ms;

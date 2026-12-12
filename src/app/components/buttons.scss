@@ -7,6 +7,18 @@ button {
   outline: none;
 }
 
+// Visible keyboard focus everywhere (the global outline removal above
+// previously left keyboard users with no indicator at all).
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid variables.$pretty-blue;
+  outline-offset: 2px;
+}
+
 .close-modal-icon {
   display: inline-block;
   transition-duration: 150ms;
@@ -156,5 +168,86 @@ button {
 
   & .icon {
     fill: white;
+  }
+}
+
+// ============================================================================
+// Text buttons for settings-like surfaces (People panel, Settings tab).
+// The settings toolbar's icon-button classes above are 21px boxes; these
+// are the same gray-token language sized for text labels, originally
+// built for the People panel and now shared.
+// ============================================================================
+
+.text-btn {
+  -webkit-tap-highlight-color: transparent;
+  align-items: center;
+  background: variables.$gray-15;
+  border: 1px solid variables.$gray-30;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.18), inset 0 1px 0 oklch(1 0 0 / 0.35);
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: 13px;
+  gap: 6px;
+  justify-content: center;
+  padding: 6px 12px;
+  transition: background-color 120ms ease, color 120ms ease, transform 60ms ease;
+
+  @media (hover: hover) {
+    &:hover {
+      background-color: variables.$gray-10;
+    }
+  }
+
+  &:active {
+    transform: translateY(1px);
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.45;
+    pointer-events: none;
+  }
+}
+
+// Toggled-on state (same pressed language as defaultSettingsButtonToggled).
+.text-btn-toggled {
+  background: variables.$gray-40;
+  box-shadow: inset 0 1px 3px oklch(0 0 0 / 0.25);
+  color: variables.$white;
+  transform: translateY(1px);
+}
+
+// Armed two-step confirmation (app's existing armed red).
+.text-btn-armed {
+  background: variables.$pretty-red;
+  border-color: variables.$dark-red;
+  color: variables.$black;
+  font-weight: bold;
+
+  @media (hover: hover) {
+    &:hover {
+      background-color: variables.$pretty-red-lighter;
+    }
+  }
+}
+
+// Quiet variant (Cancel, Show more).
+.text-btn-quiet {
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: 12px;
+  padding: 4px 8px;
+
+  @media (hover: hover) {
+    &:hover {
+      background-color: variables.$gray-10;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
   }
 }

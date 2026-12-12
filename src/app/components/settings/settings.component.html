@@ -30,24 +30,30 @@
               [settingsButtons]="settingsButtons"
              />
           @if (settingsButtons[buttonKey].iconName) {
-            <span
+            <button
+              type="button"
               (click)="toggleHideButton.emit(buttonKey)"
               class="eye-icon-container icon {{ settingsButtons[buttonKey].hidden ? 'eye-closed' : 'eye-open' }}"
+              [attr.aria-label]="'SETTINGS.showHideText' | translate"
+              [attr.aria-pressed]="!settingsButtons[buttonKey].hidden"
               title="{{ 'SETTINGS.showHideText' | translate }}"
-            ></span>
+            ></button>
           }
             <span
               class="button-description-text"
             >
               {{ settingsButtons[buttonKey].description | translate }}
             @if (settingsButtons[buttonKey].moreInfo) {
-              <span
+              <button
+                type="button"
                 class="more-info"
+                [attr.aria-label]="settingsButtons[buttonKey].moreInfo | translate"
+                [attr.aria-describedby]="'more-info-' + buttonKey"
               >
                 i
-              </span>
+              </button>
             }
-              <span class="tooltip-text">
+              <span class="tooltip-text" [id]="'more-info-' + buttonKey">
                 {{ settingsButtons[buttonKey].moreInfo | translate }}
               </span>
             </span>
@@ -62,56 +68,76 @@
           <p class="meta-section-p">{{ 'SETTINGS.showHideMetadata' | translate }}</p>
 
           <div class="meta-section-div">
-            <span
-              title="{{ settingsButtons['metaShowDuration'].title | translate }}"
+            <button
+              type="button"
+              class="meta-toggle"
+              [attr.aria-label]="settingsButtons['metaShowDuration'].title | translate"
+              [attr.aria-pressed]="settingsButtons['metaShowDuration'].toggled"
               [class.disabled]="!settingsButtons['metaShowDuration'].toggled"
               (click)="settingsButtons['metaShowDuration'].toggled = !settingsButtons['metaShowDuration'].toggled"
             >
-                36:29</span>
+                36:29</button>
             <em> | </em>
-            <span
-              title="{{ settingsButtons['metaShowSize'].title | translate }}"
+            <button
+              type="button"
+              class="meta-toggle"
+              [attr.aria-label]="settingsButtons['metaShowSize'].title | translate"
+              [attr.aria-pressed]="settingsButtons['metaShowSize'].toggled"
               [class.disabled]="!settingsButtons['metaShowSize'].toggled"
               (click)="settingsButtons['metaShowSize'].toggled = !settingsButtons['metaShowSize'].toggled"
             >
-                2.6 GB</span>
+                2.6 GB</button>
             <em> | </em>
-            <span
-              title="{{ settingsButtons['metaShowResolution'].title | translate }}"
+            <button
+              type="button"
+              class="meta-toggle"
+              [attr.aria-label]="settingsButtons['metaShowResolution'].title | translate"
+              [attr.aria-pressed]="settingsButtons['metaShowResolution'].toggled"
               [class.disabled]="!settingsButtons['metaShowResolution'].toggled"
               (click)="settingsButtons['metaShowResolution'].toggled = !settingsButtons['metaShowResolution'].toggled"
             >
-                1920 x 1080</span>
+                1920 x 1080</button>
             <em> | </em>
-            <span
-              title="{{ settingsButtons['metaShowBitrate'].title | translate }}"
+            <button
+              type="button"
+              class="meta-toggle"
+              [attr.aria-label]="settingsButtons['metaShowBitrate'].title | translate"
+              [attr.aria-pressed]="settingsButtons['metaShowBitrate'].toggled"
               [class.disabled]="!settingsButtons['metaShowBitrate'].toggled"
               (click)="settingsButtons['metaShowBitrate'].toggled = !settingsButtons['metaShowBitrate'].toggled"
             >
-                1.28 mb/s</span>
+                1.28 mb/s</button>
             <em> | </em>
-            <span
-              title="{{ settingsButtons['metaShowFps'].title | translate }}"
+            <button
+              type="button"
+              class="meta-toggle"
+              [attr.aria-label]="settingsButtons['metaShowFps'].title | translate"
+              [attr.aria-pressed]="settingsButtons['metaShowFps'].toggled"
               [class.disabled]="!settingsButtons['metaShowFps'].toggled"
               (click)="settingsButtons['metaShowFps'].toggled = !settingsButtons['metaShowFps'].toggled"
             >
-                30 fps</span>
+                30 fps</button>
             <em> | </em>
-            <span
-              class="times-played"
-              title="{{ settingsButtons['metaShowTimesPlayed'].title | translate }}"
+            <button
+              type="button"
+              class="meta-toggle times-played"
+              [attr.aria-label]="settingsButtons['metaShowTimesPlayed'].title | translate"
+              [attr.aria-pressed]="settingsButtons['metaShowTimesPlayed'].toggled"
               [class.disabled]="!settingsButtons['metaShowTimesPlayed'].toggled"
               (click)="settingsButtons['metaShowTimesPlayed'].toggled = !settingsButtons['metaShowTimesPlayed'].toggled"
             >
               <em><app-icon [icon]="'icon-video-blank'" /></em> 5
-            </span>
+            </button>
             <em> | </em>
-            <span
-              title="{{ settingsButtons['metaShowYear'].title | translate }}"
+            <button
+              type="button"
+              class="meta-toggle"
+              [attr.aria-label]="settingsButtons['metaShowYear'].title | translate"
+              [attr.aria-pressed]="settingsButtons['metaShowYear'].toggled"
               [class.disabled]="!settingsButtons['metaShowYear'].toggled"
               (click)="settingsButtons['metaShowYear'].toggled = !settingsButtons['metaShowYear'].toggled"
             >
-                2026</span>
+                2026</button>
           </div>
 
         </div>
@@ -137,14 +163,14 @@
       {{ appState.preferredVideoPlayer ? appState.preferredVideoPlayer : ('SETTINGS.systemDefault' | translate) }}
 
       <button
-        class="defaultSettingsButton player-settings-button"
+        class="text-btn player-settings-button"
         (click)="chooseDefaultVideoPlayer.emit()"
       >
         {{ 'SETTINGS.chooseVideoPlayer' | translate }}
       </button>
     @if (appState.preferredVideoPlayer) {
       <button
-        class="defaultSettingsButton player-settings-button"
+        class="text-btn player-settings-button"
         (click)="appState.preferredVideoPlayer = ''"
       >
         {{ 'SETTINGS.restorePlayer' | translate }}
@@ -166,6 +192,7 @@
         class="filter-general input-filter player-args-input"
         [(ngModel)]="appState.videoPlayerArgs"
         type="text"
+        [attr.aria-label]="'SETTINGS.playerArgs' | translate"
       >
 
     </div>
@@ -192,10 +219,12 @@
         [(ngModel)]="additionalInput"
         type="text"
         [disabled]="!editAdditional"
+        [attr.aria-label]="'SETTINGS.extensions' | translate"
       >
 
       <button
-        class="defaultSettingsButton player-settings-button"
+        class="text-btn player-settings-button"
+        [ngClass]="{ 'text-btn-toggled': editAdditional }"
         (click)="editAdditionalExtensions()"
         >
         {{ (editAdditional ? 'SETTINGS.cancelExtensionsEdit': 'SETTINGS.editExtensionsInput') | translate }}
@@ -203,7 +232,7 @@
 
     @if (editAdditional) {
       <button
-        class="defaultSettingsButton player-settings-button"
+        class="text-btn player-settings-button"
         (click)="applyAdditionalExtensions()"
       >
         {{ 'SETTINGS.applyAdditionalExtensions' | translate }}
@@ -233,7 +262,7 @@
 
       <div class="face-pack-row">
         <span>{{ 'SETTINGS.faceModelPack' | translate }}</span>
-        <select class="language-drop-down monospace" [value]="face.modelPack" (change)="changeFaceModelPack($event)">
+        <select class="language-drop-down monospace" [value]="face.modelPack" (change)="changeFaceModelPack($event)" [attr.aria-label]="'SETTINGS.faceModelPack' | translate">
           <option value="quality">{{ 'SETTINGS.facePackQuality' | translate }}</option>
           <option value="light">{{ 'SETTINGS.facePackLight' | translate }}</option>
           <option value="lvface">{{ 'SETTINGS.facePackLvface' | translate }}</option>
@@ -242,7 +271,7 @@
 
       <div class="face-pack-row">
         <span>{{ 'SETTINGS.faceProvider' | translate }}</span>
-        <select class="language-drop-down monospace" [value]="face.provider || 'auto'" (change)="changeFaceProvider($event)">
+        <select class="language-drop-down monospace" [value]="face.provider || 'auto'" (change)="changeFaceProvider($event)" [attr.aria-label]="'SETTINGS.faceProvider' | translate">
           <option value="auto">{{ 'SETTINGS.faceProviderAuto' | translate }}</option>
           <option value="cuda">{{ 'SETTINGS.faceProviderCuda' | translate }}</option>
           <option value="directml">{{ 'SETTINGS.faceProviderDirectml' | translate }}</option>
@@ -268,6 +297,7 @@
           step="0.05"
           [value]="face.clusterThreshold"
           (change)="changeFaceThreshold($event)"
+          [attr.aria-label]="'SETTINGS.faceThreshold' | translate"
         >
       </div>
 
@@ -298,12 +328,12 @@
               <div class="face-download-progress-row">
                 <progress [value]="downloadPercent()" max="100"></progress>
                 <span class="monospace">{{ downloadProgressText() }}</span>
-                <button class="defaultSettingsButton" (click)="faceDownloadCancelRequested.emit()">
+                <button class="text-btn text-btn-quiet" (click)="faceDownloadCancelRequested.emit()">
                   {{ 'SETTINGS.faceDownloadCancel' | translate }}
                 </button>
               </div>
             } @else {
-              <button class="defaultSettingsButton" (click)="faceDownloadRequested.emit()">
+              <button class="text-btn" (click)="faceDownloadRequested.emit()">
                 {{ 'SETTINGS.faceDownload' | translate }} ({{ downloadSizeLabel() }})
               </button>
               @if (faceDownloadProgress()?.stage === 'error') {
@@ -357,7 +387,7 @@
     }
 
       <button
-        class="defaultSettingsButton"
+        class="text-btn"
         [disabled]="!face.enabled || !faceModelStatus()?.ready"
         (click)="faceScanRequested.emit()"
       >
@@ -365,7 +395,7 @@
       </button>
 
       <button
-        class="defaultSettingsButton"
+        class="text-btn"
         [disabled]="!face.enabled"
         (click)="faceReclusterRequested.emit()"
       >
@@ -401,6 +431,7 @@
 
     <div class="zoom-buttons">
       <button
+        [attr.aria-label]="'SETTINGS.decreaseZoom' | translate"
         (click)="decreaseZoomLevel.emit()"
         [ngClass]="{
           defaultSettingsButton: !settingsButtons['flatIcons'].toggled,
@@ -420,6 +451,7 @@
         <span>{{ 'SETTINGS.resetZoom' | translate }}</span>
       </button>
       <button
+        [attr.aria-label]="'SETTINGS.increaseZoom' | translate"
         (click)="increaseZoomLevel.emit()"
         [ngClass]="{
           defaultSettingsButton: !settingsButtons['flatIcons'].toggled,
@@ -435,7 +467,7 @@
     </span>
 
     <div style="margin: 20px">
-      <select #langSelect (change)="changeLanguage.emit(langSelect.value)" class="language-drop-down monospace">
+      <select #langSelect (change)="changeLanguage.emit(langSelect.value)" class="language-drop-down monospace" [attr.aria-label]="'SETTINGS.changeLanguage' | translate">
         <option value="en" [selected]="appState.language == 'en'">English</option>
         <option value="ar" [selected]="appState.language == 'ar'">Arabic ------ العربية</option>
         <option value="bn" [selected]="appState.language == 'bn'">Bengali ----- বাংলা</option>
@@ -461,9 +493,9 @@
       </select>
     </div>
 
-    <div class="credits-and-help" (click)="openOnlineHelp.emit()">
+    <button type="button" class="credits-and-help credits-and-help-btn" (click)="openOnlineHelp.emit()">
       {{ 'SETTINGS.FAQ' | translate }}
-    </div>
+    </button>
 
     <div class="credits-and-help" style="margin-top: 12px; pointer-events: none">
       This software uses libraries from the FFmpeg project under the LGPLv2.1
@@ -474,12 +506,13 @@
       <img width="30px" height="30px" src="./assets/logo.png">
     @switch (latestVersionAvailable()) {
       @case (undefined) {
-        <div
+        <button
+          type="button"
           class="version-message check-new-version"
           (click)="checkForNewVersion.emit()"
         >
           {{ 'SETTINGS.checkNewVersion' | translate }}
-        </div>
+        </button>
       }
       @case (versionNumber()) {
         <div
@@ -496,12 +529,13 @@
         </div>
       }
       @default {
-        <div
+        <button
+          type="button"
           class="version-message check-new-version you-have-latest"
           (click)="goDownloadNewVersion.emit()"
         >
           {{ 'SETTINGS.newVersionExists' | translate }}
-        </div>
+        </button>
       }
     }
     </div>

@@ -8,6 +8,19 @@ html, body {
   padding: 0;
 }
 
+// Honor reduced-motion for all CSS-driven motion app-wide. (Angular
+// WAAPI animations are gated separately in common/animations.ts.)
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 .mat-dialog-container {
   background-color: white;
   border: 1px solid gray;

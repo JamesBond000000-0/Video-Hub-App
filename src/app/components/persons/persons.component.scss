@@ -215,106 +215,21 @@
   }
 }
 
-// ============================================================================
-// People-surface buttons. The settings toolbar's icon-button classes
-// (21px boxes with square corners) were being reused for full text
-// buttons here, which is why they looked tacked on. These classes use
-// the same gray tokens/density as the rest of the app, sized for text.
-// ============================================================================
-
-.persons-btn {
-  -webkit-tap-highlight-color: transparent;
-  align-items: center;
-  background: variables.$gray-15;
-  border: 1px solid variables.$gray-30;
-  border-radius: 8px;
-  box-shadow: 0 1px 2px oklch(0 0 0 / 0.18), inset 0 1px 0 oklch(1 0 0 / 0.35);
-  color: inherit;
-  cursor: pointer;
-  display: inline-flex;
-  font: inherit;
-  font-size: 13px;
-  gap: 6px;
-  justify-content: center;
-  padding: 6px 12px;
-  transition: background-color 120ms ease, color 120ms ease, transform 60ms ease;
-
-  @media (hover: hover) {
-    &:hover {
-      background-color: variables.$gray-10;
-    }
-  }
-
-  &:active {
-    transform: translateY(1px);
-  }
-
-  &:focus-visible {
-    outline: 2px solid variables.$pretty-blue;
-    outline-offset: 2px;
-  }
-
-  &:disabled {
-    cursor: default;
-    opacity: 0.45;
-    pointer-events: none;
-  }
-}
-
-// Toggled on (merge mode entered): same pressed language as the
-// settings toolbar's toggled state.
-.persons-btn-toggled {
-  background: variables.$gray-40;
-  box-shadow: inset 0 1px 3px oklch(0 0 0 / 0.25);
-  color: variables.$white;
-  transform: translateY(1px);
-}
-
-// Armed confirmation (second click executes a destructive merge/move):
-// the app's existing armed red, from the wizard/edit-mode buttons.
-.persons-btn-armed {
-  background: variables.$pretty-red;
-  border-color: variables.$dark-red;
-  color: variables.$black;
-  font-weight: bold;
-
-  @media (hover: hover) {
-    &:hover {
-      background-color: variables.$pretty-red-lighter;
-    }
-  }
-}
-
-// Quiet text buttons (Cancel, Hide/Groups links, Show more).
-.persons-btn-quiet {
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  box-shadow: none;
-  font-size: 12px;
-  padding: 4px 8px;
-
-  @media (hover: hover) {
-    &:hover {
-      background-color: variables.$gray-10;
-      text-decoration: underline;
-      text-underline-offset: 2px;
-    }
-  }
-}
+// Button styles (.text-btn*) now live in the shared buttons.scss;
+// only the People dark-mode overrides remain below.
 
 .persons-dark {
-  .persons-btn {
+  .text-btn {
     background: variables.$gray-85;
     border-color: variables.$gray-70;
     box-shadow: 0 1px 2px oklch(0 0 0 / 0.4), inset 0 1px 0 oklch(1 0 0 / 0.08);
   }
 
-  .persons-btn-toggled {
+  .text-btn-toggled {
     background: variables.$black;
   }
 
-  .persons-btn-quiet:hover {
+  .text-btn-quiet:hover {
     background-color: variables.$gray-80;
   }
 
