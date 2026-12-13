@@ -17,7 +17,8 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter};
+
+use crate::EventSink;
 
 pub const BUFFALO_L_URL: &str =
   "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip";
@@ -52,8 +53,8 @@ pub fn is_downloadable_pack(pack: &str) -> bool {
   matches!(pack, "quality" | "light" | "lvface")
 }
 
-fn emit_progress(app: &AppHandle, payload: Value) {
-  let _ = app.emit("face-download-progress", Value::Array(vec![payload]));
+fn emit_progress(sink: &dyn EventSink, payload: Value) {
+  sink.emit("face-download-progress", vec![payload]);
 }
 
 fn progress_payload(pack: &str, stage: &str, received: u64, total: u64, message: &str) -> Value {
@@ -70,7 +71,7 @@ fn progress_payload(pack: &str, stage: &str, received: u64, total: u64, message:
 /// at most every ~200 ms. Returns Err("cancelled") when the cancel
 /// flag is set; the partial file is removed in that case and on error.
 fn download_file(
-  app: &AppHandle,
+  sink: &dyn EventSink,
   pack: &str,
   url: &str,
   dest: &Path,
@@ -138,7 +139,7 @@ fn download_file(
       .unwrap_or(true);
     if due {
       last_emit = Some(Instant::now());
-      emit_progress(app, progress_payload(pack, "downloading", received, total, ""));
+      emit_progress(sink, progress_payload(pack, "downloading", received, total, ""));
     }
   }
   if total > 0 && received != total {
@@ -159,7 +160,7 @@ fn download_file(
   drop(file);
   fs::rename(&part_path, dest)
     .map_err(|error| format!("Cannot move {} into place: {error}", part_path.display()))?;
-  emit_progress(app, progress_payload(pack, "downloading", received, total, ""));
+  emit_progress(sink, progress_payload(pack, "downloading", received, total, ""));
   Ok(())
 }
 
@@ -230,7 +231,7 @@ fn extract_zip_entries(
 /// progress events and may differ from the destination (the lvface
 /// flow downloads the quality zip but reports it under "lvface").
 fn download_buffalo_pack(
-  app: &AppHandle,
+  sink: &dyn EventSink,
   label: &str,
   dest_pack: &str,
   url: &str,
@@ -240,8 +241,8 @@ fn download_buffalo_pack(
   expected_sha256: &str,
 ) -> Result<(), String> {
   let temp_zip = models_root.join(format!(".download-{dest_pack}.zip"));
-  let result = download_file(app, label, url, &temp_zip, cancel, Some(expected_sha256)).and_then(|()| {
-    emit_progress(app, progress_payload(label, "extracting", 0, 0, ""));
+  let result = download_file(sink, label, url, &temp_zip, cancel, Some(expected_sha256)).and_then(|()| {
+    emit_progress(sink, progress_payload(label, "extracting", 0, 0, ""));
     extract_zip_entries(&temp_zip, &models_root.join(dest_pack), files, cancel)
   });
   let _ = fs::remove_file(&temp_zip);
@@ -252,7 +253,7 @@ fn download_buffalo_pack(
 /// quality pack when present, otherwise download the quality pack
 /// (which also leaves quality ready to use) and copy it over.
 fn ensure_lvface_detector(
-  app: &AppHandle,
+  sink: &dyn EventSink,
   models_root: &Path,
   cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -264,7 +265,7 @@ fn ensure_lvface_detector(
   if !quality_det.is_file() {
     // The zip's files must land in quality/ (where the copy below
     // reads det_10g.onnx from), while progress reports under lvface.
-    download_buffalo_pack(app, "lvface", "quality", BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel, BUFFALO_L_SHA256)?;
+    download_buffalo_pack(sink, "lvface", "quality", BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel, BUFFALO_L_SHA256)?;
   }
   fs::create_dir_all(models_root.join("lvface"))
     .map_err(|error| format!("Cannot create lvface folder: {error}"))?;
@@ -277,7 +278,7 @@ fn ensure_lvface_detector(
 /// `face-download-progress` events. Designed to run on a background
 /// thread; pair with the VhaState begin/cancel/finish bookkeeping.
 pub fn run_download(
-  app: &AppHandle,
+  sink: &dyn EventSink,
   pack: &str,
   models_root: &Path,
   cancel: &Arc<AtomicBool>,
@@ -286,18 +287,18 @@ pub fn run_download(
     .map_err(|error| format!("Cannot create {}: {error}", models_root.display()))?;
 
   match pack {
-    "quality" => download_buffalo_pack(app, pack, pack, BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel, BUFFALO_L_SHA256)?,
-    "light" => download_buffalo_pack(app, pack, pack, BUFFALO_SC_URL, &LIGHT_FILES, models_root, cancel, BUFFALO_SC_SHA256)?,
+    "quality" => download_buffalo_pack(sink, pack, pack, BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel, BUFFALO_L_SHA256)?,
+    "light" => download_buffalo_pack(sink, pack, pack, BUFFALO_SC_URL, &LIGHT_FILES, models_root, cancel, BUFFALO_SC_SHA256)?,
     "lvface" => {
       download_file(
-        app,
+        sink,
         pack,
         LVFACE_T_URL,
         &models_root.join("lvface").join(LVFACE_REC_FILE),
         cancel,
         Some(LVFACE_T_SHA256),
       )?;
-      ensure_lvface_detector(app, models_root, cancel)?;
+      ensure_lvface_detector(sink, models_root, cancel)?;
     }
     _ => return Err(format!("Unknown model pack: {pack}")),
   }
@@ -315,14 +316,13 @@ pub fn run_download(
       ));
     }
   }
-  emit_progress(app, progress_payload(pack, "done", 0, 0, ""));
+  emit_progress(sink, progress_payload(pack, "done", 0, 0, ""));
   Ok(())
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::io::Write as _;
 
   #[test]
   fn sha256_hex_matches_known_vector_and_detects_mismatch() {
@@ -336,6 +336,62 @@ mod tests {
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
     assert!(sha256_hex(&digest) != BUFFALO_L_SHA256);
+  }
+
+  /// Records every (channel, args) pair emitted through the sink so
+  /// tests can pin the exact wire shape without a shell handle.
+  #[derive(Default)]
+  struct CollectingSink {
+    events: std::sync::Mutex<Vec<(String, Vec<Value>)>>,
+  }
+
+  impl crate::EventSink for CollectingSink {
+    fn emit(&self, channel: &str, args: Vec<Value>) {
+      self.events.lock().expect("sink lock").push((channel.to_string(), args));
+    }
+  }
+
+  #[test]
+  fn emit_progress_reports_stages_through_sink() {
+    let sink = CollectingSink::default();
+    emit_progress(&sink, progress_payload("light", "downloading", 123, 456, ""));
+    emit_progress(&sink, progress_payload("light", "extracting", 0, 0, ""));
+    emit_progress(&sink, progress_payload("light", "done", 0, 0, ""));
+    let events = sink.events.lock().expect("sink lock");
+    assert_eq!(events.len(), 3);
+    for (channel, _) in events.iter() {
+      assert_eq!(channel, "face-download-progress");
+    }
+    assert_eq!(
+      events[0].1,
+      vec![json!({
+        "pack": "light",
+        "stage": "downloading",
+        "received": 123,
+        "total": 456,
+        "message": "",
+      })]
+    );
+    assert_eq!(
+      events[1].1,
+      vec![json!({
+        "pack": "light",
+        "stage": "extracting",
+        "received": 0,
+        "total": 0,
+        "message": "",
+      })]
+    );
+    assert_eq!(
+      events[2].1,
+      vec![json!({
+        "pack": "light",
+        "stage": "done",
+        "received": 0,
+        "total": 0,
+        "message": "",
+      })]
+    );
   }
 
   #[test]
@@ -385,9 +441,8 @@ mod tests {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("create test dir");
 
-    // A minimal AppHandle stand-in is not available in tests; the
-    // download path is exercised through the same helpers the IPC
-    // handler composes, minus event emission.
+    // The download path is exercised through the same helpers the
+    // IPC handler composes, minus event emission.
     let zip_path = root.join("buffalo_sc.zip");
     let client = reqwest::blocking::Client::builder()
       .user_agent("VideoHubApp/3 (face model download test)")

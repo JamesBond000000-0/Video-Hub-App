@@ -25,6 +25,16 @@ pub(crate) fn emit_to_angular(
     .map_err(|error| error.to_string())
 }
 
+/// Tauri adapter for `vha_core::EventSink`: core progress events go
+/// through the same `Value::Array(args)` wire shape as before.
+struct TauriEventSink(AppHandle);
+
+impl vha_core::EventSink for TauriEventSink {
+  fn emit(&self, channel: &str, args: Vec<Value>) {
+    let _ = self.0.emit(channel, Value::Array(args));
+  }
+}
+
 /// First `.vha2` path among launch arguments (file association / argv).
 pub(crate) fn launch_file_from_args(args: &[String]) -> Option<PathBuf> {
   args.iter().skip(1).find_map(|arg| {
@@ -693,8 +703,9 @@ fn face_download_models(window: &Window, state: &Arc<VhaState>, args: &[Value]) 
   };
   let app = window.app_handle().clone();
   std::thread::spawn(move || {
+    let sink = TauriEventSink(app.clone());
     let result = crate::model_download::run_download(
-      &app,
+      &sink,
       &pack,
       &crate::face::face_models_root(),
       &cancel,
