@@ -32,7 +32,6 @@ use vha_core::state::VhaState;
 /// the core parser also accepts the `vha-media://<kind>/...` form).
 /// `ext` is given without a leading dot (`"jpg"` / `"mp4"`); a leading
 /// dot is tolerated. Task 4 builds card/grid media URLs with this.
-#[allow(dead_code)] // used by Task 4; unit-tested here from Task 3 on
 pub fn media_url(kind: &str, hash: &str, ext: &str) -> String {
     format!("http://vha-media.{kind}/{hash}.{}", ext.trim_start_matches('.'))
 }

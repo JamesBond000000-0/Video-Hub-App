@@ -1284,6 +1284,23 @@ pub fn open_media_at_timestamp(
   Ok(())
 }
 
+/// `open-media-file`: open a file with the OS default application
+/// (the no-preferred-player branch of the frontend's openVideo).
+/// args[0] is the full media path. A missing file emits
+/// `file-not-found` like `open_media_at_timestamp` does.
+pub fn open_media_file(sink: &Arc<dyn EventSink>, args: Vec<Value>) -> Result<(), String> {
+  let full_path = path_arg(&args, 0)?;
+  if !full_path.exists() {
+    sink.emit("file-not-found", Vec::new());
+    return Ok(());
+  }
+  if let Err(error) = open_with_default_app(&full_path) {
+    eprintln!("cannot open {} with default app: {error}", full_path.display());
+    sink.emit("file-not-found", Vec::new());
+  }
+  Ok(())
+}
+
 /// Replace a video's thumbnail with a user-dropped image
 /// (replace-thumbnail in main-ipc.ts): letterboxed to the hub's
 /// screenshot size via ffmpeg, then `thumbnail-replaced` is emitted.

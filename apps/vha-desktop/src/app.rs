@@ -57,6 +57,8 @@ fn handle_event(
     mut error_dialog: Signal<Option<ErrorDialog>>,
     mut progress_text: Signal<String>,
     mut hub_object: Signal<Option<Value>>,
+    mut hub_path: Signal<String>,
+    mut status_note: Signal<String>,
     mut settings: Signal<Value>,
 ) {
     match channel {
@@ -79,10 +81,34 @@ fn handle_event(
                 format!("{stage} {current}/{total}")
             });
         }
-        // args: [finalObject, pathToFile, outputFolderPath]; Task 4
-        // consumes the stored finalObject Value.
+        // args: [finalObject, pathToFile, outputFolderPath]. Task 4
+        // stores the hub file path too (details full path +
+        // save-on-open persistence).
         "final-object-returning" => {
+            let path = arg_text(&args, 1);
             hub_object.set(args.into_iter().next());
+            if !path.is_empty() {
+                hub_path.set(path.clone());
+                status_note.set(format!("hub opened: {path}"));
+            }
+        }
+        // Fires once per connected source right after
+        // `final-object-returning` on hub open. No UI action this
+        // task beyond a status note; never an error.
+        "directory-now-connected" => {
+            status_note.set(format!(
+                "directory connected: {}",
+                arg_text(&args, 1)
+            ));
+        }
+        // Emitted by core open handlers when the media file (or the
+        // preferred player) cannot be started.
+        "file-not-found" => {
+            error_dialog.set(Some(ErrorDialog {
+                title: "Error".to_string(),
+                content: "ファイルが見つかりませんでした".to_string(),
+                details: "The media file could not be found or opened.".to_string(),
+            }));
         }
         // args: [settingsObject, locale]; the settings object replaces
         // the startup-loaded settings Signal.
@@ -97,12 +123,120 @@ fn handle_event(
     }
 }
 
+/// Open one hub item (double-click / Play button), mirroring the
+/// Angular `openVideo` order: increment timesPlayed + lastPlayed in
+/// the hub object, persist immediately via core `hub::save`
+/// (save-on-change early adoption), then launch. The preferred
+/// player branch (settings `preferredVideoPlayer`, timestamp 0 args
+/// only from `videoPlayerArgs`) uses core
+/// `open_media_at_timestamp`; otherwise the default-app branch uses
+/// core `open_media_file`. A save failure surfaces the error dialog
+/// for the shell and keeps the visible-but-unsaved increment noted
+/// in the status line (no revert, to stay faithful to Angular's
+/// dirty-marking visibility).
+fn open_hub_item(
+    image_index: usize,
+    mut hub_object: Signal<Option<Value>>,
+    hub_path: Signal<String>,
+    settings: Signal<Value>,
+    mut error_dialog: Signal<Option<ErrorDialog>>,
+    mut status_note: Signal<String>,
+    sink: &Arc<dyn vha_core::EventSink>,
+) {
+    let Some(hub) = hub_object.read().clone() else {
+        return;
+    };
+    let item = crate::home::map_images(&hub)
+        .into_iter()
+        .find(|item| item.index == image_index);
+    let Some(item) = item else { return };
+    let full_path = crate::home::full_path_for(&hub, &item);
+
+    // Increment + persist (Angular updateNumberOfTimesPlayed).
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut updated = hub.clone();
+    if let Some(image) = updated
+        .get_mut("images")
+        .and_then(Value::as_array_mut)
+        .and_then(|images| images.get_mut(image_index))
+    {
+        let played = image
+            .get("timesPlayed")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as u64
+            + 1;
+        image["timesPlayed"] = Value::from(played);
+        image["lastPlayed"] = Value::from(now_ms);
+    }
+    hub_object.set(Some(updated.clone()));
+
+    let path_now = hub_path.read().clone();
+    if path_now.is_empty() {
+        status_note.set("open: no hub path recorded; increment not saved".to_string());
+    } else if let Err(error) =
+        vha_core::hub::save(std::path::Path::new(&path_now), &updated)
+    {
+        error_dialog.set(Some(ErrorDialog {
+            title: "Error".to_string(),
+            content: "ハブへの変更を保存できませんでした".to_string(),
+            details: error.clone(),
+        }));
+        status_note.set(format!(
+            "open: save failed (increment visible but unsaved): {error}"
+        ));
+    }
+
+    // Launch.
+    let Some(full_path) = full_path else {
+        error_dialog.set(Some(ErrorDialog {
+            title: "Error".to_string(),
+            content: "再生できませんでした".to_string(),
+            details: "inputDirs にこのアイテムのソースが見つかりませんでした。".to_string(),
+        }));
+        return;
+    };
+    let settings_now = settings.read().clone();
+    let preferred = settings_now
+        .pointer("/appState/preferredVideoPlayer")
+        .or_else(|| settings_now.get("preferredVideoPlayer"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let full_path_string = full_path.to_string_lossy().to_string();
+    let result = if !preferred.is_empty() {
+        let player_args = settings_now
+            .pointer("/appState/videoPlayerArgs")
+            .or_else(|| settings_now.get("videoPlayerArgs"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        vha_core::handlers::open_media_at_timestamp(
+            sink,
+            vec![
+                Value::String(preferred),
+                Value::String(full_path_string),
+                Value::String(player_args),
+            ],
+        )
+    } else {
+        vha_core::handlers::open_media_file(sink, vec![Value::String(full_path_string)])
+    };
+    if let Err(error) = result {
+        status_note.set(format!("open failed: {error}"));
+    }
+}
+
 #[component]
 pub fn App() -> Element {
     // Shared state + event bridge, provided by `main` via LaunchBuilder
     // contexts. The receiver slot is taken once by the recv loop below.
     let state = use_context::<Arc<VhaState>>();
     let rx_slot = use_context::<EventReceiverSlot>();
+    let sink = use_context::<Arc<dyn vha_core::EventSink>>();
+    let assets = use_context::<Arc<dyn vha_core::AssetAccess>>();
 
     // Startup settings load (once): core `settings::load` of the file
     // `VhaState` resolved. Missing file => default empty object; load
@@ -126,6 +260,7 @@ pub fn App() -> Element {
     let mut error_dialog = use_signal(|| None::<ErrorDialog>);
     let progress_text = use_signal(String::new);
     let hub_object = use_signal(|| None::<Value>);
+    let hub_path = use_signal(String::new);
     let settings = use_signal(|| initial_settings);
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
 
@@ -145,6 +280,8 @@ pub fn App() -> Element {
                         error_dialog,
                         progress_text,
                         hub_object,
+                        hub_path,
+                        status_note,
                         settings,
                     );
                 }
@@ -208,6 +345,20 @@ pub fn App() -> Element {
         }
     });
 
+    // Open-item callback for the Home grid/details Play button.
+    let open_sink = sink.clone();
+    let on_open_item = EventHandler::new(move |image_index: usize| {
+        open_hub_item(
+            image_index,
+            hub_object,
+            hub_path,
+            settings,
+            error_dialog,
+            status_note,
+            &open_sink,
+        );
+    });
+
     let make_dirty_snapshot = snapshot.clone();
     let break_snapshot = snapshot.clone();
     let fix_snapshot = snapshot.clone();
@@ -216,7 +367,7 @@ pub fn App() -> Element {
     let error_now = error_dialog.read().clone();
     let progress_now = progress_text.read().clone();
     let status_now = status_note.read().clone();
-    let hub_loaded = hub_object.read().is_some();
+    let hub_now = hub_object.read().clone();
     let settings_now = settings.read().clone();
     let settings_keys = settings_now.as_object().map(|map| map.len());
     let settings_label = match settings_keys {
@@ -229,7 +380,35 @@ pub fn App() -> Element {
             header { style: "display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #888; padding-bottom: 8px;",
                 span { style: "font-size: 20px; font-weight: bold;", "Video Hub App 3" }
                 button {
-                    onclick: move |_| screen.set(Screen::Home),
+                    onclick: {
+                        let state_for_open = state.clone();
+                        let sink_for_open = sink.clone();
+                        let assets_for_open = assets.clone();
+                        move |_| {
+                            screen.set(Screen::Home);
+                            let mut dialog = rfd::FileDialog::new()
+                                .add_filter("Video Hub", &["vha2"]);
+                            let hub_dir = std::env::temp_dir().join("dioxus-spike-hub");
+                            if hub_dir.is_dir() {
+                                dialog = dialog.set_directory(hub_dir);
+                            }
+                            if let Some(path) = dialog.pick_file() {
+                                let path_string = path.to_string_lossy().to_string();
+                                // Core emits the error dialog itself on
+                                // failure (open_hub_with_feedback); the
+                                // shell only records the status note, so
+                                // no double dialog.
+                                if let Err(error) = vha_core::handlers::open_hub_with_feedback(
+                                    &state_for_open,
+                                    &sink_for_open,
+                                    assets_for_open.as_ref(),
+                                    vec![Value::String(path_string)],
+                                ) {
+                                    status_note.set(format!("hub open failed: {error}"));
+                                }
+                            }
+                        }
+                    },
                     "ハブを開く"
                 }
                 button {
@@ -260,9 +439,8 @@ pub fn App() -> Element {
                 style: "display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center;",
                 match screen_now {
                     Screen::Home => rsx! {
-                        div {
-                            p { "ハブ画面（プレースホルダー）" }
-                            p { if hub_loaded { "hub loaded" } else { "no hub loaded yet" } }
+                        div { style: "width: 100%;",
+                            crate::home::HomeView { hub_object: hub_now.clone(), on_open: on_open_item }
                             h2 { "close-veto prototype (Task 1, temporary)" }
                             p { "status: {status_now}" }
                             div { style: "display: flex; gap: 8px;",

@@ -9,6 +9,7 @@
 //! with real close-state plumbing (`close_state.rs`).
 
 mod app;
+mod home;
 mod protocol;
 mod sink;
 

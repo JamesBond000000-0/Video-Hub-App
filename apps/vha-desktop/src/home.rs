@@ -1,0 +1,558 @@
+//! Home screen (Phase 2 Task 4): hub item grid (Thumbnail /
+//! Filmstrip / Clips view modes, virtualized), search filter, and the
+//! read-only details pane for the selected item.
+//!
+//! Data comes from the `final-object-returning` hub object stored in
+//! app.rs. Media URLs are built ONLY via `protocol::media_url`
+//! (`http://vha-media.<kind>/<hash>.<ext>`) — raw filesystem paths
+//! never reach an img/video URL. The one exception is the details
+//! pane's full-path text and the open call, which use
+//! `full_path_for` (inputDirs base + partialPath + fileName through
+//! core `hub::video_path`).
+//!
+//! Click semantics mirror the Angular default
+//! (`doubleClickMode=on`, home.component.ts handleClick): single
+//! click selects (details update), double click opens. The details
+//! pane's Play button is the single-click accessible open path.
+//!
+//! Deferred (recorded in the Task 4 report): filmstrip scrubbing in
+//! Filmstrip rows (full-width rows have no cheap element width),
+//! Full/Files/Details2 views, folder synthetic items, metadata
+//! editing, sorting UI.
+
+use std::path::{Path, PathBuf};
+
+use dioxus::prelude::*;
+use serde_json::Value;
+
+use crate::protocol::media_url;
+
+/// One hub image mapped for display. `index` is the position in the
+/// hub object's `images` array (used for open/increment mapping).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridItem {
+    pub index: usize,
+    pub hash: String,
+    pub file_name: String,
+    pub clean_name: String,
+    pub partial_path: String,
+    pub input_source: u64,
+    pub duration: f64,
+    pub screens: u64,
+    pub width: u64,
+    pub height: u64,
+    pub stars: f64,
+    pub times_played: u64,
+    pub file_size: u64,
+    pub last_played: u64,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    Thumbnail,
+    Filmstrip,
+    Clips,
+}
+
+fn str_field(obj: &serde_json::Map<String, Value>, key: &str) -> String {
+    obj.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
+}
+
+fn num_field(obj: &serde_json::Map<String, Value>, key: &str) -> f64 {
+    obj.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn source_field(obj: &serde_json::Map<String, Value>) -> u64 {
+    match obj.get("inputSource") {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Map the hub object's `images` array to grid items, preserving hub
+/// order. Tolerates missing fields (defaults). `deleted == true`
+/// items are filtered here (core `hub::load` keeps them; `hub::save`
+/// drops them). Items without a hash cannot resolve media and are
+/// skipped.
+pub fn map_images(hub_object: &Value) -> Vec<GridItem> {
+    let Some(images) = hub_object.get("images").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for (index, image) in images.iter().enumerate() {
+        let Some(obj) = image.as_object() else { continue };
+        if obj.get("deleted").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let hash = str_field(obj, "hash");
+        if hash.is_empty() {
+            continue;
+        }
+        let tags = obj
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(|tag| {
+                        tag.as_str().map(str::to_string).or_else(|| {
+                            tag.get("name")
+                                .or_else(|| tag.get("tag"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.push(GridItem {
+            index,
+            hash,
+            file_name: str_field(obj, "fileName"),
+            clean_name: str_field(obj, "cleanName"),
+            partial_path: str_field(obj, "partialPath"),
+            input_source: source_field(obj),
+            duration: num_field(obj, "duration"),
+            screens: num_field(obj, "screens") as u64,
+            width: num_field(obj, "width") as u64,
+            height: num_field(obj, "height") as u64,
+            stars: num_field(obj, "stars"),
+            times_played: num_field(obj, "timesPlayed") as u64,
+            file_size: num_field(obj, "fileSize") as u64,
+            last_played: num_field(obj, "lastPlayed") as u64,
+            tags,
+        });
+    }
+    items
+}
+
+/// Case-insensitive substring search over cleanName + fileName +
+/// partialPath. Empty query matches everything.
+pub fn matches_search(item: &GridItem, query: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    item.clean_name.to_lowercase().contains(&needle)
+        || item.file_name.to_lowercase().contains(&needle)
+        || item.partial_path.to_lowercase().contains(&needle)
+}
+
+/// Full media path for an item: inputDirs[inputSource].path +
+/// partialPath + fileName, joined through core `hub::video_path`
+/// (traversal-safe). `None` when the source is unknown.
+pub fn full_path_for(hub_object: &Value, item: &GridItem) -> Option<PathBuf> {
+    let base = hub_object
+        .get("inputDirs")?
+        .get(item.input_source.to_string().as_str())?
+        .get("path")?
+        .as_str()?;
+    Some(vha_core::hub::video_path(
+        Path::new(base),
+        &item.partial_path,
+        &item.file_name,
+    ))
+}
+
+/// Format a duration in seconds as `m:ss` or `h:mm:ss`.
+pub fn format_duration(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "0:00".to_string();
+    }
+    let total = seconds.round() as u64;
+    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Format a byte size with binary units, one decimal place.
+pub fn format_file_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// Spike `ThumbGrid::visible_range`, ported with the windowed-spacer
+/// virtualization approach.
+pub fn visible_range(
+    total: usize,
+    first_visible_row: usize,
+    visible_rows: usize,
+    columns: usize,
+) -> (usize, usize) {
+    let columns = columns.max(1);
+    let start = (first_visible_row * columns).min(total);
+    let end = ((first_visible_row + visible_rows) * columns).min(total);
+    (start, end.max(start))
+}
+
+const TILE_W: f64 = 240.0;
+const GRID_COLUMNS: usize = 4;
+const GRID_ROW_H: usize = 195;
+const VISIBLE_ROWS: usize = 5;
+const FILM_ROW_H: usize = 185;
+
+#[component]
+pub fn HomeView(hub_object: Option<Value>, on_open: EventHandler<usize>) -> Element {
+    let mut query = use_signal(String::new);
+    let mut view_mode = use_signal(|| ViewMode::Thumbnail);
+    let mut selected_hash = use_signal(|| None::<String>);
+    let mut hovered = use_signal(|| None::<String>);
+    // Scrub fraction (0..1) for the hovered Thumbnail tile, from
+    // element-relative mouse coordinates over the fixed-width tile.
+    let mut scrub = use_signal(|| 0.0f64);
+    let mut first_row = use_signal(|| 0usize);
+
+    let Some(hub_object) = hub_object else {
+        return rsx! {
+            p { "no hub loaded yet — use 「ハブを開く」 to open a .vha2 hub" }
+        };
+    };
+
+    let items = map_images(&hub_object);
+    let query_now = query.read().clone();
+    let filtered: Vec<GridItem> = items
+        .iter()
+        .filter(|item| matches_search(item, &query_now))
+        .cloned()
+        .collect();
+    let mode = *view_mode.read();
+    let selected = selected_hash
+        .read()
+        .as_ref()
+        .and_then(|hash| items.iter().find(|item| &item.hash == hash).cloned());
+    let selected_full_path = selected
+        .as_ref()
+        .and_then(|item| full_path_for(&hub_object, item));
+    let selected_path_text = selected_full_path
+        .as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "(inputDirs にソースが見つかりません)".to_string());
+    let selected_stars_text = selected
+        .as_ref()
+        .map(|item| {
+            if item.stars >= 5.5 {
+                "♥ (お気に入り)".to_string()
+            } else {
+                item.stars.to_string()
+            }
+        })
+        .unwrap_or_default();
+
+    let (columns, row_h) = match mode {
+        ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
+        ViewMode::Filmstrip => (1, FILM_ROW_H),
+    };
+    let total = filtered.len();
+    let first = (*first_row.read()).min(total.div_ceil(columns).saturating_sub(1).max(0));
+    let (start, end) = visible_range(total, first, VISIBLE_ROWS, columns);
+    let total_rows = total.div_ceil(columns.max(1));
+    let visible: Vec<GridItem> = filtered.get(start..end).map(|s| s.to_vec()).unwrap_or_default();
+    let view_height = VISIBLE_ROWS * row_h;
+
+    rsx! {
+        div { style: "width: 100%;",
+            div { style: "display: flex; gap: 8px; align-items: center; margin-bottom: 8px;",
+                input {
+                    r#type: "text",
+                    placeholder: "検索 (名前・ファイル名・パス)",
+                    value: "{query_now}",
+                    oninput: move |e: FormEvent| query.set(e.value()),
+                    style: "flex: 1; max-width: 420px; padding: 6px;",
+                }
+                button {
+                    onclick: move |_| view_mode.set(ViewMode::Thumbnail),
+                    style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "" },
+                    "サムネイル"
+                }
+                button {
+                    onclick: move |_| view_mode.set(ViewMode::Filmstrip),
+                    style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "" },
+                    "フィルムストリップ"
+                }
+                button {
+                    onclick: move |_| view_mode.set(ViewMode::Clips),
+                    style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "" },
+                    "クリップ"
+                }
+            }
+            div { style: "display: flex; gap: 12px; align-items: flex-start;",
+                div { style: "flex: 1; min-width: 0;",
+                    p { "rendering {start}..{end} of {total} (first row {first})" }
+                    div {
+                        onscroll: move |e: ScrollEvent| {
+                            first_row.set((e.scroll_top() / row_h as f64) as usize);
+                        },
+                        style: format!("height:{view_height}px; overflow-y: scroll; overflow-x: hidden; border: 1px solid #999;"),
+                        div {
+                            style: format!("position:relative; height:{}px;", total_rows * row_h),
+                            div {
+                                style: match mode {
+                                    ViewMode::Thumbnail | ViewMode::Clips => format!(
+                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px);",
+                                        first * row_h
+                                    ),
+                                    ViewMode::Filmstrip => format!(
+                                        "position:absolute; top:{}px; left:0; right:0;",
+                                        first * row_h
+                                    ),
+                                },
+                                for item in visible {
+                                    {
+                                        let is_hovered = hovered.read().as_deref() == Some(item.hash.as_str());
+                                        let is_selected = selected_hash.read().as_deref() == Some(item.hash.as_str());
+                                        let thumb_url = media_url("thumbnails", &item.hash, "jpg");
+                                        let film_url = media_url("filmstrips", &item.hash, "jpg");
+                                        let clip_url = media_url("clips", &item.hash, "mp4");
+                                        let item_hash_enter = item.hash.clone();
+                                        let item_hash_click = item.hash.clone();
+                                        let item_hash_dbl = item.hash.clone();
+                                        let item_index = item.index;
+                                        let title = if item.clean_name.is_empty() { item.file_name.clone() } else { item.clean_name.clone() };
+                                        let border = if is_selected { "2px solid #06c;" } else { "1px solid #ccc;" };
+                                        let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
+                                        rsx! {
+                                            div {
+                                                key: "{item.hash}",
+                                                onmouseenter: move |_| {
+                                                    hovered.set(Some(item_hash_enter.clone()));
+                                                    scrub.set(0.0);
+                                                },
+                                                onmouseleave: move |_| hovered.set(None),
+                                                onmousemove: move |e: MouseEvent| {
+                                                    let x = e.element_coordinates().x;
+                                                    scrub.set((x / TILE_W).clamp(0.0, 1.0));
+                                                },
+                                                onclick: move |_| selected_hash.set(Some(item_hash_click.clone())),
+                                                ondoubleclick: move |_| {
+                                                    selected_hash.set(Some(item_hash_dbl.clone()));
+                                                    on_open.call(item_index);
+                                                },
+                                                style: format!("border:{border}; padding:4px; box-sizing:border-box; cursor:pointer;"),
+                                                match mode {
+                                                    ViewMode::Thumbnail => {
+                                                        if is_hovered {
+                                                            rsx! {
+                                                                div {
+                                                                    style: format!(
+                                                                        "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
+                                                                        (item.screens + 1) * 100
+                                                                    ),
+                                                                }
+                                                            }
+                                                        } else {
+                                                            rsx! {
+                                                                img { src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                            }
+                                                        }
+                                                    }
+                                                    ViewMode::Clips => {
+                                                        if is_hovered {
+                                                            rsx! {
+                                                                video {
+                                                                    src: clip_url.clone(),
+                                                                    poster: thumb_url.clone(),
+                                                                    autoplay: true,
+                                                                    muted: true,
+                                                                    loop: true,
+                                                                    playsinline: true,
+                                                                    style: "width:232px; height:135px; object-fit:cover; display:block;",
+                                                                }
+                                                            }
+                                                        } else {
+                                                            rsx! {
+                                                                img { src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                            }
+                                                        }
+                                                    }
+                                                    ViewMode::Filmstrip => {
+                                                        rsx! {
+                                                            img { src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
+                                                        }
+                                                    }
+                                                }
+                                                p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div {
+                    style: "width: 320px; flex: none; border: 1px solid #999; padding: 10px; box-sizing: border-box;",
+                    h3 { style: "margin-top: 0;", "詳細" }
+                    match selected.as_ref() {
+                        Some(item) => rsx! {
+                            div {
+                                p { strong { "名前: " } "{item.clean_name}" }
+                                p { strong { "ファイル名: " } "{item.file_name}" }
+                                p { strong { "パス: " } "{selected_path_text}" }
+                                p { strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
+                                p { strong { "サイズ: " } "{format_file_size(item.file_size)}" }
+                                p { strong { "解像度: " } "{item.width}×{item.height}" }
+                                p { strong { "再生回数: " } "{item.times_played}" }
+                                p { strong { "スター: " } "{selected_stars_text}" }
+                                if !item.tags.is_empty() {
+                                    p { strong { "タグ: " } "{item.tags.join(\", \")}" }
+                                }
+                                button {
+                                    onclick: {
+                                        let idx = item.index;
+                                        move |_| on_open.call(idx)
+                                    },
+                                    style: "padding: 8px 16px; font-size: 14px;",
+                                    "再生 / 開く"
+                                }
+                            }
+                        },
+                        None => rsx! {
+                            p { "アイテムをクリックすると詳細がここに表示されます" }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_hub() -> Value {
+        json!({
+            "hubName": "demo",
+            "inputDirs": {
+                "0": { "path": "C:\\videos\\main", "watch": false },
+                "1": { "path": "D:\\clips", "watch": false }
+            },
+            "images": [
+                {
+                    "hash": "abc123", "fileName": "Jeremy Song.mp4",
+                    "cleanName": "Jeremy Song", "partialPath": "/music/",
+                    "inputSource": 0, "duration": 180.0, "screens": 5,
+                    "width": 1920, "height": 1080, "stars": 0.5,
+                    "timesPlayed": 3, "fileSize": 52518988, "lastPlayed": 42,
+                    "tags": ["music", "live"]
+                },
+                {
+                    "hash": "gone00", "fileName": "Deleted.mp4",
+                    "cleanName": "Deleted", "deleted": true
+                },
+                { "fileName": "NoHash.mp4", "cleanName": "No Hash" },
+                {
+                    "hash": "def456", "fileName": "Second.mkv",
+                    "cleanName": "Second Video", "partialPath": "sub",
+                    "inputSource": "1", "duration": 65.0
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn map_images_filters_deleted_and_hashless_and_defaults_missing_fields() {
+        let items = map_images(&sample_hub());
+        assert_eq!(items.len(), 2);
+        let first = &items[0];
+        assert_eq!(first.index, 0);
+        assert_eq!(first.hash, "abc123");
+        assert_eq!(first.clean_name, "Jeremy Song");
+        assert_eq!(first.input_source, 0);
+        assert_eq!(first.times_played, 3);
+        assert_eq!(first.file_size, 52518988);
+        assert_eq!(first.tags, vec!["music".to_string(), "live".to_string()]);
+        let second = &items[1];
+        assert_eq!(second.index, 3);
+        assert_eq!(second.input_source, 1); // string source parsed
+        assert_eq!(second.screens, 0); // missing -> default
+        assert_eq!(second.width, 0);
+        assert_eq!(second.stars, 0.0);
+    }
+
+    #[test]
+    fn map_images_tolerates_non_object_hub_and_garbage_entries() {
+        assert!(map_images(&json!(null)).is_empty());
+        assert!(map_images(&json!({})).is_empty());
+        let hub = json!({ "images": [42, "text", null, { "hash": "ok1" }] });
+        let items = map_images(&hub);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].hash, "ok1");
+        assert_eq!(items[0].index, 3);
+    }
+
+    #[test]
+    fn full_path_joins_input_dir_partial_and_file() {
+        let hub = sample_hub();
+        let items = map_images(&hub);
+        let path = full_path_for(&hub, &items[0]).expect("path");
+        assert_eq!(
+            path,
+            PathBuf::from("C:\\videos\\main").join("music").join("Jeremy Song.mp4")
+        );
+        let path2 = full_path_for(&hub, &items[1]).expect("path2");
+        assert_eq!(
+            path2,
+            PathBuf::from("D:\\clips").join("sub").join("Second.mkv")
+        );
+        // Unknown source -> None.
+        let mut orphan = items[0].clone();
+        orphan.input_source = 99;
+        assert!(full_path_for(&hub, &orphan).is_none());
+    }
+
+    #[test]
+    fn duration_formatter() {
+        assert_eq!(format_duration(0.0), "0:00");
+        assert_eq!(format_duration(-5.0), "0:00");
+        assert_eq!(format_duration(65.0), "1:05");
+        assert_eq!(format_duration(180.0), "3:00");
+        assert_eq!(format_duration(3661.0), "1:01:01");
+        assert_eq!(format_duration(59.6), "1:00");
+    }
+
+    #[test]
+    fn file_size_formatter() {
+        assert_eq!(format_file_size(0), "0 B");
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(1024), "1.0 KiB");
+        assert_eq!(format_file_size(52518988), "50.1 MiB");
+        assert_eq!(format_file_size(3 * 1024 * 1024 * 1024), "3.0 GiB");
+    }
+
+    #[test]
+    fn search_predicate_case_insensitive_over_three_fields() {
+        let items = map_images(&sample_hub());
+        let first = &items[0];
+        assert!(matches_search(first, ""));
+        assert!(matches_search(first, "jeremy"));
+        assert!(matches_search(first, "SONG.MP4"));
+        assert!(matches_search(first, "/MUSIC/"));
+        assert!(!matches_search(first, "second"));
+        assert!(matches_search(&items[1], "second video"));
+    }
+
+    #[test]
+    fn visible_range_matches_spike() {
+        assert_eq!(visible_range(5000, 10, 5, 4), (40, 60));
+        assert_eq!(visible_range(5000, 1249, 5, 4), (4996, 5000));
+        assert_eq!(visible_range(0, 0, 5, 4), (0, 0));
+        assert_eq!(visible_range(3, 9, 5, 4), (3, 3));
+        assert_eq!(visible_range(10, 0, 5, 0), (0, 5)); // columns clamp to 1
+    }
+}
