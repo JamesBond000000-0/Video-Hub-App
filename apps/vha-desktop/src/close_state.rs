@@ -8,7 +8,11 @@
 //! `save_settings_edit` (settings.json via core `settings::save`)
 //! and `save_hub_object` (.vha2 via core `hub::save`) for the
 //! save-on-change paths, and `run_close_save` below for the close
-//! paths (OS X veto and tray Quit both funnel into it). The close
+//! paths (OS X veto and tray Quit both funnel into it). The
+//! debounced scan flush (`flush_pending_scan_save`) also writes
+//! the .vha2 via core `hub::save` under the snapshot lock, but
+//! emits no dialog; the close/flush paths remain authoritative.
+//! The close
 //! save normally delegates to core `handlers::close_with_save`
 //! (settings first, then the hub, one error dialog through the
 //! sink) built from this snapshot; the single exception is the
@@ -46,6 +50,15 @@ pub(crate) struct CloseSnapshot {
     /// the `{}` fallback and must NEVER be written over the real
     /// (malformed) settings.json. Saving is blocked while set.
     pub(crate) settings_load_failed: bool,
+    /// Monotonic generation for debounced scan saves. Bumped on
+    /// every hub open and every recorded mutation, so it advances
+    /// across hub switches and a token armed for a previous hub
+    /// can never match the current pending generation.
+    pub(crate) scan_generation: u64,
+    /// Generation whose scan accumulation has not yet been
+    /// debounce-saved (`None` when nothing is pending). A flush
+    /// token must equal this value or it resolves as stale.
+    pub(crate) pending_scan_generation: Option<u64>,
 }
 
 impl CloseSnapshot {
@@ -57,6 +70,8 @@ impl CloseSnapshot {
             hub_path: None,
             settings,
             settings_load_failed,
+            scan_generation: 0,
+            pending_scan_generation: None,
         }
     }
 }
@@ -118,6 +133,9 @@ where
 /// switch before this is ever called, leaving the previous hub,
 /// its path, and `dirty=true` intact. Mutations after the open set
 /// `dirty` again through `record_hub_mutation` / `save_hub_object`.
+/// Opening also advances the scan generation and clears any
+/// pending scan token, so a debounced flush armed for the
+/// previous hub resolves as stale and can never write the new hub.
 pub(crate) fn record_hub_opened(
     snapshot: &Arc<Mutex<CloseSnapshot>>,
     hub_object: Option<Value>,
@@ -126,6 +144,8 @@ pub(crate) fn record_hub_opened(
     if let Ok(mut snap) = lock_snapshot(snapshot) {
         snap.hub_object = hub_object;
         snap.dirty = false;
+        snap.scan_generation += 1;
+        snap.pending_scan_generation = None;
         if !hub_path.is_empty() {
             snap.hub_path = Some(PathBuf::from(hub_path));
         }
@@ -133,16 +153,26 @@ pub(crate) fn record_hub_opened(
 }
 
 /// Record an in-memory hub mutation (scan accumulation) in the
-/// snapshot without saving: the close save (Task 7) must see the
-/// accumulated object, not the stale open-time one.
+/// snapshot. This schedules a debounced save; the caller owns the
+/// timer and passes the returned generation as the token to
+/// `flush_pending_scan_save`. The close save (Task 7) must also
+/// see the accumulated object, not the stale open-time one.
+/// Returns 0 when the snapshot lock is unavailable: 0 is never a
+/// pending generation (generations increment from 0 before being
+/// assigned), so such a token resolves as stale.
 pub(crate) fn record_hub_mutation(
     snapshot: &Arc<Mutex<CloseSnapshot>>,
     hub_object: &Value,
-) {
-    if let Ok(mut snap) = lock_snapshot(snapshot) {
-        snap.hub_object = Some(hub_object.clone());
-        snap.dirty = true;
-    }
+) -> u64 {
+    let Ok(mut snap) = lock_snapshot(snapshot) else {
+        return 0;
+    };
+    snap.scan_generation += 1;
+    let generation = snap.scan_generation;
+    snap.pending_scan_generation = Some(generation);
+    snap.hub_object = Some(hub_object.clone());
+    snap.dirty = true;
+    generation
 }
 
 /// Save a mutated hub object through core `hub::save`. The snapshot
@@ -174,6 +204,72 @@ pub(crate) fn save_hub_object(
     }
 }
 
+/// Outcome of one debounced scan-save flush. `Failed` carries the
+/// save error for the caller to surface (status line); this module
+/// emits no dialog for a scan flush.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ScanSaveOutcome {
+    /// The persisted hub was written; dirty and pending cleared.
+    Saved,
+    /// The token is no longer the pending generation (a newer
+    /// accumulation, a hub switch, or a close/flush save superseded
+    /// it). Nothing was written.
+    Stale,
+    /// The save could not be performed; `dirty`, the pending
+    /// generation, and `last_error` were left for a retry.
+    Failed(String),
+    /// The token is current but nothing is dirty (another save
+    /// path already persisted the hub). Nothing was written.
+    NotDirty,
+}
+
+/// Debounced scan-save flush: persist the hub recorded by
+/// `record_hub_mutation` when `token` is still the pending scan
+/// generation. The snapshot lock is held across the save (like the
+/// save-on-change helpers and `run_close_save`), so a concurrent
+/// UI mutation cannot be lost between the save and the dirty
+/// update — it lands as a newer generation instead. Never emits a
+/// dialog: surfacing a `Failed` outcome is the caller's status
+/// line, while the close/flush paths remain authoritative.
+pub(crate) fn flush_pending_scan_save(
+    snapshot: &Arc<Mutex<CloseSnapshot>>,
+    token: u64,
+) -> ScanSaveOutcome {
+    let mut snap = match lock_snapshot(snapshot) {
+        Ok(guard) => guard,
+        Err(error) => return ScanSaveOutcome::Failed(error),
+    };
+    if snap.pending_scan_generation != Some(token) {
+        return ScanSaveOutcome::Stale;
+    }
+    if !snap.dirty {
+        return ScanSaveOutcome::NotDirty;
+    }
+    let (Some(hub), Some(path)) = (snap.hub_object.clone(), snap.hub_path.clone()) else {
+        let error = if snap.hub_object.is_none() {
+            "Cannot determine which hub object to save: unsaved changes have no recorded hub \
+             object"
+                .to_string()
+        } else {
+            "Cannot determine which hub file to save".to_string()
+        };
+        snap.last_error = Some(error.clone());
+        return ScanSaveOutcome::Failed(error);
+    };
+    match vha_core::hub::save(&path, &hub) {
+        Ok(()) => {
+            snap.dirty = false;
+            snap.pending_scan_generation = None;
+            snap.last_error = None;
+            ScanSaveOutcome::Saved
+        }
+        Err(error) => {
+            snap.last_error = Some(error.clone());
+            ScanSaveOutcome::Failed(error)
+        }
+    }
+}
+
 /// Emit one error dialog through the sink, replicating core's
 /// `show_error` shape ([localized "error" title, content, details]).
 /// Used by the shell-side paths that fork part of a core handler's
@@ -200,7 +296,8 @@ impl CloseSnapshot {
     /// path through core `hub::save` (including `prepare_for_save`),
     /// in preparation for switching to another hub. Clean snapshot:
     /// no-op, the file is not rewritten. Dirty: on success `dirty`
-    /// clears (and `last_error`); on failure `dirty`, the hub object,
+    /// and any pending scan generation clear (and `last_error`);
+    /// on failure `dirty`, the hub object,
     /// and the hub path are left intact for a retry and the error is
     /// recorded in `last_error` and returned. When dirty but no hub
     /// path/object is recorded there is nothing identifiable to save,
@@ -218,6 +315,7 @@ impl CloseSnapshot {
         match result {
             Ok(()) => {
                 self.dirty = false;
+                self.pending_scan_generation = None;
                 self.last_error = None;
                 Ok(())
             }
@@ -296,8 +394,9 @@ pub(crate) fn flush_previous_hub_before_open(
 /// failure shape; the load-failed branch reaches the same shape
 /// through its failure arm below.
 ///
-/// On success `dirty` clears (and `last_error`); on failure
-/// `dirty` stays set and `last_error` records the error so a later
+/// On success `dirty` and any pending scan generation clear
+/// (and `last_error`); on failure `dirty` stays set and
+/// `last_error` records the error so a later
 /// close attempt retries the same snapshot contents. The snapshot
 /// lock is held across the save (like the save-on-change helpers),
 /// so a concurrent UI mutation cannot be lost between the save and
@@ -341,6 +440,7 @@ pub(crate) fn run_close_save(
             Ok(()) => {
                 state.allow_quit();
                 snap.dirty = false;
+                snap.pending_scan_generation = None;
                 snap.last_error = None;
                 true
             }
@@ -399,6 +499,7 @@ pub(crate) fn run_close_save(
     match vha_core::handlers::close_with_save(state, sink, assets.as_ref(), args) {
         Ok(()) => {
             snap.dirty = false;
+            snap.pending_scan_generation = None;
             snap.last_error = None;
             true
         }
@@ -1075,6 +1176,134 @@ mod tests {
         // (c) previous hub file untouched.
         assert_eq!(std::fs::read(&hub_path).unwrap(), before);
         assert!(dialogs(&rec).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- debounced scan save (Phase 3 Slice 1) ---
+    // Scan accumulation records a mutation and returns its
+    // generation as a timer token; the debounced flush writes only
+    // when that token is still the pending generation, and never
+    // emits a dialog (surfacing is the status line's job).
+
+    #[test]
+    fn scan_save_flush_persists_and_clears_dirty() {
+        let dir = temp_dir("scan-save-ok");
+        let path = dir.join("demo.vha2");
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), path.to_string_lossy().as_ref());
+
+        let token = record_hub_mutation(&snap, &mutated_hub());
+        {
+            let guard = snap.lock().unwrap();
+            assert!(guard.dirty);
+            assert_eq!(guard.pending_scan_generation, Some(token));
+        }
+
+        assert_eq!(
+            flush_pending_scan_save(&snap, token),
+            ScanSaveOutcome::Saved
+        );
+
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["images"][0]["timesPlayed"], json!(2));
+        let guard = snap.lock().unwrap();
+        assert!(!guard.dirty);
+        assert_eq!(guard.pending_scan_generation, None);
+        assert!(guard.last_error.is_none());
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_save_stale_token_is_noop_and_never_writes() {
+        let dir = temp_dir("scan-save-stale");
+        let path = dir.join("demo.vha2");
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), path.to_string_lossy().as_ref());
+
+        let token1 = record_hub_mutation(&snap, &mutated_hub());
+        let mut later = mutated_hub();
+        later["images"][0]["timesPlayed"] = json!(3);
+        let token2 = record_hub_mutation(&snap, &later);
+        assert_ne!(token1, token2);
+
+        assert_eq!(
+            flush_pending_scan_save(&snap, token1),
+            ScanSaveOutcome::Stale
+        );
+        assert!(!path.exists(), "stale flush must never write the hub file");
+        {
+            let guard = snap.lock().unwrap();
+            assert!(guard.dirty);
+            assert_eq!(guard.pending_scan_generation, Some(token2));
+        }
+
+        assert_eq!(
+            flush_pending_scan_save(&snap, token2),
+            ScanSaveOutcome::Saved
+        );
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["images"][0]["timesPlayed"], json!(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_save_failure_keeps_dirty_and_pending_without_dialog() {
+        let dir = temp_dir("scan-save-fails");
+        // A regular file as a path component makes the hub write fail.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("demo.vha2");
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), path.to_string_lossy().as_ref());
+        let token = record_hub_mutation(&snap, &mutated_hub());
+
+        let outcome = flush_pending_scan_save(&snap, token);
+
+        match &outcome {
+            ScanSaveOutcome::Failed(error) => {
+                let guard = snap.lock().unwrap();
+                assert!(guard.dirty);
+                assert_eq!(guard.pending_scan_generation, Some(token));
+                assert_eq!(guard.last_error, Some(error.clone()));
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hub_switch_invalidates_pending_scan_token() {
+        let dir = temp_dir("scan-save-switch");
+        let path_a = dir.join("a.vha2");
+        let path_b = dir.join("b.vha2");
+        std::fs::write(&path_a, sample_hub().to_string()).unwrap();
+        // Distinctive bytes: any rewrite of B would change them.
+        let b_original = b"{ \"hubName\" : \"b\" }".to_vec();
+        std::fs::write(&path_b, &b_original).unwrap();
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), path_a.to_string_lossy().as_ref());
+        let token = record_hub_mutation(&snap, &mutated_hub());
+
+        // The switch gate flushes A first: A still saves as before.
+        snap.lock().unwrap().flush_previous_hub().expect("flush A");
+        let on_disk_a: Value =
+            serde_json::from_slice(&std::fs::read(&path_a).unwrap()).unwrap();
+        assert_eq!(on_disk_a["images"][0]["timesPlayed"], json!(2));
+
+        let mut other = sample_hub();
+        other["hubName"] = json!("b");
+        record_hub_opened(&snap, Some(other), path_b.to_string_lossy().as_ref());
+
+        assert_eq!(
+            flush_pending_scan_save(&snap, token),
+            ScanSaveOutcome::Stale
+        );
+        assert_eq!(
+            std::fs::read(&path_b).unwrap(),
+            b_original,
+            "stale token must not create or overwrite B's file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
