@@ -12,6 +12,7 @@ mod app;
 mod home;
 mod protocol;
 mod sink;
+mod wizard;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

@@ -48,6 +48,30 @@ fn arg_text(args: &[Value], index: usize) -> String {
     }
 }
 
+/// Append one scanned element to the in-memory hub object's
+/// `images` (scan-time accumulation; the on-disk .vha2 is written
+/// later by core's save path). Duplicates (same hash + fileName)
+/// are skipped so a restarted scan cannot double-count. Returns
+/// whether the element was appended.
+fn append_media_element(hub: &mut Value, element: Value) -> bool {
+    let Some(images) = hub.get_mut("images").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let hash = element.get("hash").cloned();
+    let file_name = element.get("fileName").cloned();
+    if hash.is_some() {
+        let duplicate = images.iter().any(|existing| {
+            existing.get("hash") == hash.as_ref()
+                && existing.get("fileName") == file_name.as_ref()
+        });
+        if duplicate {
+            return false;
+        }
+    }
+    images.push(element);
+    true
+}
+
 /// Route one core emission into the shell Signals. Called only from the
 /// `use_future` recv loop in the App (Dioxus runtime). Unknown channels
 /// are logged and dropped (later tasks extend this routing).
@@ -60,6 +84,9 @@ fn handle_event(
     mut hub_path: Signal<String>,
     mut status_note: Signal<String>,
     mut settings: Signal<Value>,
+    mut importing: Signal<bool>,
+    mut screen: Signal<Screen>,
+    mut media_epoch: Signal<u64>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -80,10 +107,21 @@ fn handle_event(
             } else {
                 format!("{stage} {current}/{total}")
             });
+            // Scan finished ("done" 1/1): thumbnail/filmstrip files
+            // now exist, but <img> requests issued when the elements
+            // were first appended (before extraction) already
+            // failed. Bumping the media epoch remounts the grid
+            // media elements so they re-request successfully.
+            if stage == "done" {
+                let mut epoch = media_epoch.write();
+                *epoch += 1;
+            }
         }
         // args: [finalObject, pathToFile, outputFolderPath]. Task 4
         // stores the hub file path too (details full path +
-        // save-on-open persistence).
+        // save-on-open persistence). A successful import lands here
+        // too: end the importing state and navigate Home (the grid
+        // updates from the hub Signal via Task 4 wiring).
         "final-object-returning" => {
             let path = arg_text(&args, 1);
             hub_object.set(args.into_iter().next());
@@ -91,6 +129,16 @@ fn handle_event(
                 hub_path.set(path.clone());
                 status_note.set(format!("hub opened: {path}"));
             }
+            importing.set(false);
+            screen.set(Screen::Home);
+        }
+        // Core emits this (no args) when the wizard hub name already
+        // exists; its own show-msg-dialog accompanies it. Angular
+        // resets importStage='done' (home.component.ts:508-512),
+        // re-enabling Create — mirror that here.
+        "please-fix-hub-name" => {
+            importing.set(false);
+            status_note.set("hub already exists: please choose a different name".to_string());
         }
         // Fires once per connected source right after
         // `final-object-returning` on hub open. No UI action this
@@ -100,6 +148,19 @@ fn handle_event(
                 "directory connected: {}",
                 arg_text(&args, 1)
             ));
+        }
+        // args: [element]. Core's scan pipeline emits one per newly
+        // discovered video (media.rs run_scan_pipeline); the .vha2
+        // on disk is only written later (on save), so the shell
+        // accumulates elements into the in-memory hub object — the
+        // grid then grows to the imported count during the scan.
+        "new-video-meta" => {
+            if let Some(element) = args.into_iter().next() {
+                let mut hub_guard = hub_object.write();
+                if let Some(hub) = hub_guard.as_mut() {
+                    append_media_element(hub, element);
+                }
+            }
         }
         // Emitted by core open handlers when the media file (or the
         // preferred player) cannot be started.
@@ -261,7 +322,20 @@ pub fn App() -> Element {
     let progress_text = use_signal(String::new);
     let hub_object = use_signal(|| None::<Value>);
     let hub_path = use_signal(String::new);
+    let wizard_seed = initial_settings.clone();
     let settings = use_signal(|| initial_settings);
+    // Wizard form state, seeded from the restored settings'
+    // wizardOptions when present (Angular defaults otherwise).
+    // Edits update this Signal here; Task 6 persists them into
+    // settings on change (seam: write wizardOptions back here).
+    let wizard_options = use_signal(|| crate::wizard::WizardOptions::from_settings(&wizard_seed));
+    // True while a wizard submit is in flight. Reset by the bridge
+    // on final-object-returning / please-fix-hub-name, by the submit
+    // closure on Err, and by the cancel closure.
+    let mut importing = use_signal(|| false);
+    // Bumped when a scan reports "done"; HomeView keys its media
+    // elements by this so post-import thumbnails re-request.
+    let media_epoch = use_signal(|| 0u64);
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
 
     // Event bridge recv loop: drains the channel in emission order and
@@ -283,6 +357,9 @@ pub fn App() -> Element {
                         hub_path,
                         status_note,
                         settings,
+                        importing,
+                        screen,
+                        media_epoch,
                     );
                 }
             }
@@ -342,6 +419,37 @@ pub fn App() -> Element {
                     last_seen = current;
                 }
             }
+        }
+    });
+
+    // Wizard create/cancel callbacks. Submit goes through
+    // `wizard::submit_import`, which replicates the Tauri wrapper
+    // dialog on Err. On Ok the bridge ends the importing state
+    // (final-object-returning -> Home, or please-fix-hub-name ->
+    // stay on the wizard with Create re-enabled).
+    let state_for_create = state.clone();
+    let sink_for_create = sink.clone();
+    let assets_for_create = assets.clone();
+    let on_create = EventHandler::new(move |_: ()| {
+        importing.set(true);
+        let wizard_now = wizard_options.read().clone();
+        if let Err(error) = crate::wizard::submit_import(
+            &state_for_create,
+            &sink_for_create,
+            assets_for_create.as_ref(),
+            &wizard_now,
+        ) {
+            importing.set(false);
+            status_note.set(format!("import failed: {error}"));
+        }
+    });
+    let state_for_cancel = state.clone();
+    let sink_for_cancel = sink.clone();
+    let on_cancel = EventHandler::new(move |_: ()| {
+        importing.set(false);
+        match crate::wizard::cancel_import(&state_for_cancel, &sink_for_cancel) {
+            Ok(()) => status_note.set("import cancelled".to_string()),
+            Err(error) => status_note.set(format!("cancel failed: {error}")),
         }
     });
 
@@ -440,7 +548,7 @@ pub fn App() -> Element {
                 match screen_now {
                     Screen::Home => rsx! {
                         div { style: "width: 100%;",
-                            crate::home::HomeView { hub_object: hub_now.clone(), on_open: on_open_item }
+                            crate::home::HomeView { hub_object: hub_now.clone(), on_open: on_open_item, media_epoch: *media_epoch.read() }
                             h2 { "close-veto prototype (Task 1, temporary)" }
                             p { "status: {status_now}" }
                             div { style: "display: flex; gap: 8px;",
@@ -474,8 +582,12 @@ pub fn App() -> Element {
                         }
                     },
                     Screen::Wizard => rsx! {
-                        div {
-                            p { "新規ハブ画面（プレースホルダー）" }
+                        crate::wizard::WizardView {
+                            wizard: wizard_options,
+                            importing,
+                            progress_text: progress_now.clone(),
+                            on_create,
+                            on_cancel,
                         }
                     },
                     Screen::Settings => rsx! {
@@ -487,5 +599,36 @@ pub fn App() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn append_media_element_appends_once_and_dedupes() {
+        let mut hub = json!({ "hubName": "demo", "images": [] });
+        let element = json!({ "hash": "abc", "fileName": "a.mp4", "cleanName": "a" });
+        assert!(append_media_element(&mut hub, element.clone()));
+        assert_eq!(hub["images"].as_array().unwrap().len(), 1);
+        // Same hash + fileName again (restarted scan) -> skipped.
+        assert!(!append_media_element(&mut hub, element));
+        assert_eq!(hub["images"].as_array().unwrap().len(), 1);
+        // Different fileName under the same hash is a distinct element.
+        assert!(append_media_element(
+            &mut hub,
+            json!({ "hash": "abc", "fileName": "b.mp4" })
+        ));
+        assert_eq!(hub["images"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn append_media_element_noops_without_images_array() {
+        let mut hub = json!({ "hubName": "demo" });
+        assert!(!append_media_element(&mut hub, json!({ "hash": "x" })));
+        let mut hub = json!({ "images": "nope" });
+        assert!(!append_media_element(&mut hub, json!({ "hash": "x" })));
     }
 }

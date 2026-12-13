@@ -206,7 +206,14 @@ const VISIBLE_ROWS: usize = 5;
 const FILM_ROW_H: usize = 185;
 
 #[component]
-pub fn HomeView(hub_object: Option<Value>, on_open: EventHandler<usize>) -> Element {
+pub fn HomeView(
+    hub_object: Option<Value>,
+    on_open: EventHandler<usize>,
+    /// Bumped by the bridge when a scan finishes; media elements
+    /// are keyed by it so thumbnails extracted after the tile
+    /// first rendered (whose initial request 404'd) re-request.
+    media_epoch: u64,
+) -> Element {
     let mut query = use_signal(String::new);
     let mut view_mode = use_signal(|| ViewMode::Thumbnail);
     let mut selected_hash = use_signal(|| None::<String>);
@@ -355,7 +362,7 @@ pub fn HomeView(hub_object: Option<Value>, on_open: EventHandler<usize>) -> Elem
                                                             }
                                                         } else {
                                                             rsx! {
-                                                                img { src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                                img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
                                                             }
                                                         }
                                                     }
@@ -363,6 +370,7 @@ pub fn HomeView(hub_object: Option<Value>, on_open: EventHandler<usize>) -> Elem
                                                         if is_hovered {
                                                             rsx! {
                                                                 video {
+                                                                    key: "clip-{media_epoch}-{item.hash}",
                                                                     src: clip_url.clone(),
                                                                     poster: thumb_url.clone(),
                                                                     autoplay: true,
@@ -374,13 +382,13 @@ pub fn HomeView(hub_object: Option<Value>, on_open: EventHandler<usize>) -> Elem
                                                             }
                                                         } else {
                                                             rsx! {
-                                                                img { src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                                img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
                                                             }
                                                         }
                                                     }
                                                     ViewMode::Filmstrip => {
                                                         rsx! {
-                                                            img { src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
+                                                            img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
                                                         }
                                                     }
                                                 }
