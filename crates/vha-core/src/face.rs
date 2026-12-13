@@ -535,15 +535,7 @@ impl FaceStore {
   fn save_index(&self) -> Result<(), String> {
     fs::create_dir_all(&self.faces_dir)
       .map_err(|error| format!("Cannot create {}: {error}", self.faces_dir.display()))?;
-    let index_path = self.faces_dir.join("index.json");
-    let tmp_path = self.faces_dir.join("index.json.tmp");
-    let text = serde_json::to_string(&self.index)
-      .map_err(|error| format!("Cannot serialize face index: {error}"))?;
-    fs::write(&tmp_path, text)
-      .map_err(|error| format!("Cannot write {}: {error}", tmp_path.display()))?;
-    fs::rename(&tmp_path, &index_path)
-      .map_err(|error| format!("Cannot replace {}: {error}", index_path.display()))?;
-    Ok(())
+    crate::storage::write_json_with_backup(&self.faces_dir.join("index.json"), &self.index)
   }
 
   fn assert_writable(&self) -> Result<(), String> {
@@ -901,6 +893,11 @@ impl FaceStore {
           .write_all(&bytes)
           .map_err(|e| format!("Cannot append embeddings: {e}"))?;
       }
+      // Durability invariant: embeddings must be synced before any
+      // index save can reference them, on both the immediate and the
+      // deferred (flush_index) paths, so sync unconditionally here.
+      bin.sync_all()
+        .map_err(|e| format!("Cannot sync embeddings.bin: {e}"))?;
       self.embeddings_stored += faces.len() as u64;
     }
     let mut entry = json!({

@@ -157,6 +157,10 @@ fn download_file(
       ));
     }
   }
+  if let Err(error) = file.sync_all() {
+    cleanup(file);
+    return Err(format!("Cannot sync {}: {error}", part_path.display()));
+  }
   drop(file);
   fs::rename(&part_path, dest)
     .map_err(|error| format!("Cannot move {} into place: {error}", part_path.display()))?;
@@ -206,6 +210,8 @@ fn extract_zip_entries(
         .map_err(|error| format!("Cannot create {}: {error}", tmp_path.display()))?;
       std::io::copy(&mut entry, &mut out)
         .map_err(|error| format!("Cannot extract {name}: {error}"))?;
+      out.sync_all()
+        .map_err(|error| format!("Cannot sync {name}: {error}"))?;
     }
     fs::rename(&tmp_path, &out_path)
       .map_err(|error| format!("Cannot move {name} into place: {error}"))?;
@@ -267,10 +273,37 @@ fn ensure_lvface_detector(
     // reads det_10g.onnx from), while progress reports under lvface.
     download_buffalo_pack(sink, "lvface", "quality", BUFFALO_L_URL, &QUALITY_FILES, models_root, cancel, BUFFALO_L_SHA256)?;
   }
-  fs::create_dir_all(models_root.join("lvface"))
+  let lvface_dir = models_root.join("lvface");
+  fs::create_dir_all(&lvface_dir)
     .map_err(|error| format!("Cannot create lvface folder: {error}"))?;
-  fs::copy(&quality_det, &lvface_det)
-    .map_err(|error| format!("Cannot copy the detector into the lvface folder: {error}"))?;
+  // Copy via a temp sibling + rename so an interrupted copy cannot
+  // leave a partial det_10g.onnx that the is_file() guard above would
+  // later accept as a usable detector. The pid suffix keeps the temp
+  // name from colliding across processes (downloads are single-flight
+  // within a process).
+  let tmp_path = lvface_dir.join(format!(".det-copy-{}.tmp", std::process::id()));
+  let copied = (|| -> Result<(), String> {
+    let mut src = fs::File::open(&quality_det).map_err(|error| {
+      format!("Cannot copy the detector into the lvface folder: {error}")
+    })?;
+    let mut out = fs::File::create(&tmp_path).map_err(|error| {
+      format!("Cannot copy the detector into the lvface folder: {error}")
+    })?;
+    std::io::copy(&mut src, &mut out).map_err(|error| {
+      format!("Cannot copy the detector into the lvface folder: {error}")
+    })?;
+    out.sync_all()
+      .map_err(|error| format!("Cannot sync {}: {error}", tmp_path.display()))?;
+    Ok(())
+  })();
+  if let Err(error) = copied {
+    let _ = fs::remove_file(&tmp_path);
+    return Err(error);
+  }
+  if let Err(error) = fs::rename(&tmp_path, &lvface_det) {
+    let _ = fs::remove_file(&tmp_path);
+    return Err(format!("Cannot move {} into place: {error}", tmp_path.display()));
+  }
   Ok(())
 }
 
