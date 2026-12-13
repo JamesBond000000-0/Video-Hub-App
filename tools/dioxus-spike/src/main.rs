@@ -1,7 +1,9 @@
+mod grid;
 mod hub;
 mod import_probe;
 
 use dioxus::prelude::*;
+use grid::ThumbGrid;
 use hub::{parse_hub, resolve_media, ParsedHub};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -29,6 +31,54 @@ fn http_response(status: u16, content_type: &str, body: Vec<u8>) -> dioxus::desk
                 .body(Cow::Borrowed(&b"response build failed"[..]))
                 .unwrap()
         })
+}
+
+fn serve_range(path: &std::path::Path, range: Option<&str>) -> dioxus::desktop::wry::http::Response<Cow<'static, [u8]>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return http_response(404, "text/plain", b"video not found".to_vec());
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let (start, end_incl, status) = match range {
+        Some(value) => {
+            let Some(spec) = value.strip_prefix("bytes=") else {
+                return http_response(400, "text/plain", b"bad range".to_vec());
+            };
+            let (s, e) = spec.split_once('-').unwrap_or((spec, ""));
+            let start: u64 = s.parse().unwrap_or(0);
+            let end_incl: u64 = if e.is_empty() {
+                len.saturating_sub(1)
+            } else {
+                e.parse().unwrap_or(len.saturating_sub(1)).min(len.saturating_sub(1))
+            };
+            (start.min(len), end_incl, 206u16)
+        }
+        None => (0, len.saturating_sub(1), 200u16),
+    };
+    if len == 0 || start > end_incl {
+        return http_response(416, "text/plain", b"range not satisfiable".to_vec());
+    }
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return http_response(500, "text/plain", b"seek failed".to_vec());
+    }
+    let mut buf = vec![0u8; (end_incl - start + 1) as usize];
+    if file.read_exact(&mut buf).is_err() {
+        return http_response(500, "text/plain", b"read failed".to_vec());
+    }
+    let mut builder = dioxus::desktop::wry::http::Response::builder()
+        .status(status)
+        .header("Content-Type", "video/mp4")
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", buf.len().to_string());
+    if status == 206 {
+        builder = builder.header("Content-Range", format!("bytes {start}-{end_incl}/{len}"));
+    }
+    builder.body(Cow::Owned(buf)).unwrap_or_else(|_| {
+        dioxus::desktop::wry::http::Response::builder()
+            .status(500)
+            .body(Cow::Borrowed(&b"response build failed"[..]))
+            .unwrap()
+    })
 }
 
 fn media_protocol_handler(
@@ -85,6 +135,29 @@ fn media_protocol_handler(
             Err(_) => http_response(404, "text/plain", b"generated file not found".to_vec()),
         };
     }
+    if segments[0] == "videos" {
+        // Spike-only: /videos/spike001.mp4 indexes into the sorted scan of
+        // the dedicated test-videos folder (never a raw path from the URL).
+        let Some(stem) = segments[1].strip_suffix(".mp4") else {
+            return http_response(404, "text/plain", b"expected .mp4".to_vec());
+        };
+        let digits: String = stem.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<String>().chars().rev().collect();
+        let Ok(idx) = digits.parse::<usize>() else {
+            return http_response(400, "text/plain", b"bad video index".to_vec());
+        };
+        let files = import_probe::scan_videos(std::path::Path::new(
+            r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos",
+        ));
+        let Some(path) = files.get(idx.wrapping_sub(1)).filter(|_| idx >= 1) else {
+            return http_response(404, "text/plain", b"video index out of range".to_vec());
+        };
+        let range = request
+            .headers()
+            .get("range")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        return serve_range(path, range.as_deref());
+    }
     let kind = segments[0].as_str();
     let Some(hash) = segments[1].strip_suffix(".jpg") else {
         return http_response(404, "text/plain", b"expected .jpg".to_vec());
@@ -134,8 +207,11 @@ fn App() -> Element {
     let mut hub = use_signal::<Option<ParsedHub>>(|| None);
     let mut hovered = use_signal::<Option<String>>(|| None);
     let mut imported = use_signal::<Vec<ImportedItem>>(Vec::new);
+    let mut grid_items = use_signal::<Vec<grid::GridItem>>(Vec::new);
     let hub_snapshot = hub.read().clone();
     let imported_snapshot = imported.read().clone();
+    let imported_for_grid = imported_snapshot.clone();
+    let grid_snapshot = grid_items.read().clone();
 
     rsx! {
         div {
@@ -213,6 +289,35 @@ fn App() -> Element {
                     img { src: generated_url(&item.thumb_hash), width: "320" }
                     p { "{item.file_name} ({item.width}x{item.height}, {item.duration_sec:.1}s)" }
                 }
+            }
+            button {
+                onclick: move |_| {
+                    let mut items: Vec<grid::GridItem> = imported_for_grid
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| grid::GridItem {
+                            key: item.thumb_hash.clone(),
+                            title: item.file_name.clone(),
+                            image_url: generated_url(&item.thumb_hash),
+                            video_url: Some(format!("http://spikemedia.videos/spike{:03}.mp4", i + 1)),
+                        })
+                        .collect();
+                    while items.len() < 5000 {
+                        let n = items.len();
+                        items.push(grid::GridItem {
+                            key: format!("dummy{n}"),
+                            title: format!("Dummy {n}"),
+                            image_url: generated_url("spike001"),
+                            video_url: None,
+                        });
+                    }
+                    status.set(format!("grid items={}", items.len()));
+                    grid_items.set(items);
+                },
+                "ダミーを5000件生成"
+            }
+            if !grid_snapshot.is_empty() {
+                ThumbGrid { items: grid_snapshot, columns: 4 }
             }
             if let Some(h) = hub_snapshot.as_ref() {
                 h2 { "{h.hub_name}" }
