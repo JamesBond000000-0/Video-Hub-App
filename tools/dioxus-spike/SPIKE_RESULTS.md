@@ -74,6 +74,36 @@
 - 境界なし装飾＋自前タイトルバー: API上は成立見込み（装飾オフは `Config::with_window` で可能、ドラッグは `DesktopContext::drag()` をマウス押下時に呼ぶ。CSSのドラッグ領域機構はない）。spikeでは未実装（代替可のため決定打にしない）。
 - OSテーマ追随: Dioxus APIは無く、taoの `WindowEvent::ThemeChanged` を `use_wry_event_handler` で受ける／`theme()` ポーリングで代替可（Windows/macOS）。未実装（代替可）。
 
-## 判定
+## 結果 summary（項目1〜6）
 
-Task 6で確定する。
+| # | 項目 | 結果 | 根拠 |
+|---|---|---|---|
+| 1 | ビルドと起動 | 成立 | `cargo build` 成功、起動・終了確認（`results/01-launch.png`） |
+| 2 | ハブコピーを開いてサムネイル／フィルムストリップ表示 | 成立 | カスタムプロトコル配信＋スコープ検証（`results/02-hub-thumb.png`、ホバー切替ログ） |
+| 3 | 空フォルダの指定2本だけを取り込む | 成立 | 2件のみ・1920×1080・秒数一致（`results/03-import.png`、`03-import-scroll.png`） |
+| 4 | ホバー動画プレビュー | 成立（`<video>` 本体） | フレーム進行＋Range配信ログ（`results/04-grid-hover.png`） |
+| 5 | 大量一覧の仮想化 | 成立 | 5,000件中20件のみ描画、スクロール追随（`results/04-grid-scrolled.png`） |
+| 6 | ウィンドウ周り／閉じる時保存 | 保存は成立（再表示に要設計） | 正常系・異常系・復旧系を確認（`results/05-close-*.png`）。境界なし/テーマはAPI上可能で未実装 |
+
+## Go/No-Go 判定: **Go（方式1を本採用する）**
+
+設計書§6の基準（1〜3成立、4は再生制御または代替成立、5に破綻なし、6の閉じる時保存成立）をすべて満たしたため、方式1（フルDioxus Desktop）を本採用とし、フェーズ1（コア切り出しとMVP画面移植）の計画へ進んでよい。
+
+条件・申し送り:
+
+- 閉じる時保存の「失敗時に隠れたウィンドウの再表示」は決定的でない現行回避策のまま本番化しないこと。フェーズ1の設計で、毎イベントでの再表示チェック／トレイ常駐＋明示Quit など、無入力でも確実な方式を確定させること（データ保護そのものは成立している）。
+- メディア配信はカスタムプロトコル（`with_custom_protocol`）を軸に、本番ではハブ単位の許可スコープ解決として設計し直すこと（spikeの `out/` ルートやインデックスURLは流用しない）。
+- 境界なしウィンドウ＋自前タイトルバー（ドラッグは `DesktopContext::drag()`）とテーマ追随（tao `ThemeChanged` 経由）は代替可領域のため、MVPでは後回しでよい。
+- 配布は個人利用・未署名で確定済み。`dx` CLIは未導入のため、バンドル手段はフェーズ1以降で改めて選定する。
+
+## 原本不変の最終確認
+
+`visual-check2\gerrardon.vha2` のSHA-256は検証開始時と最終確認時で一致した:
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`（match=True）。
+
+## テスト結果
+
+spike単体テスト6件すべて合格（`cargo test --manifest-path tools/dioxus-spike/Cargo.toml`）:
+`visible_range_mid_list` / `visible_range_clamps_at_end` / `resolve_media_rejects_traversal_hash` /
+`parse_hub_copy_returns_gerrardon_entry` / `scan_videos_finds_only_mp4_outside_vha_dirs` /
+`save_marker_writes_and_overwrites`。
