@@ -11,11 +11,10 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tauri::{AppHandle, Emitter, Manager};
 use wait_timeout::ChildExt;
 use walkdir::WalkDir;
 
-use crate::{hub, state::VhaState, storage::IPC_MAP_KEY};
+use crate::{JobCtx, hub, storage::IPC_MAP_KEY};
 
 const ACCEPTABLE_EXTENSIONS: [&str; 32] = [
   "264", "265", "3g2", "3gp", "asf", "avi", "divx", "flv", "h264", "h265", "hevc",
@@ -52,7 +51,7 @@ struct MediaTools {
 /// The ffmpeg executable the media pipeline uses (env override or
 /// PATH), exposed for one-off conversions outside the pipeline
 /// (thumbnail replacement in ipc.rs).
-pub(crate) fn ffmpeg_executable() -> PathBuf {
+pub fn ffmpeg_executable() -> PathBuf {
   MediaTools::from_environment().ffmpeg
 }
 
@@ -91,7 +90,7 @@ impl MediaTools {
     }
   }
 
-  fn verify(&self, app: &AppHandle, generation: u64) -> Result<(), String> {
+  fn verify(&self, ctx: &JobCtx, generation: u64) -> Result<(), String> {
     for (description, executable) in [
       ("FFprobe", &self.ffprobe),
       ("FFmpeg", &self.ffmpeg),
@@ -101,7 +100,7 @@ impl MediaTools {
         vec![OsString::from("-version")],
         Duration::from_secs(10),
         false,
-        app,
+        ctx,
         generation,
       )?;
       if !result.status.success() {
@@ -117,30 +116,26 @@ struct ProcessResult {
   stdout: Vec<u8>,
 }
 
-fn is_current(app: &AppHandle, generation: u64) -> bool {
-  app.state::<Arc<VhaState>>().background_work_is_current(generation)
+fn is_current(ctx: &JobCtx, generation: u64) -> bool {
+  ctx.state.background_work_is_current(generation)
 }
 
-fn emit(app: &AppHandle, channel: &str, args: Vec<Value>) {
-  if let Err(error) = app.emit(channel, Value::Array(args)) {
-    eprintln!("Could not emit {channel}: {error}");
-  }
+fn emit(ctx: &JobCtx, channel: &str, args: Vec<Value>) {
+  ctx.sink.emit(channel, args);
 }
 
-fn emit_job(app: &AppHandle, generation: u64, channel: &str, args: Vec<Value>) -> bool {
-  if !is_current(app, generation) {
+fn emit_job(ctx: &JobCtx, generation: u64, channel: &str, args: Vec<Value>) -> bool {
+  if !is_current(ctx, generation) {
     return false;
   }
-  emit(app, channel, args);
+  emit(ctx, channel, args);
   true
 }
 
-fn report_job_error(app: &AppHandle, generation: u64, content: &str, details: &str) {
-  let title = app
-    .state::<Arc<VhaState>>()
-    .system_message("error", "Error");
+fn report_job_error(ctx: &JobCtx, generation: u64, content: &str, details: &str) {
+  let title = ctx.state.system_message("error", "Error");
   emit_job(
-    app,
+    ctx,
     generation,
     "show-msg-dialog",
     vec![
@@ -151,9 +146,9 @@ fn report_job_error(app: &AppHandle, generation: u64, content: &str, details: &s
   );
 }
 
-fn finish_job(app: &AppHandle, generation: u64) {
+fn finish_job(ctx: &JobCtx, generation: u64) {
   emit_job(
-    app,
+    ctx,
     generation,
     "import-progress-update",
     vec![Value::from(1), Value::from(1), Value::String("done".to_string())],
@@ -173,10 +168,10 @@ fn run_process(
   args: Vec<OsString>,
   timeout: Duration,
   capture_stdout: bool,
-  app: &AppHandle,
+  ctx: &JobCtx,
   generation: u64,
 ) -> Result<ProcessResult, String> {
-  if !is_current(app, generation) {
+  if !is_current(ctx, generation) {
     return Err("Media job was cancelled".to_string());
   }
 
@@ -210,11 +205,11 @@ fn run_process(
   };
 
   let child = Arc::new(Mutex::new(child));
-  if !is_current(app, generation) {
+  if !is_current(ctx, generation) {
     kill_and_wait(&child);
     return Err("Media job was cancelled".to_string());
   }
-  let child_id = match app.state::<Arc<VhaState>>().register_child(child.clone()) {
+  let child_id = match ctx.state.register_child(child.clone()) {
     Ok(child_id) => child_id,
     Err(error) => {
       kill_and_wait(&child);
@@ -225,7 +220,7 @@ fn run_process(
   let outcome = (|| -> Result<ProcessResult, String> {
     let started = Instant::now();
     let result = loop {
-      if !is_current(app, generation) {
+      if !is_current(ctx, generation) {
         kill_and_wait(&child);
         break Err("Media job was cancelled".to_string());
       }
@@ -267,7 +262,7 @@ fn run_process(
     })
   })();
 
-  app.state::<Arc<VhaState>>().unregister_child(child_id);
+  ctx.state.unregister_child(child_id);
   outcome
 }
 
@@ -347,7 +342,7 @@ fn extract_metadata(
   video: &VideoFile,
   screenshot_settings: &Value,
   tools: &MediaTools,
-  app: &AppHandle,
+  ctx: &JobCtx,
   generation: u64,
 ) -> Result<Value, String> {
   let probe = run_process(
@@ -365,7 +360,7 @@ fn extract_metadata(
     ],
     Duration::from_secs(30),
     true,
-    app,
+    ctx,
     generation,
   )?;
   if !probe.status.success() {
@@ -430,7 +425,7 @@ fn extract_metadata(
     return Err("FFprobe returned no decodable image stream".to_string());
   }
   let (width, height) = if is_photo {
-    match probe_photo_rotation(video, tools, app, generation) {
+    match probe_photo_rotation(video, tools, ctx, generation) {
       Some(rotation) if rotation.abs() == 90.0 => (height, width),
       _ => (width, height),
     }
@@ -490,7 +485,7 @@ fn extract_metadata(
 fn probe_photo_rotation(
   video: &VideoFile,
   tools: &MediaTools,
-  app: &AppHandle,
+  ctx: &JobCtx,
   generation: u64,
 ) -> Option<f64> {
   let probe = run_process(
@@ -509,7 +504,7 @@ fn probe_photo_rotation(
     ],
     Duration::from_secs(30),
     true,
-    app,
+    ctx,
     generation,
   )
   .ok()?;
@@ -552,12 +547,12 @@ fn source_map(hub: &crate::state::CurrentHub) -> BTreeMap<u64, SourceFolder> {
     .collect()
 }
 
-fn acceptable_extensions(app: &AppHandle) -> HashSet<String> {
+fn acceptable_extensions(ctx: &JobCtx) -> HashSet<String> {
   let mut extensions: HashSet<String> = ACCEPTABLE_EXTENSIONS
     .iter()
     .map(|extension| extension.to_string())
     .collect();
-  if let Ok(additional) = app.state::<Arc<VhaState>>().additional_extensions() {
+  if let Ok(additional) = ctx.state.additional_extensions() {
     extensions.extend(additional);
   }
   extensions
@@ -683,7 +678,7 @@ fn run_ffmpeg(
   tools: &MediaTools,
   args: Vec<OsString>,
   timeout: Duration,
-  app: &AppHandle,
+  ctx: &JobCtx,
   generation: u64,
 ) -> Result<(), String> {
   let result = run_process(
@@ -691,7 +686,7 @@ fn run_ffmpeg(
     ffmpeg_args(args),
     timeout,
     false,
-    app,
+    ctx,
     generation,
   )?;
   if result.status.success() {
@@ -757,7 +752,7 @@ fn extract_all(
   asset_folder: &Path,
   settings: &Value,
   tools: &MediaTools,
-  app: &AppHandle,
+  ctx: &JobCtx,
   generation: u64,
 ) -> Result<(), String> {
   let element = &item.element;
@@ -774,7 +769,7 @@ fn extract_all(
 
   if crate::photo::is_photo_element(element) {
     let (thumb_timeout, _, _, _) = extraction_timeouts(element, settings);
-    return extract_photo_assets(item, hash, asset_folder, settings, tools, thumb_timeout, app, generation);
+    return extract_photo_assets(item, hash, asset_folder, settings, tools, thumb_timeout, ctx, generation);
   }
 
   let duration = element.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
@@ -820,7 +815,7 @@ fn extract_all(
         thumbnail.clone().into_os_string(),
       ],
       thumb_timeout,
-      app,
+      ctx,
       generation,
     )?;
     if !thumbnail.is_file() {
@@ -853,7 +848,7 @@ fn extract_all(
       OsString::from(format!("{filters}{outputs}hstack=inputs={screens}")),
       filmstrip.clone().into_os_string(),
     ]);
-    run_ffmpeg(tools, args, filmstrip_timeout, app, generation)?;
+    run_ffmpeg(tools, args, filmstrip_timeout, ctx, generation)?;
     if !filmstrip.is_file() {
       return Err("FFmpeg did not create a filmstrip".to_string());
     }
@@ -888,7 +883,7 @@ fn extract_all(
         OsString::from("[a]"),
         clip.clone().into_os_string(),
       ]);
-      run_ffmpeg(tools, args, clip_timeout, app, generation)?;
+      run_ffmpeg(tools, args, clip_timeout, ctx, generation)?;
       if !clip.is_file() {
         return Err("FFmpeg did not create a preview clip".to_string());
       }
@@ -909,7 +904,7 @@ fn extract_all(
           clip_thumbnail.clone().into_os_string(),
         ],
         clip_thumb_timeout,
-        app,
+        ctx,
         generation,
       )?;
       if !clip_thumbnail.is_file() {
@@ -934,7 +929,7 @@ fn extract_photo_assets(
   settings: &Value,
   tools: &MediaTools,
   thumb_timeout: Duration,
-  app: &AppHandle,
+  ctx: &JobCtx,
   generation: u64,
 ) -> Result<(), String> {
   let height = settings.get("height").and_then(Value::as_f64).unwrap_or(288.0);
@@ -966,7 +961,7 @@ fn extract_photo_assets(
         thumbnail.clone().into_os_string(),
       ],
       thumb_timeout,
-      app,
+      ctx,
       generation,
     )?;
     if !thumbnail.is_file() {
@@ -1000,7 +995,7 @@ fn extract_photo_assets(
         preview.clone().into_os_string(),
       ],
       Duration::from_secs(30),
-      app,
+      ctx,
       generation,
     )?;
     if !preview.is_file() {
@@ -1012,7 +1007,7 @@ fn extract_photo_assets(
 }
 
 fn extract_thumbnails(
-  app: &AppHandle,
+  ctx: &JobCtx,
   generation: u64,
   items: Vec<ExtractionItem>,
   tools: &MediaTools,
@@ -1021,14 +1016,14 @@ fn extract_thumbnails(
 ) -> Result<(), String> {
   let total = items.len();
   for (index, item) in items.into_iter().enumerate() {
-    if !is_current(app, generation) {
+    if !is_current(ctx, generation) {
       return Ok(());
     }
     if has_all_thumbnails(&item.element, asset_folder, screenshot_settings) {
       continue;
     }
     emit_job(
-      app,
+      ctx,
       generation,
       "import-progress-update",
       vec![
@@ -1042,10 +1037,10 @@ fn extract_thumbnails(
       asset_folder,
       screenshot_settings,
       tools,
-      app,
+      ctx,
       generation,
     ) {
-      if is_current(app, generation) {
+      if is_current(ctx, generation) {
         eprintln!("Could not extract {}: {error}", item.full_path.display());
       } else {
         return Ok(());
@@ -1056,17 +1051,17 @@ fn extract_thumbnails(
 }
 
 fn run_scan_pipeline(
-  app: AppHandle,
+  ctx: JobCtx,
   generation: u64,
   source_filter: Option<HashSet<u64>>,
 ) -> Result<(), String> {
-  let current = app
-    .state::<Arc<VhaState>>()
+  let current = ctx
+    .state
     .current_hub()?
     .ok_or_else(|| "No hub is currently open".to_string())?;
   let sources = source_map(&current);
-  let mut import_extensions = acceptable_extensions(&app);
-  let photo_settings = app.state::<Arc<VhaState>>().photo_settings()?;
+  let mut import_extensions = acceptable_extensions(&ctx);
+  let photo_settings = ctx.state.photo_settings()?;
   if crate::photo::photo_import_enabled(&photo_settings) {
     import_extensions.extend(
       crate::photo::PHOTO_EXTENSIONS
@@ -1091,11 +1086,11 @@ fn run_scan_pipeline(
     {
       continue;
     }
-    if !is_current(&app, generation) {
+    if !is_current(&ctx, generation) {
       return Ok(());
     }
     emit_job(
-      &app,
+      &ctx,
       generation,
       "started-watching-this-dir",
       vec![Value::from(source_index)],
@@ -1104,7 +1099,7 @@ fn run_scan_pipeline(
       Ok(result) => result,
       Err(error) => {
         emit_job(
-          &app,
+          &ctx,
           generation,
           "all-files-found-in-dir",
           vec![
@@ -1113,7 +1108,7 @@ fn run_scan_pipeline(
           ],
         );
         report_job_error(
-          &app,
+          &ctx,
           generation,
           "A source folder could not be scanned; other sources will still be processed",
           &error,
@@ -1122,7 +1117,7 @@ fn run_scan_pipeline(
       }
     };
     emit_job(
-      &app,
+      &ctx,
       generation,
       "all-files-found-in-dir",
       vec![Value::from(source_index), tagged_path_map(&all_paths)],
@@ -1139,18 +1134,18 @@ fn run_scan_pipeline(
   }
 
   let tools = MediaTools::from_environment();
-  tools.verify(&app, generation).map_err(|error| {
+  tools.verify(&ctx, generation).map_err(|error| {
     format!("FFmpeg and FFprobe are required for media import. {error}")
   })?;
 
   let total = pending.len();
   let mut thumbnails = Vec::new();
   for (index, video) in pending.into_iter().enumerate() {
-    if !is_current(&app, generation) {
+    if !is_current(&ctx, generation) {
       return Ok(());
     }
     emit_job(
-      &app,
+      &ctx,
       generation,
       "import-progress-update",
       vec![
@@ -1160,7 +1155,7 @@ fn run_scan_pipeline(
       ],
     );
 
-    match extract_metadata(&video, &current.screenshot_settings, &tools, &app, generation) {
+    match extract_metadata(&video, &current.screenshot_settings, &tools, &ctx, generation) {
       Ok(mut element) => {
         hub::insert_temporary_fields_single(&mut element, index)?;
         if let Some(object) = element.as_object_mut() {
@@ -1169,20 +1164,20 @@ fn run_scan_pipeline(
             Value::String(format!("{:x}", md5::compute(video.full_path.to_string_lossy().as_bytes()))),
           );
         }
-        if !emit_job(&app, generation, "new-video-meta", vec![element.clone()]) {
+        if !emit_job(&ctx, generation, "new-video-meta", vec![element.clone()]) {
           return Ok(());
         }
-        app.state::<Arc<VhaState>>().add_known_path(video.full_path.clone())?;
+        ctx.state.add_known_path(video.full_path.clone())?;
         // Publish the element to the backend snapshot the face
         // auto-scan reads (the .vha2 on disk is only written later).
-        app.state::<Arc<VhaState>>().record_media_element(element.clone())?;
+        ctx.state.record_media_element(element.clone())?;
         thumbnails.push(ExtractionItem {
           element,
           full_path: video.full_path,
         });
       }
       Err(error) => {
-        if is_current(&app, generation) {
+        if is_current(&ctx, generation) {
           eprintln!("Could not read metadata for {}: {error}", video.full_path.display());
         } else {
           return Ok(());
@@ -1192,7 +1187,7 @@ fn run_scan_pipeline(
   }
 
   extract_thumbnails(
-    &app,
+    &ctx,
     generation,
     thumbnails,
     &tools,
@@ -1201,37 +1196,37 @@ fn run_scan_pipeline(
   )
 }
 
-fn spawn_job<F>(app: AppHandle, generation: u64, job: F)
+fn spawn_job<F>(ctx: JobCtx, generation: u64, job: F)
 where
-  F: FnOnce(AppHandle, u64) -> Result<(), String> + Send + 'static,
+  F: FnOnce(JobCtx, u64) -> Result<(), String> + Send + 'static,
 {
   thread::spawn(move || {
     // Keep the system awake for the whole job (dropped when the thread ends).
     let _sleep_guard = crate::sleep::SleepGuard::acquire();
-    let result = job(app.clone(), generation);
+    let result = job(ctx.clone(), generation);
     if let Err(error) = result {
-      if is_current(&app, generation) {
-        report_job_error(&app, generation, "Media processing could not be completed", &error);
+      if is_current(&ctx, generation) {
+        report_job_error(&ctx, generation, "Media processing could not be completed", &error);
       }
     }
     // Face auto-scan (autoScanNew): the Electron app feeds its face
     // queue from the screenshot queue; this hook is the equivalent.
-    crate::face_infer::auto_scan_hook(&app);
-    finish_job(&app, generation);
+    crate::face_infer::auto_scan_hook(&ctx);
+    finish_job(&ctx, generation);
   });
 }
 
-pub fn spawn_scan(app: AppHandle, generation: u64, sources: Option<Vec<u64>>) {
+pub fn spawn_scan(ctx: JobCtx, generation: u64, sources: Option<Vec<u64>>) {
   let source_filter = sources.map(|sources| sources.into_iter().collect());
-  spawn_job(app, generation, move |app, generation| {
-    run_scan_pipeline(app, generation, source_filter)
+  spawn_job(ctx, generation, move |ctx, generation| {
+    run_scan_pipeline(ctx, generation, source_filter)
   });
 }
 
-pub fn spawn_missing_thumbnails(app: AppHandle, generation: u64, images: Vec<Value>) {
-  spawn_job(app, generation, move |app, generation| {
-    let current = app
-      .state::<Arc<VhaState>>()
+pub fn spawn_missing_thumbnails(ctx: JobCtx, generation: u64, images: Vec<Value>) {
+  spawn_job(ctx, generation, move |ctx, generation| {
+    let current = ctx
+      .state
       .current_hub()?
       .ok_or_else(|| "No hub is currently open".to_string())?;
     let sources = source_map(&current);
@@ -1268,9 +1263,9 @@ pub fn spawn_missing_thumbnails(app: AppHandle, generation: u64, images: Vec<Val
       return Ok(());
     }
     let tools = MediaTools::from_environment();
-    tools.verify(&app, generation)?;
+    tools.verify(&ctx, generation)?;
     extract_thumbnails(
-      &app,
+      &ctx,
       generation,
       items,
       &tools,

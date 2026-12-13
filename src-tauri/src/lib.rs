@@ -1,8 +1,6 @@
-mod face_infer;
 mod ipc;
-mod media;
 
-pub use vha_core::{face, face_cluster, hub, model_download, photo, settings, sleep, state, storage};
+pub use vha_core::{face, face_cluster, face_infer, hub, media, model_download, photo, settings, sleep, state, storage};
 
 use std::sync::Arc;
 

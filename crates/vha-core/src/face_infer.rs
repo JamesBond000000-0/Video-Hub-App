@@ -28,7 +28,8 @@ use serde_json::{Value, json};
 use wait_timeout::ChildExt;
 
 use crate::face::{FaceStore, ScannedFace};
-use crate::face_cluster;
+use crate::state::VhaState;
+use crate::{EventSink, JobCtx, face_cluster};
 
 // ---------------------------------------------------------------------------
 // Raw images and image operations (image-ops.ts)
@@ -979,7 +980,7 @@ pub struct FaceScanResult {
 /// A video hash becomes a path component (`faces/tmp/<hash>/…`), so it
 /// must be a plain alphanumeric token — anything else (separators, `..`)
 /// would escape the faces directory. Mirrors the media pipeline guard.
-pub(crate) fn validate_hash(hash: &str) -> Result<(), String> {
+pub fn validate_hash(hash: &str) -> Result<(), String> {
   if !hash.is_empty() && hash.chars().all(|character| character.is_ascii_alphanumeric()) {
     Ok(())
   } else {
@@ -1267,7 +1268,8 @@ pub fn scan_missing_pass(
   asset_folder: &Path,
   input_dirs: &Value,
   elements: &[Value],
-  app: Option<&tauri::AppHandle>,
+  state: Option<&Arc<VhaState>>,
+  sink: Option<&dyn EventSink>,
 ) -> (Option<Value>, bool) {
   const FLUSH_EVERY_STORED: u64 = 25;
   if !setting_bool(settings, "enabled") {
@@ -1298,13 +1300,11 @@ pub fn scan_missing_pass(
   // died with its hub). Capture the background generation once: a
   // cancel/hub switch invalidates it and the pass stops at the next
   // element boundary.
-  use tauri::Manager;
-  let app_state = app.map(|handle| handle.state::<Arc<crate::state::VhaState>>());
-  let generation = app_state.as_ref().map(|state| state.background_generation());
+  let generation = state.map(|state| state.background_generation());
   let total = elements.len();
 
   for (position, element) in elements.iter().enumerate() {
-    if let (Some(state), Some(gen_value)) = (app_state.as_ref(), generation) {
+    if let (Some(state), Some(gen_value)) = (state, generation) {
       if !state.background_work_is_current(gen_value) {
         eprintln!("face scan cancelled (generation changed)");
         if changed {
@@ -1315,15 +1315,14 @@ pub fn scan_missing_pass(
         return (engine.map(|engine| engine.provider_info()), changed);
       }
     }
-    if let Some(handle) = app {
-      use tauri::Emitter;
-      let _ = handle.emit(
+    if let Some(sink) = sink {
+      sink.emit(
         "import-progress-update",
-        Value::Array(vec![
+        vec![
           Value::from(position + 1),
           Value::from(total),
           Value::String("scanningFaces".to_string()),
-        ]),
+        ],
       );
     }
     let Some(hash) = element.get("hash").and_then(Value::as_str) else {
@@ -1610,7 +1609,8 @@ pub fn attributes_pass(
 /// the renderer with an empty event (it re-requests the index itself,
 /// as on Electron) instead of shipping the whole payload twice.
 pub fn finish_face_pass(
-  app: &tauri::AppHandle,
+  state: &Arc<VhaState>,
+  sink: &dyn EventSink,
   settings: &Value,
   asset_folder: &Path,
   input_dirs: &Value,
@@ -1618,7 +1618,6 @@ pub fn finish_face_pass(
   scan_provider_info: Option<Value>,
   changed: bool,
 ) {
-  use tauri::{Emitter, Manager};
   let mut provider_info = scan_provider_info;
   if changed {
     let mut store = crate::face::hub_store(asset_folder, settings);
@@ -1629,11 +1628,9 @@ pub fn finish_face_pass(
     }
   }
   if let Some(info) = provider_info {
-    let _ = app
-      .state::<Arc<crate::state::VhaState>>()
-      .set_face_provider_info(info);
+    let _ = state.set_face_provider_info(info);
   }
-  let _ = app.emit("face-index-updated", Value::Array(Vec::<Value>::new()));
+  sink.emit("face-index-updated", Vec::new());
 }
 
 /// Auto-scan hook for the media pipeline: after an import / thumbnail
@@ -1641,9 +1638,8 @@ pub fn finish_face_pass(
 /// the user enabled face recognition with autoScanNew (the Electron
 /// app feeds its face queue from the screenshot queue the same way).
 /// Fire-and-forget: failures are logged, never propagated.
-pub fn auto_scan_hook(app: &tauri::AppHandle) {
-  use tauri::Manager;
-  let state = app.state::<Arc<crate::state::VhaState>>();
+pub fn auto_scan_hook(ctx: &JobCtx) {
+  let state = &ctx.state;
   let Ok(settings) = state.face_settings() else {
     return;
   };
@@ -1660,7 +1656,7 @@ pub fn auto_scan_hook(app: &tauri::AppHandle) {
   if elements.is_empty() {
     return;
   }
-  let app = app.clone();
+  let ctx = ctx.clone();
   let lock = state.face_work_lock();
   std::thread::spawn(move || {
     let _sleep_guard = crate::sleep::SleepGuard::acquire();
@@ -1670,10 +1666,12 @@ pub fn auto_scan_hook(app: &tauri::AppHandle) {
       &current.asset_folder,
       &current.input_dirs,
       &elements,
-      Some(&app),
+      Some(&ctx.state),
+      Some(ctx.sink.as_ref()),
     );
     finish_face_pass(
-      &app,
+      &ctx.state,
+      ctx.sink.as_ref(),
       &settings,
       &current.asset_folder,
       &current.input_dirs,
@@ -1970,7 +1968,7 @@ mod tests {
       "duration": 3, "inputSource": 0
     })];
 
-    let (provider_info, changed) = scan_missing_pass(&settings, &asset_folder, &input_dirs, &elements, None);
+    let (provider_info, changed) = scan_missing_pass(&settings, &asset_folder, &input_dirs, &elements, None, None);
     assert!(changed, "the synthetic element was scanned");
     let provider_info = provider_info.expect("engine ran");
     assert_eq!(provider_info["effective"], json!("cpu"));

@@ -12,6 +12,7 @@ use crate::{
   face, hub, media, settings,
   state::{CurrentHub, VhaState},
 };
+use vha_core::JobCtx;
 
 /// Emit the same argument list shape as Electron's `event.sender.send(...)`.
 /// The TypeScript bridge spreads this array when it invokes Angular callbacks.
@@ -32,6 +33,15 @@ struct TauriEventSink(AppHandle);
 impl vha_core::EventSink for TauriEventSink {
   fn emit(&self, channel: &str, args: Vec<Value>) {
     let _ = self.0.emit(channel, Value::Array(args));
+  }
+}
+
+/// Build the `JobCtx` handed to core background jobs: the shared
+/// state plus a Tauri-backed event sink for this window's app.
+fn job_ctx(window: &Window, state: &Arc<VhaState>) -> JobCtx {
+  JobCtx {
+    state: state.clone(),
+    sink: Arc::new(TauriEventSink(window.app_handle().clone())),
   }
 }
 
@@ -179,17 +189,17 @@ fn finish_import(window: &Window) {
 /// Bridge from a core folder-watch change to the media pipeline: the
 /// debouncer in `vha_core::state` only reports the changed source index,
 /// so the hub check, the generation bump and the scan dispatch — formerly
-/// the debouncer callback body in `state.rs` — live here until
-/// `media::spawn_scan` moves to `JobCtx` (Task 5).
+/// the debouncer callback body in `state.rs` — live here, building the
+/// `JobCtx` the media pipeline runs under.
 fn watch_change_callback(
   window: &Window,
   state: Arc<VhaState>,
 ) -> Arc<dyn Fn(u64) + Send + Sync> {
-  let app = window.app_handle().clone();
+  let ctx = job_ctx(window, &state);
   Arc::new(move |source_index| {
     if state.current_vha_file().ok().flatten().is_some() {
       let generation = state.begin_background_work();
-      media::spawn_scan(app.clone(), generation, Some(vec![source_index]));
+      media::spawn_scan(ctx.clone(), generation, Some(vec![source_index]));
     }
   })
 }
@@ -291,7 +301,7 @@ fn open_hub(window: &Window, state: &Arc<VhaState>, path: PathBuf) -> Result<(),
   // watch=true sources get their initial scan above and continuous native
   // watching from here on (debounced rescans, stoppable per source).
   if !scan_sources.is_empty() {
-    media::spawn_scan(window.app_handle().clone(), generation, Some(scan_sources));
+    media::spawn_scan(job_ctx(window, state), generation, Some(scan_sources));
   }
   for (source_index, source_path) in &watch_sources {
     if let Err(error) = state.start_watching(watch_change_callback(window, state.clone()), *source_index, source_path.as_path()) {
@@ -511,7 +521,7 @@ fn start_import(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Resul
       Value::String(output_folder.to_string_lossy().to_string()),
     ],
   )?;
-  media::spawn_scan(window.app_handle().clone(), generation, None);
+  media::spawn_scan(job_ctx(window, state), generation, None);
   if let Ok(Some(current)) = state.current_hub() {
     let watch_sources: Vec<(u64, PathBuf)> = current
       .input_dirs
@@ -560,7 +570,7 @@ fn start_watching_folder(
   }
   let generation = state.begin_background_work();
   media::spawn_scan(
-    window.app_handle().clone(),
+    job_ctx(window, state),
     generation,
     Some(vec![source_index]),
   );
@@ -577,7 +587,7 @@ fn add_missing_thumbnails(
     .cloned()
     .ok_or_else(|| "Missing-thumbnail input must be an array".to_string())?;
   let generation = state.begin_background_work();
-  media::spawn_missing_thumbnails(window.app_handle().clone(), generation, images);
+  media::spawn_missing_thumbnails(job_ctx(window, state), generation, images);
   Ok(())
 }
 
@@ -838,7 +848,9 @@ fn face_scan_request(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> 
   };
   let settings = state.face_settings()?;
   let elements = elements_arg(args, 0);
-  let app = window.app_handle().clone();
+  let sink: Arc<dyn vha_core::EventSink> =
+    Arc::new(TauriEventSink(window.app_handle().clone()));
+  let state = state.clone();
   let lock = state.face_work_lock();
   std::thread::spawn(move || {
     let _sleep_guard = crate::sleep::SleepGuard::acquire();
@@ -848,10 +860,12 @@ fn face_scan_request(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> 
       &hub.asset_folder,
       &hub.input_dirs,
       &elements,
-      Some(&app),
+      Some(&state),
+      Some(sink.as_ref()),
     );
     crate::face_infer::finish_face_pass(
-      &app,
+      &state,
+      sink.as_ref(),
       &settings,
       &hub.asset_folder,
       &hub.input_dirs,
