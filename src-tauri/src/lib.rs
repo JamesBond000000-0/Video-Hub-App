@@ -1,15 +1,10 @@
-mod face;
-mod face_cluster;
 mod face_infer;
-mod hub;
 mod ipc;
 mod media;
 mod model_download;
-mod photo;
-mod settings;
-mod sleep;
 mod state;
-mod storage;
+
+pub use vha_core::{face, face_cluster, hub, photo, settings, sleep, storage};
 
 use serde_json::Value;
 use state::VhaState;
