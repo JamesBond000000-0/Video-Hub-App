@@ -1,8 +1,11 @@
+mod close_probe;
 mod grid;
 mod hub;
 mod import_probe;
 
 use dioxus::prelude::*;
+use dioxus::desktop::tao::event::{Event, WindowEvent};
+use dioxus::desktop::{use_window, use_wry_event_handler, WindowCloseBehaviour};
 use grid::ThumbGrid;
 use hub::{parse_hub, resolve_media, ParsedHub};
 use std::borrow::Cow;
@@ -208,6 +211,48 @@ fn App() -> Element {
     let mut hovered = use_signal::<Option<String>>(|| None);
     let mut imported = use_signal::<Vec<ImportedItem>>(Vec::new);
     let mut grid_items = use_signal::<Vec<grid::GridItem>>(Vec::new);
+    let mut dirty = use_signal(|| false);
+    let mut close_error = use_signal::<Option<String>>(|| None);
+    let mut save_dir = use_signal(|| {
+        PathBuf::from(r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-out")
+    });
+    let desktop = use_window();
+    let desktop_for_effect = desktop.clone();
+    // Close-to-save interception, using dioxus-desktop's event ordering:
+    // wry event handlers run before `handle_close_requested` reads the
+    // close-behaviour cell for the same CloseRequested event. So this
+    // handler can save synchronously and choose Closes vs Hides in time.
+    use_wry_event_handler(move |event, _target| {
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            if *dirty.read() {
+                let dir = save_dir.read().clone();
+                match close_probe::save_marker(&dir, "spike-close-save") {
+                    Ok(()) => {
+                        dirty.set(false);
+                        desktop.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+                    }
+                    Err(e) => {
+                        desktop.set_close_behavior(WindowCloseBehaviour::WindowHides);
+                        close_error.set(Some(e));
+                    }
+                }
+            }
+        }
+    });
+    // On save failure the close turned into a hide; show the window again
+    // and restore WindowCloses so the next close attempt re-runs the handler.
+    use_effect(move || {
+        if close_error.read().is_some() {
+            desktop_for_effect.set_visible(true);
+            desktop_for_effect.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+        }
+    });
+    let dirty_now = *dirty.read();
+    let close_error_snapshot = close_error.read().clone();
     let hub_snapshot = hub.read().clone();
     let imported_snapshot = imported.read().clone();
     let imported_for_grid = imported_snapshot.clone();
@@ -318,6 +363,32 @@ fn App() -> Element {
             }
             if !grid_snapshot.is_empty() {
                 ThumbGrid { items: grid_snapshot, columns: 4 }
+            }
+            h2 { "close-save probe" }
+            p { "dirty: {dirty_now}" }
+            if let Some(e) = close_error_snapshot.as_ref() {
+                p { "close error: {e}" }
+            }
+            button {
+                onclick: move |_| {
+                    dirty.set(true);
+                    status.set("dirty=true (close the window to test save)".to_string());
+                },
+                "未保存状態を作る"
+            }
+            button {
+                onclick: move |_| {
+                    save_dir.set(PathBuf::from(r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-out\spike001.jpg\sub"));
+                    status.set("save dir broken (parent is a file)".to_string());
+                },
+                "保存先を壊す"
+            }
+            button {
+                onclick: move |_| {
+                    save_dir.set(PathBuf::from(r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-out"));
+                    status.set("save dir restored".to_string());
+                },
+                "保存先を正常に戻す"
             }
             if let Some(h) = hub_snapshot.as_ref() {
                 h2 { "{h.hub_name}" }

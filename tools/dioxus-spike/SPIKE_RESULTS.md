@@ -64,6 +64,16 @@
 - 実ダミー5,000件（実ビデオは使わず、メモリ上の生成データ＋既存サムネイル1枚の流用）で、描画対象が常に20件（5行×4列、表示ラベル `rendering X..Y of 5000`）であること、実スクロール（`ScrollEvent::scroll_top` で先頭行を算出）で表示範囲が `28..48 (first row 7)` へ破綻なく切り替わることを確認した。証跡: `results/04-grid-top.png`、`results/04-grid-scrolled.png`。
 - 方式: スクロールコンテナの中に全行分のスペーサーを置き、表示行だけを絶対配置で描画する単純なウィンドウイング。本番移植時は行高の実測や画像遅延読み込み等の作り込みが要るが、成立性は確認できた。
 
-## 項目6
+## 項目6: ウィンドウ周りと閉じる時保存（Task 1調査＋Task 5）
 
-未実施（Task 5〜6で追記する）。
+- 閉じる時保存【必須】: 成立（データ保護の意味では必須パリティを満たす）。
+  - 正常系: dirty状態で×を押すと、先に `save_marker`（一時ファイル経由の原子的置換）で `spike-state.json` が更新されてから終了することを確認した。証跡: `results/05-close-dirty.png`、保存内容 `spike-close-save`。
+  - 異常系: 保存先を壊した（親がファイルのため作成失敗）状態で×を押すと、終了せずウィンドウにエラーメッセージ（`close error: create … (os error 183)`）を表示して開いたままになることを確認した。保存先を直して再び×を押すと保存→終了することを確認した。証跡: `results/05-close-failed-stays-open.png`、`results/05-close-restored.png`。
+  - 仕組み: Dioxus 0.7.10にはclose veto用コールバックが無い。代わりに「wryイベントハンドラが `handle_close_requested` より先に走り、その時点の `WindowCloseBehaviour` セルを読む」というイベント順序を利用し、ハンドラ内で同期保存→成功時は `WindowCloses`／失敗時は `WindowHides` に切り替える。
+  - 残課題（重要）: 失敗時に `WindowHides` で隠れたウィンドウの再表示は、次のイベント/描画フラッシュに依存し、無入力のままでは再表示が遅れる場合があることを観測した（データは失われないが、ユーザーが「閉じた」と誤認しうる）。本番移植では再表示を決定的にする手段（毎イベントでの再表示チェック、トレイ常駐＋明示Quit方式など）を設計で確定させること。これが唯一の要注意点である。
+- 境界なし装飾＋自前タイトルバー: API上は成立見込み（装飾オフは `Config::with_window` で可能、ドラッグは `DesktopContext::drag()` をマウス押下時に呼ぶ。CSSのドラッグ領域機構はない）。spikeでは未実装（代替可のため決定打にしない）。
+- OSテーマ追随: Dioxus APIは無く、taoの `WindowEvent::ThemeChanged` を `use_wry_event_handler` で受ける／`theme()` ポーリングで代替可（Windows/macOS）。未実装（代替可）。
+
+## 判定
+
+Task 6で確定する。
