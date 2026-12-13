@@ -5,7 +5,9 @@ mod import_probe;
 
 use dioxus::prelude::*;
 use dioxus::desktop::tao::event::{Event, WindowEvent};
-use dioxus::desktop::{use_window, use_wry_event_handler, WindowCloseBehaviour};
+use dioxus::desktop::{
+    use_muda_event_handler, use_window, use_wry_event_handler, WindowCloseBehaviour,
+};
 use grid::ThumbGrid;
 use hub::{parse_hub, resolve_media, ParsedHub};
 use std::borrow::Cow;
@@ -217,6 +219,7 @@ fn App() -> Element {
         PathBuf::from(r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-out")
     });
     let desktop = use_window();
+    let tray_desktop = desktop.clone();
     let arc_win = desktop.window.clone();
     let mut pending_reshow = use_signal(|| false);
     // Close-to-save interception, using dioxus-desktop's event ordering:
@@ -252,6 +255,38 @@ fn App() -> Element {
                         });
                     }
                 }
+            }
+        }
+    });
+    // Tray icon: created once via use_hook and kept alive in the hook value
+    // (dropping the TrayIcon handle removes the icon). The Quit entry is a
+    // normal MenuItem::with_id("quit", ...) — never the predefined quit item,
+    // which would bypass Dioxus entirely and make a save-check impossible.
+    let _tray = use_hook(|| {
+        use dioxus::desktop::trayicon::menu::{Menu, MenuItem};
+        let menu = Menu::new();
+        let quit = MenuItem::with_id("quit", "Quit", true, None);
+        menu.append(&quit).unwrap();
+        dioxus::desktop::trayicon::init_tray_icon(menu, None)
+    });
+    // Tray menu events are observed via use_muda_event_handler, not
+    // use_tray_menu_event_handler: in dioxus-desktop 0.7.10 the menubar
+    // receiver is registered first and wins muda's write-once global
+    // handler cell, so tray menu clicks arrive as MudaMenuEvent user
+    // events (verified by event logging). The event type (and id) is the
+    // same muda MenuEvent either way.
+    use_muda_event_handler(move |ev| {
+        if ev.id().0 == "quit" {
+            if !*dirty.read()
+                || close_probe::save_marker(&save_dir.read().clone(), "spike-close-save").is_ok()
+            {
+                dirty.set(false);
+                tray_desktop.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+                tray_desktop.close();
+            } else {
+                tray_desktop.set_visible(true);
+                tray_desktop.set_focus();
+                close_error.set(Some("save failed on tray quit".to_string()));
             }
         }
     });
