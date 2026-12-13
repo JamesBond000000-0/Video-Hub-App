@@ -36,6 +36,15 @@ pub fn media_url(kind: &str, hash: &str, ext: &str) -> String {
     format!("http://vha-media.{kind}/{hash}.{}", ext.trim_start_matches('.'))
 }
 
+/// Media URL for an extracted face crop (`<faceId>.jpg`), in the same
+/// host form as [`media_url`]: `aligned` selects the `facealigned`
+/// kind (`<asset>/faces/aligned/`), otherwise `facecrops`
+/// (`<asset>/faces/crops/`).
+pub fn face_crop_url(face_id: &str, aligned: bool) -> String {
+    let kind = if aligned { "facealigned" } else { "facecrops" };
+    media_url(kind, face_id, "jpg")
+}
+
 type Headers = Vec<(String, String)>;
 
 fn text_response(status: u16, body: &str) -> (u16, Headers, Vec<u8>) {
@@ -440,6 +449,20 @@ mod tests {
         let (status, _, _) =
             serve_media(&state, Some("thumbnails"), "/missing1.jpg", None);
         assert_eq!(status, 404);
+    }
+
+    #[test]
+    fn face_crop_url_format() {
+        // Matches the media_url host form exactly
+        // (`http://vha-media.<kind>/<id>.jpg`), with the face kinds.
+        assert_eq!(
+            face_crop_url("abc-0001", true),
+            "http://vha-media.facealigned/abc-0001.jpg"
+        );
+        assert_eq!(
+            face_crop_url("abc-0001", false),
+            "http://vha-media.facecrops/abc-0001.jpg"
+        );
     }
 
     #[test]

@@ -43,8 +43,26 @@ pub fn parse_media_segments(host: Option<&str>, path: &str) -> Vec<String> {
   segments
 }
 
+/// Subdirectory of the asset dir a media kind lives in, or `None` for
+/// an unknown kind. Most kinds use their own name
+/// (`<asset>/<kind>/...`); the face kinds live under `faces/`:
+/// `facecrops` -> `faces/crops`, `facealigned` -> `faces/aligned`.
+/// This is the single allowlist + mapping source shared by both
+/// validation sites so they cannot diverge.
+fn kind_subpath(kind: &str) -> Option<PathBuf> {
+  match kind {
+    "thumbnails" | "filmstrips" | "clips" | "previews" => Some(PathBuf::from(kind)),
+    "facecrops" => Some(PathBuf::from("faces").join("crops")),
+    "facealigned" => Some(PathBuf::from("faces").join("aligned")),
+    _ => None,
+  }
+}
+
 /// Resolve hub-media `segments` (`[<kind>, "<hash>.<ext>"]`) under
-/// `asset_dir` to `<asset_dir>/<kind>/<hash>.<ext>`.
+/// `asset_dir` to `<asset_dir>/<kind>/<hash>.<ext>` — except the face
+/// kinds, which map to `<asset_dir>/faces/crops/<faceId>.<ext>`
+/// (`facecrops`) and `<asset_dir>/faces/aligned/<faceId>.<ext>`
+/// (`facealigned`); see [`kind_subpath`].
 ///
 /// Single entry point for the production hub-media path: requires exactly
 /// 2 segments, an allowlisted kind, and an accepted extension, then
@@ -59,7 +77,7 @@ pub fn resolve_hub_media(asset_dir: &Path, segments: &[String]) -> Result<PathBu
     return Err(format!("expected 2 media segments, got {}", segments.len()));
   }
   let kind = segments[0].as_str();
-  if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
+  if kind_subpath(kind).is_none() {
     return Err(format!("unknown media kind: {kind}"));
   }
   let (hash, ext) = if let Some(hash) = segments[1].strip_suffix(".jpg") {
@@ -112,9 +130,10 @@ fn resolve_with_canonicalizer(
   ext: &str,
   canonicalize: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
 ) -> Result<PathBuf, String> {
-  if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
-    return Err(format!("unknown media kind: {kind}"));
-  }
+  let subpath = match kind_subpath(kind) {
+    Some(subpath) => subpath,
+    None => return Err(format!("unknown media kind: {kind}")),
+  };
   if hash.is_empty()
     || hash.contains('/')
     || hash.contains('\\')
@@ -124,7 +143,7 @@ fn resolve_with_canonicalizer(
     return Err(format!("invalid media hash: {hash}"));
   }
   let base = normalize_lexically(asset_dir);
-  let candidate = normalize_lexically(&base.join(kind).join(format!("{hash}{ext}")));
+  let candidate = normalize_lexically(&base.join(&subpath).join(format!("{hash}{ext}")));
   if !candidate.starts_with(&base) {
     return Err(format!("media path escapes asset dir: {}", candidate.display()));
   }
@@ -235,9 +254,10 @@ mod tests {
 
   #[test]
   fn resolve_hub_media_rejects_mp4_for_thumbnail_kinds() {
-    // .mp4 is clips-only: thumbnails/filmstrips/previews remain .jpg-only.
+    // .mp4 is clips-only: thumbnails/filmstrips/previews and both face
+    // kinds remain .jpg-only.
     let asset_dir = PathBuf::from(r"C:\example\vha-test");
-    for kind in ["thumbnails", "filmstrips", "previews"] {
+    for kind in ["thumbnails", "filmstrips", "previews", "facecrops", "facealigned"] {
       let segments = vec![kind.to_string(), "abc123.mp4".to_string()];
       let result = resolve_hub_media(&asset_dir, &segments);
       assert!(
@@ -318,6 +338,102 @@ mod tests {
     let result = resolve_hub_media(&base, &segments);
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(result, Ok(kind_dir.join("abc123.jpg")));
+  }
+
+  #[test]
+  fn resolve_hub_media_resolves_face_kinds_under_faces_dirs() {
+    // Existing-candidate happy paths for the two face kinds: facecrops
+    // maps to <asset>/faces/crops/<faceId>.jpg and facealigned to
+    // <asset>/faces/aligned/<faceId>.jpg (NOT <asset>/<kind>/...).
+    let root: PathBuf = std::env::temp_dir().join(format!(
+      "vha-core-media-resolver-face-kinds-test-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let base = root.join("vha-test");
+    let crops_dir = base.join("faces").join("crops");
+    let aligned_dir = base.join("faces").join("aligned");
+    std::fs::create_dir_all(&crops_dir).unwrap();
+    std::fs::create_dir_all(&aligned_dir).unwrap();
+    std::fs::write(crops_dir.join("abc-0001.jpg"), b"jpeg").unwrap();
+    std::fs::write(aligned_dir.join("abc-0001.jpg"), b"jpeg").unwrap();
+
+    let crops_segments = vec!["facecrops".to_string(), "abc-0001.jpg".to_string()];
+    let crops_result = resolve_hub_media(&base, &crops_segments);
+    let aligned_segments = vec!["facealigned".to_string(), "abc-0001.jpg".to_string()];
+    let aligned_result = resolve_hub_media(&base, &aligned_segments);
+
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(crops_result, Ok(crops_dir.join("abc-0001.jpg")));
+    assert_eq!(aligned_result, Ok(aligned_dir.join("abc-0001.jpg")));
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_face_id_traversal() {
+    // FaceIds use the existing hash charset: `../x` and `a/b` must be
+    // rejected for both face kinds before any path is built.
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    for kind in ["facecrops", "facealigned"] {
+      for file in ["../x.jpg", "a/b.jpg"] {
+        let segments = vec![kind.to_string(), file.to_string()];
+        let result = resolve_hub_media(&asset_dir, &segments);
+        assert!(
+          result.is_err(),
+          "{kind}/{file} traversal faceId must be rejected: {result:?}"
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_face_junction_escape() {
+    // Build: base/faces/crops ->(junction) outside/, outside/abc-0001.jpg
+    // exists. Resolution of a facecrops request must reject because the
+    // canonical target escapes the base (mirror of the thumbnails
+    // junction test).
+    let root: PathBuf = std::env::temp_dir().join(format!(
+      "vha-core-media-resolver-face-junction-test-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let base = root.join("vha-test");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(base.join("faces")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("abc-0001.jpg"), b"secret").unwrap();
+    let link = base.join("faces").join("crops");
+    let link_output = std::process::Command::new("cmd")
+      .args(["/c", "mklink", "/J", &link.to_string_lossy(), &outside.to_string_lossy()])
+      .output();
+    let link_ok = link_output
+      .as_ref()
+      .map(|o| o.status.success())
+      .unwrap_or(false);
+    if !link_ok {
+      let detail = match &link_output {
+        Ok(output) => format!(
+          "status={}, stdout={}, stderr={}",
+          output.status,
+          String::from_utf8_lossy(&output.stdout),
+          String::from_utf8_lossy(&output.stderr)
+        ),
+        Err(error) => error.to_string(),
+      };
+      let _ = std::fs::remove_dir_all(&root);
+      // On Windows this test must prove the canonical escape is rejected,
+      // so junction creation failing is a test failure, not a skip.
+      #[cfg(windows)]
+      assert!(link_ok, "mklink /J must succeed on Windows: {detail}");
+      #[cfg(not(windows))]
+      {
+        let _ = detail;
+        return; // junctions unavailable off Windows; nothing to prove here
+      }
+    }
+    let segments = vec!["facecrops".to_string(), "abc-0001.jpg".to_string()];
+    let result = resolve_hub_media(&base, &segments);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(result.is_err(), "face junction escape must be rejected: {result:?}");
   }
 
   #[test]
@@ -459,6 +575,62 @@ mod tests {
     assert_eq!(under_b, hub_b_asset.join("thumbnails").join("bonlyhash123.jpg"));
     assert!(under_b.starts_with(&hub_b_asset));
     assert!(!under_b.starts_with(&hub_a_asset));
+  }
+
+  #[test]
+  fn current_hub_media_face_crop_follows_current_hub_after_switch() {
+    // Second-hub semantics for face crops (mirror of
+    // current_hub_media_resolves_only_under_current_hub): while hub A is
+    // current a face crop resolves under A; after switching to hub B the
+    // previous hub's face crop must not resolve under A any more.
+    let hub_a_asset = PathBuf::from(r"C:\example\hub-a\vha-a");
+    let hub_b_asset = PathBuf::from(r"C:\example\hub-b\vha-b");
+    let state = VhaState::new().expect("state");
+
+    state
+      .set_current_hub(CurrentHub {
+        path: PathBuf::from(r"C:\example\hub-a\a.vha2"),
+        asset_folder: hub_a_asset.clone(),
+        input_dirs: json!({}),
+        screenshot_settings: json!({}),
+        known_paths: HashSet::new(),
+      })
+      .expect("set hub A");
+
+    for (kind, subdir) in [("facecrops", "crops"), ("facealigned", "aligned")] {
+      let segments = vec![kind.to_string(), "abc-0001.jpg".to_string()];
+      let under_a = current_hub_media(&state, &segments).expect("resolves under current hub A");
+      assert_eq!(
+        under_a,
+        hub_a_asset.join("faces").join(subdir).join("abc-0001.jpg")
+      );
+      assert!(under_a.starts_with(&hub_a_asset));
+      assert!(!under_a.starts_with(&hub_b_asset));
+    }
+
+    state
+      .set_current_hub(CurrentHub {
+        path: PathBuf::from(r"C:\example\hub-b\b.vha2"),
+        asset_folder: hub_b_asset.clone(),
+        input_dirs: json!({}),
+        screenshot_settings: json!({}),
+        known_paths: HashSet::new(),
+      })
+      .expect("set hub B");
+
+    for (kind, subdir) in [("facecrops", "crops"), ("facealigned", "aligned")] {
+      let segments = vec![kind.to_string(), "abc-0001.jpg".to_string()];
+      let under_b = current_hub_media(&state, &segments).expect("resolves under current hub B");
+      assert_eq!(
+        under_b,
+        hub_b_asset.join("faces").join(subdir).join("abc-0001.jpg")
+      );
+      assert!(under_b.starts_with(&hub_b_asset));
+      assert!(
+        !under_b.starts_with(&hub_a_asset),
+        "previous hub's face crop must not resolve under previous hub after switch: {under_b:?}"
+      );
+    }
   }
 
   #[test]
