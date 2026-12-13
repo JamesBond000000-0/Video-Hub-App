@@ -1,6 +1,6 @@
 use std::{
   collections::{HashMap, HashSet},
-  path::PathBuf,
+  path::{Path, PathBuf},
   process::Child,
   sync::{
     Arc, Mutex,
@@ -10,7 +10,6 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager};
 
 #[derive(Clone)]
 pub struct CurrentHub {
@@ -66,7 +65,7 @@ impl VhaState {
         .join("video-hub-app-2")
     };
 
-    let english: Value = serde_json::from_str(include_str!("../../i18n/en.json"))
+    let english: Value = serde_json::from_str(include_str!("../../../i18n/en.json"))
       .map_err(|error| format!("Cannot load English system messages: {error}"))?;
     let system_messages = english
       .get("SYSTEM")
@@ -357,34 +356,30 @@ impl VhaState {
 
   /**
    * Start (or restart) continuous watching of one source folder. Filesystem
-   * events are debounced (2s quiet period); a settled change rescans just
-   * this source through the normal media pipeline, mirroring the Electron
-   * chokidar behavior.
+   * events are debounced (2s quiet period); a settled change invokes
+   * `on_change` with the source index and the host decides what a change
+   * means (the Tauri shell rescans just this source through the media
+   * pipeline, mirroring the Electron chokidar behavior).
    */
   pub fn start_watching(
     &self,
-    app: AppHandle,
+    on_change: Arc<dyn Fn(u64) + Send + Sync>,
     source_index: u64,
-    path: PathBuf,
+    path: &Path,
   ) -> Result<(), String> {
     let source = source_index;
-    let app_for_events = app.clone();
     let mut debouncer = notify_debouncer_mini::new_debouncer(
       Duration::from_secs(2),
       move |result: notify_debouncer_mini::DebounceEventResult| {
         if result.is_ok() {
-          let state = app_for_events.state::<VhaState>();
-          if state.current_vha_file().ok().flatten().is_some() {
-            let generation = state.begin_background_work();
-            crate::media::spawn_scan(app_for_events.clone(), generation, Some(vec![source]));
-          }
+          on_change(source);
         }
       },
     )
     .map_err(|error| error.to_string())?;
     debouncer
       .watcher()
-      .watch(&path, notify::RecursiveMode::Recursive)
+      .watch(path, notify::RecursiveMode::Recursive)
       .map_err(|error| error.to_string())?;
     self
       .watchers

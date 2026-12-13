@@ -2,6 +2,7 @@ use std::{
   fs,
   path::{Path, PathBuf},
   process::Command,
+  sync::Arc,
 };
 
 use serde_json::{Value, json};
@@ -41,7 +42,7 @@ pub(crate) fn launch_file_from_args(args: &[String]) -> Option<PathBuf> {
 /// bridge). Deliver it through the Angular save-and-load flow when the
 /// frontend is listening; otherwise stash it for the startup pull.
 pub(crate) fn handle_external_hub_path(app: &AppHandle, path: PathBuf) {
-  let state = app.state::<VhaState>();
+  let state = app.state::<Arc<VhaState>>();
   if state.frontend_ready() {
     if let Some(window) = app.get_webview_window("main") {
       let _ = window.emit(
@@ -56,7 +57,7 @@ pub(crate) fn handle_external_hub_path(app: &AppHandle, path: PathBuf) {
 
 /// Frontend startup pull for a hub requested before it was listening.
 #[tauri::command]
-pub fn get_launch_file(state: State<'_, VhaState>) -> Option<String> {
+pub fn get_launch_file(state: State<'_, Arc<VhaState>>) -> Option<String> {
   state
     .take_launch_file()
     .map(|path| path.to_string_lossy().to_string())
@@ -130,7 +131,7 @@ fn system_locale() -> String {
   sys_locale::get_locale().unwrap_or_else(|| "en".to_string())
 }
 
-fn show_error(window: &Window, state: &VhaState, content: &str, details: &str) -> Result<(), String> {
+fn show_error(window: &Window, state: &Arc<VhaState>, content: &str, details: &str) -> Result<(), String> {
   emit_to_angular(
     window,
     "show-msg-dialog",
@@ -144,7 +145,7 @@ fn show_error(window: &Window, state: &VhaState, content: &str, details: &str) -
 
 fn with_error_dialog(
   window: &Window,
-  state: &VhaState,
+  state: &Arc<VhaState>,
   content: &str,
   result: Result<(), String>,
 ) -> Result<(), String> {
@@ -165,7 +166,25 @@ fn finish_import(window: &Window) {
   );
 }
 
-fn open_hub(window: &Window, state: &VhaState, path: PathBuf) -> Result<(), String> {
+/// Bridge from a core folder-watch change to the media pipeline: the
+/// debouncer in `vha_core::state` only reports the changed source index,
+/// so the hub check, the generation bump and the scan dispatch — formerly
+/// the debouncer callback body in `state.rs` — live here until
+/// `media::spawn_scan` moves to `JobCtx` (Task 5).
+fn watch_change_callback(
+  window: &Window,
+  state: Arc<VhaState>,
+) -> Arc<dyn Fn(u64) + Send + Sync> {
+  let app = window.app_handle().clone();
+  Arc::new(move |source_index| {
+    if state.current_vha_file().ok().flatten().is_some() {
+      let generation = state.begin_background_work();
+      media::spawn_scan(app.clone(), generation, Some(vec![source_index]));
+    }
+  })
+}
+
+fn open_hub(window: &Window, state: &Arc<VhaState>, path: PathBuf) -> Result<(), String> {
   let loaded = hub::load(&path)?;
 
   // Only expose this hub's generated media directory, not the whole filesystem
@@ -265,7 +284,7 @@ fn open_hub(window: &Window, state: &VhaState, path: PathBuf) -> Result<(), Stri
     media::spawn_scan(window.app_handle().clone(), generation, Some(scan_sources));
   }
   for (source_index, source_path) in &watch_sources {
-    if let Err(error) = state.start_watching(window.app_handle().clone(), *source_index, source_path.clone()) {
+    if let Err(error) = state.start_watching(watch_change_callback(window, state.clone()), *source_index, source_path.as_path()) {
       eprintln!("Could not watch source {source_index} ({}): {error}", source_path.display());
     }
   }
@@ -273,7 +292,7 @@ fn open_hub(window: &Window, state: &VhaState, path: PathBuf) -> Result<(), Stri
   Ok(())
 }
 
-fn open_hub_with_feedback(window: &Window, state: &VhaState, path: PathBuf) -> Result<(), String> {
+fn open_hub_with_feedback(window: &Window, state: &Arc<VhaState>, path: PathBuf) -> Result<(), String> {
   match open_hub(window, state, path.clone()) {
     Ok(()) => Ok(()),
     Err(error) => {
@@ -285,7 +304,7 @@ fn open_hub_with_feedback(window: &Window, state: &VhaState, path: PathBuf) -> R
   }
 }
 
-fn just_started(window: &Window, state: &VhaState) -> Result<(), String> {
+fn just_started(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
   state.mark_frontend_ready();
   let locale = system_locale();
 
@@ -339,7 +358,7 @@ fn current_hub_from_settings(settings: &Value) -> Option<PathBuf> {
     .map(PathBuf::from)
 }
 
-fn close_with_save(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn close_with_save(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   state.cancel_background_work();
   finish_import(window);
   let saved_settings = required_arg(args, 0)?;
@@ -373,7 +392,7 @@ fn close_with_save(window: &Window, state: &VhaState, args: &[Value]) -> Result<
   window.close().map_err(|error| error.to_string())
 }
 
-fn load_this_vha_file(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn load_this_vha_file(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   state.cancel_background_work();
   finish_import(window);
   let path = path_arg(args, 0)?;
@@ -400,7 +419,7 @@ fn load_this_vha_file(window: &Window, state: &VhaState, args: &[Value]) -> Resu
   open_hub_with_feedback(window, state, path)
 }
 
-fn start_import(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn start_import(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let wizard = required_arg(args, 0)?;
   let hub_name = wizard
     .get("futureHubName")
@@ -502,7 +521,7 @@ fn start_import(window: &Window, state: &VhaState, args: &[Value]) -> Result<(),
       })
       .unwrap_or_default();
     for (source_index, source_path) in &watch_sources {
-      if let Err(error) = state.start_watching(window.app_handle().clone(), *source_index, source_path.clone()) {
+      if let Err(error) = state.start_watching(watch_change_callback(window, state.clone()), *source_index, source_path.as_path()) {
         eprintln!("Could not watch source {source_index} ({}): {error}", source_path.display());
       }
     }
@@ -512,7 +531,7 @@ fn start_import(window: &Window, state: &VhaState, args: &[Value]) -> Result<(),
 
 fn start_watching_folder(
   window: &Window,
-  state: &VhaState,
+  state: &Arc<VhaState>,
   args: &[Value],
 ) -> Result<(), String> {
   let source_index = source_index_arg(args, 0)?;
@@ -527,7 +546,7 @@ fn start_watching_folder(
   let effective_watch = persistent || state.source_watch(source_index).unwrap_or(false);
   state.update_source_folder(source_index, source_path.clone(), effective_watch)?;
   if persistent {
-    state.start_watching(window.app_handle().clone(), source_index, source_path)?;
+    state.start_watching(watch_change_callback(window, state.clone()), source_index, &source_path)?;
   }
   let generation = state.begin_background_work();
   media::spawn_scan(
@@ -540,7 +559,7 @@ fn start_watching_folder(
 
 fn add_missing_thumbnails(
   window: &Window,
-  state: &VhaState,
+  state: &Arc<VhaState>,
   args: &[Value],
 ) -> Result<(), String> {
   let images = required_arg(args, 0)?
@@ -552,7 +571,7 @@ fn add_missing_thumbnails(
   Ok(())
 }
 
-fn face_model_status(window: &Window, state: &VhaState) -> Result<(), String> {
+fn face_model_status(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
   let settings = state.face_settings()?;
   let resolution = state.face_provider_info()?;
   emit_to_angular(
@@ -566,7 +585,7 @@ fn face_model_status(window: &Window, state: &VhaState) -> Result<(), String> {
   )
 }
 
-fn face_get_index(window: &Window, state: &VhaState) -> Result<(), String> {
+fn face_get_index(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
   let settings = state.face_settings()?;
   let payload = match state.current_hub()? {
     Some(hub) => face::hub_index_payload(&hub.asset_folder, &settings),
@@ -579,7 +598,7 @@ fn face_get_index(window: &Window, state: &VhaState) -> Result<(), String> {
 /// the "detected faces" viewer, which needs per-face records the slim
 /// index payload no longer carries. Replies on
 /// `face-person-faces-returning` with [personId, faces].
-fn face_get_person_faces(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_get_person_faces(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let person_id = string_arg(args, 0);
   let faces = match state.current_hub()? {
     Some(hub) => {
@@ -601,7 +620,7 @@ fn face_get_person_faces(window: &Window, state: &VhaState, args: &[Value]) -> R
 /// payload and the detected-faces viewer list. Runs on a worker
 /// thread under the face-work lock, like the other store writers
 /// (re-clustering must not occupy the IPC thread).
-fn face_set_face_excluded(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_set_face_excluded(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let face_id = string_arg(args, 0);
   let excluded = args.get(1).and_then(Value::as_bool).unwrap_or(true);
   let Some(hub) = state.current_hub()? else {
@@ -652,19 +671,19 @@ fn find_face_person_id(index: &Value, face_id: &str) -> Option<String> {
   None
 }
 
-fn face_settings_updated(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_settings_updated(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let patch = required_arg(args, 0)?;
   state.update_face_settings(patch)?;
   face_model_status(window, state)
 }
 
-fn photo_settings_updated(_window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn photo_settings_updated(_window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let patch = required_arg(args, 0)?;
   state.update_photo_settings(patch)?;
   Ok(())
 }
 
-fn face_download_models(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_download_models(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let pack = string_arg(args, 0);
   if !crate::model_download::is_downloadable_pack(&pack) {
     return Err(format!("Unknown model pack: {pack}"));
@@ -680,7 +699,7 @@ fn face_download_models(window: &Window, state: &VhaState, args: &[Value]) -> Re
       &crate::face::face_models_root(),
       &cancel,
     );
-    let state = app.state::<VhaState>();
+    let state = app.state::<Arc<VhaState>>();
     state.finish_model_download();
     if let Err(error) = result {
       let stage = if error == "cancelled" { "cancelled" } else { "error" };
@@ -712,7 +731,7 @@ fn face_download_models(window: &Window, state: &VhaState, args: &[Value]) -> Re
   Ok(())
 }
 
-fn face_download_cancel(state: &VhaState) -> Result<(), String> {
+fn face_download_cancel(state: &Arc<VhaState>) -> Result<(), String> {
   state.cancel_model_download();
   Ok(())
 }
@@ -745,7 +764,7 @@ fn string_vec_arg(args: &[Value], index: usize) -> Vec<String> {
 /// is emitted exactly like the synchronous handlers did.
 fn run_face_edit(
   window: &Window,
-  state: &VhaState,
+  state: &Arc<VhaState>,
   edit: impl FnOnce(&mut face::FaceStore) + Send + 'static,
 ) -> Result<(), String> {
   let Some(hub) = state.current_hub()? else {
@@ -768,7 +787,7 @@ fn run_face_edit(
 /// path registry), then return the payload. Runs on a worker thread
 /// under the face-work lock: the full re-cluster plus per-person frame
 /// extraction must not occupy the IPC (main) thread.
-fn face_recluster(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_recluster(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let Some(hub) = state.current_hub()? else {
     return face_get_index(window, state);
   };
@@ -783,7 +802,7 @@ fn face_recluster(window: &Window, state: &VhaState, args: &[Value]) -> Result<(
     crate::face_infer::recluster_pass(&settings, &mut store);
     let registry = crate::face_infer::registry_for(&hub.input_dirs, &elements);
     if let Some(info) = crate::face_infer::attributes_pass(&settings, &mut store, &registry) {
-      let _ = app.state::<VhaState>().set_face_provider_info(info);
+      let _ = app.state::<Arc<VhaState>>().set_face_provider_info(info);
     }
     let _ = emit_to_angular(&window, "face-index-returning", vec![store.payload()]);
   });
@@ -802,7 +821,7 @@ fn elements_arg(args: &[Value], index: usize) -> Vec<Value> {
 /// that has no face data yet in the background, then recluster,
 /// recompute attributes, and broadcast face-index-updated — the same
 /// sequence the Electron face queue drains into.
-fn face_scan_request(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_scan_request(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let Some(hub) = state.current_hub()? else {
     return Ok(());
   };
@@ -838,7 +857,7 @@ fn face_scan_request(window: &Window, state: &VhaState, args: &[Value]) -> Resul
 /// return the payload.
 fn face_attributes_request(
   window: &Window,
-  state: &VhaState,
+  state: &Arc<VhaState>,
   args: &[Value],
 ) -> Result<(), String> {
   let Some(hub) = state.current_hub()? else {
@@ -852,7 +871,7 @@ fn face_attributes_request(
   std::thread::spawn(move || {
     let _sleep_guard = crate::sleep::SleepGuard::acquire();
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let state = app.state::<VhaState>();
+    let state = app.state::<Arc<VhaState>>();
     let mut store = face::hub_store(&hub.asset_folder, &settings);
     let registry = crate::face_infer::registry_for(&hub.input_dirs, &elements);
     if let Some(info) = crate::face_infer::attributes_pass(&settings, &mut store, &registry) {
@@ -863,7 +882,7 @@ fn face_attributes_request(
   Ok(())
 }
 
-fn face_rename_person(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_rename_person(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let person_id = string_arg(args, 0);
   let name = string_arg(args, 1).trim().to_string();
   run_face_edit(window, state, move |store| {
@@ -871,7 +890,7 @@ fn face_rename_person(window: &Window, state: &VhaState, args: &[Value]) -> Resu
   })
 }
 
-fn face_set_person_hidden(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_set_person_hidden(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let person_id = string_arg(args, 0);
   let hidden = args.get(1).and_then(Value::as_bool).unwrap_or(false);
   run_face_edit(window, state, move |store| {
@@ -879,14 +898,14 @@ fn face_set_person_hidden(window: &Window, state: &VhaState, args: &[Value]) -> 
   })
 }
 
-fn face_merge_persons(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_merge_persons(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let ids = string_vec_arg(args, 0);
   run_face_edit(window, state, move |store| {
     let _ = store.merge_persons(ids);
   })
 }
 
-fn face_split_person(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_split_person(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let person_id = string_arg(args, 0);
   let group_keys = string_vec_arg(args, 1);
   run_face_edit(window, state, move |store| {
@@ -894,7 +913,7 @@ fn face_split_person(window: &Window, state: &VhaState, args: &[Value]) -> Resul
   })
 }
 
-fn face_move_groups(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn face_move_groups(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let group_keys = string_vec_arg(args, 0);
   let target = args
     .get(1)
@@ -907,7 +926,7 @@ fn face_move_groups(window: &Window, state: &VhaState, args: &[Value]) -> Result
 
 fn face_set_person_representative(
   window: &Window,
-  state: &VhaState,
+  state: &Arc<VhaState>,
   args: &[Value],
 ) -> Result<(), String> {
   let person_id = string_arg(args, 0);
@@ -1067,7 +1086,7 @@ fn open_media_at_timestamp(window: &Window, args: &[Value]) -> Result<(), String
 /// Replace a video's thumbnail with a user-dropped image
 /// (replace-thumbnail in main-ipc.ts): letterboxed to the hub's
 /// screenshot size via ffmpeg, then `thumbnail-replaced` is emitted.
-fn replace_thumbnail(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn replace_thumbnail(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let incoming = path_arg(args, 0)?;
   let Some(item) = args.get(1) else {
     return Ok(());
@@ -1137,7 +1156,7 @@ fn open_with_default_app(path: &Path) -> Result<(), String> {
 /// Create and play a .pls playlist (please-create-playlist in
 /// main-ipc.ts): folders filtered out, written next to the settings
 /// file, then opened with the preferred player or the OS default.
-fn create_playlist(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn create_playlist(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let Some(playlist) = args.get(0).and_then(Value::as_array) else {
     return Ok(());
   };
@@ -1211,7 +1230,7 @@ fn create_playlist(window: &Window, state: &VhaState, args: &[Value]) -> Result<
 /// folders are swept, and only files named `<hash>.jpg|.mp4` whose
 /// hash is absent from the live element list. Emits
 /// `number-of-screenshots-deleted` with the count afterwards.
-fn clean_old_thumbnails(window: &Window, state: &VhaState, args: &[Value]) -> Result<(), String> {
+fn clean_old_thumbnails(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
   let Some(hub) = state.current_hub()? else {
     let _ = emit_to_angular(window, "number-of-screenshots-deleted", vec![Value::from(0)]);
     return Ok(());
@@ -1257,7 +1276,7 @@ fn clean_old_thumbnails(window: &Window, state: &VhaState, args: &[Value]) -> Re
   Ok(())
 }
 
-fn unsupported_channel(window: &Window, state: &VhaState, channel: &str) -> Result<(), String> {
+fn unsupported_channel(window: &Window, state: &Arc<VhaState>, channel: &str) -> Result<(), String> {
   let error = format!("IPC channel '{channel}' has not been ported to the Tauri backend yet");
   show_error(
     window,
@@ -1273,7 +1292,7 @@ fn unsupported_channel(window: &Window, state: &VhaState, channel: &str) -> Resu
 #[tauri::command]
 pub fn ipc_send(
   window: Window,
-  state: State<'_, VhaState>,
+  state: State<'_, Arc<VhaState>>,
   channel: String,
   args: Vec<Value>,
 ) -> Result<(), String> {

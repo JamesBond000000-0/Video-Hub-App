@@ -5208,6 +5208,8 @@ version = "0.1.0"
 dependencies = [
  "atomicwrites",
  "dirs 6.0.0",
+ "notify",
+ "notify-debouncer-mini",
  "serde_json",
  "windows-sys 0.59.0",
 ]

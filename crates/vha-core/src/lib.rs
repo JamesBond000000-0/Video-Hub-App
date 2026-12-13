@@ -8,4 +8,5 @@ pub mod hub;
 pub mod photo;
 pub mod settings;
 pub mod sleep;
+pub mod state;
 pub mod storage;

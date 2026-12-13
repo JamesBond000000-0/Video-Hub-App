@@ -1299,7 +1299,7 @@ pub fn scan_missing_pass(
   // cancel/hub switch invalidates it and the pass stops at the next
   // element boundary.
   use tauri::Manager;
-  let app_state = app.map(|handle| handle.state::<crate::state::VhaState>());
+  let app_state = app.map(|handle| handle.state::<Arc<crate::state::VhaState>>());
   let generation = app_state.as_ref().map(|state| state.background_generation());
   let total = elements.len();
 
@@ -1630,7 +1630,7 @@ pub fn finish_face_pass(
   }
   if let Some(info) = provider_info {
     let _ = app
-      .state::<crate::state::VhaState>()
+      .state::<Arc<crate::state::VhaState>>()
       .set_face_provider_info(info);
   }
   let _ = app.emit("face-index-updated", Value::Array(Vec::<Value>::new()));
@@ -1643,7 +1643,7 @@ pub fn finish_face_pass(
 /// Fire-and-forget: failures are logged, never propagated.
 pub fn auto_scan_hook(app: &tauri::AppHandle) {
   use tauri::Manager;
-  let state = app.state::<crate::state::VhaState>();
+  let state = app.state::<Arc<crate::state::VhaState>>();
   let Ok(settings) = state.face_settings() else {
     return;
   };

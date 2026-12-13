@@ -118,7 +118,7 @@ struct ProcessResult {
 }
 
 fn is_current(app: &AppHandle, generation: u64) -> bool {
-  app.state::<VhaState>().background_work_is_current(generation)
+  app.state::<Arc<VhaState>>().background_work_is_current(generation)
 }
 
 fn emit(app: &AppHandle, channel: &str, args: Vec<Value>) {
@@ -137,7 +137,7 @@ fn emit_job(app: &AppHandle, generation: u64, channel: &str, args: Vec<Value>) -
 
 fn report_job_error(app: &AppHandle, generation: u64, content: &str, details: &str) {
   let title = app
-    .state::<VhaState>()
+    .state::<Arc<VhaState>>()
     .system_message("error", "Error");
   emit_job(
     app,
@@ -214,7 +214,7 @@ fn run_process(
     kill_and_wait(&child);
     return Err("Media job was cancelled".to_string());
   }
-  let child_id = match app.state::<VhaState>().register_child(child.clone()) {
+  let child_id = match app.state::<Arc<VhaState>>().register_child(child.clone()) {
     Ok(child_id) => child_id,
     Err(error) => {
       kill_and_wait(&child);
@@ -267,7 +267,7 @@ fn run_process(
     })
   })();
 
-  app.state::<VhaState>().unregister_child(child_id);
+  app.state::<Arc<VhaState>>().unregister_child(child_id);
   outcome
 }
 
@@ -557,7 +557,7 @@ fn acceptable_extensions(app: &AppHandle) -> HashSet<String> {
     .iter()
     .map(|extension| extension.to_string())
     .collect();
-  if let Ok(additional) = app.state::<VhaState>().additional_extensions() {
+  if let Ok(additional) = app.state::<Arc<VhaState>>().additional_extensions() {
     extensions.extend(additional);
   }
   extensions
@@ -1061,12 +1061,12 @@ fn run_scan_pipeline(
   source_filter: Option<HashSet<u64>>,
 ) -> Result<(), String> {
   let current = app
-    .state::<VhaState>()
+    .state::<Arc<VhaState>>()
     .current_hub()?
     .ok_or_else(|| "No hub is currently open".to_string())?;
   let sources = source_map(&current);
   let mut import_extensions = acceptable_extensions(&app);
-  let photo_settings = app.state::<VhaState>().photo_settings()?;
+  let photo_settings = app.state::<Arc<VhaState>>().photo_settings()?;
   if crate::photo::photo_import_enabled(&photo_settings) {
     import_extensions.extend(
       crate::photo::PHOTO_EXTENSIONS
@@ -1172,10 +1172,10 @@ fn run_scan_pipeline(
         if !emit_job(&app, generation, "new-video-meta", vec![element.clone()]) {
           return Ok(());
         }
-        app.state::<VhaState>().add_known_path(video.full_path.clone())?;
+        app.state::<Arc<VhaState>>().add_known_path(video.full_path.clone())?;
         // Publish the element to the backend snapshot the face
         // auto-scan reads (the .vha2 on disk is only written later).
-        app.state::<VhaState>().record_media_element(element.clone())?;
+        app.state::<Arc<VhaState>>().record_media_element(element.clone())?;
         thumbnails.push(ExtractionItem {
           element,
           full_path: video.full_path,
@@ -1231,7 +1231,7 @@ pub fn spawn_scan(app: AppHandle, generation: u64, sources: Option<Vec<u64>>) {
 pub fn spawn_missing_thumbnails(app: AppHandle, generation: u64, images: Vec<Value>) {
   spawn_job(app, generation, move |app, generation| {
     let current = app
-      .state::<VhaState>()
+      .state::<Arc<VhaState>>()
       .current_hub()?
       .ok_or_else(|| "No hub is currently open".to_string())?;
     let sources = source_map(&current);

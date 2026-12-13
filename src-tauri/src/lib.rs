@@ -2,9 +2,10 @@ mod face_infer;
 mod ipc;
 mod media;
 mod model_download;
-mod state;
 
-pub use vha_core::{face, face_cluster, hub, photo, settings, sleep, storage};
+pub use vha_core::{face, face_cluster, hub, photo, settings, sleep, state, storage};
+
+use std::sync::Arc;
 
 use serde_json::Value;
 use state::VhaState;
@@ -25,8 +26,9 @@ pub fn run() {
     .plugin(tauri_plugin_window_state::Builder::default().build())
     .invoke_handler(tauri::generate_handler![ipc::ipc_send, ipc::get_launch_file])
     .setup(|app| {
-      let state = VhaState::new()
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+      let state = Arc::new(
+        VhaState::new().map_err(|error| -> Box<dyn std::error::Error> { error.into() })?,
+      );
       // A .vha2 passed on the command line (file association, manual launch)
       // wins over the hub restored from settings at startup.
       if let Some(path) = ipc::launch_file_from_args(&std::env::args().collect::<Vec<_>>()) {
@@ -51,7 +53,7 @@ pub fn run() {
     .on_window_event(|window, event| match event {
       WindowEvent::CloseRequested { api, .. } => {
         let needs_angular_save = window
-          .try_state::<VhaState>()
+          .try_state::<Arc<VhaState>>()
           .map(|state| state.frontend_ready() && !state.ready_to_quit())
           .unwrap_or(false);
 
