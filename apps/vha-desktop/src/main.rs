@@ -1,31 +1,36 @@
-//! Phase 2 Task 1 fork-gate prototype: minimal app proving the vendored
-//! dioxus-desktop close-veto patch (`DesktopService::set_on_close_handler`).
+//! Phase 2 Task 2 desktop shell: startup wiring (`VhaState` + event
+//! bridge channel supplied as LaunchBuilder contexts), the `vha-media`
+//! protocol registration stub (Task 3 replaces the 404 handler), and
+//! the App frame in `app.rs`.
 //!
-//! Trial flow: "Make dirty" + "Break save dir", then close (x) -> the veto
-//! handler tries to save, fails, records the error and vetoes, so the
-//! window stays visible. "Fix save dir", then close again -> the handler
-//! saves `spike-state.json`, clears dirty and proceeds, so the process
-//! exits. This binary is a gate prototype only; production save wiring
-//! replaces `save_marker` in Task 7.
+//! The Task 1 close-veto prototype is preserved here/in `app.rs`:
+//! `CloseSnapshot` + `save_marker` below are the snapshot/helpers the
+//! veto handler registered in `app.rs` uses. Task 6/7 replaces them
+//! with real close-state plumbing (`close_state.rs`).
 
-use dioxus::desktop::use_window;
-use dioxus::prelude::*;
+mod app;
+mod sink;
+
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use dioxus::prelude::*;
+use vha_core::state::VhaState;
+
 /// Shared close state read by the veto handler. The handler only ever
 /// touches this snapshot, never Dioxus Signals.
-struct CloseSnapshot {
-    dirty: bool,
-    save_dir: PathBuf,
-    last_error: Option<String>,
+pub(crate) struct CloseSnapshot {
+    pub(crate) dirty: bool,
+    pub(crate) save_dir: PathBuf,
+    pub(crate) last_error: Option<String>,
 }
 
-fn out_root() -> PathBuf {
+pub(crate) fn out_root() -> PathBuf {
     std::env::temp_dir().join("opencode").join("fork-gate-out")
 }
 
-fn good_save_dir() -> PathBuf {
+pub(crate) fn good_save_dir() -> PathBuf {
     out_root()
 }
 
@@ -35,11 +40,11 @@ fn blocker_file() -> PathBuf {
     out_root().join("fork-gate-blocker")
 }
 
-fn broken_save_dir() -> PathBuf {
+pub(crate) fn broken_save_dir() -> PathBuf {
     blocker_file().join("sub")
 }
 
-fn ensure_blocker_file() {
+pub(crate) fn ensure_blocker_file() {
     let root = out_root();
     let _ = std::fs::create_dir_all(&root);
     let blocker = blocker_file();
@@ -50,14 +55,14 @@ fn ensure_blocker_file() {
 
 /// Minimal prototype save (Task 7 replaces this with the core save path):
 /// create the directory and write the marker the gate trials check for.
-fn save_marker(dir: &std::path::Path) -> Result<(), String> {
+pub(crate) fn save_marker(dir: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let dest = dir.join("spike-state.json");
     std::fs::write(&dest, "fork-gate-close-save")
         .map_err(|e| format!("write {}: {e}", dest.display()))
 }
 
-fn snapshot_status(snap: &CloseSnapshot) -> String {
+pub(crate) fn snapshot_status(snap: &CloseSnapshot) -> String {
     match &snap.last_error {
         Some(e) => format!(
             "dirty={} save_dir={} close error: {e}",
@@ -72,114 +77,61 @@ fn snapshot_status(snap: &CloseSnapshot) -> String {
     }
 }
 
+/// `vha-media` protocol handler stub (Task 2): registration only; every
+/// request is a 404 until Task 3 wires the real hub-media resolution.
+fn media_protocol_stub(
+    _id: dioxus::desktop::wry::WebViewId,
+    _request: dioxus::desktop::wry::http::Request<Vec<u8>>,
+) -> dioxus::desktop::wry::http::Response<Cow<'static, [u8]>> {
+    dioxus::desktop::wry::http::Response::builder()
+        .status(404)
+        .header("Content-Type", "text/plain")
+        .body(Cow::Borrowed(&b"vha-media not implemented yet"[..]))
+        .unwrap_or_else(|_| {
+            dioxus::desktop::wry::http::Response::builder()
+                .status(500)
+                .body(Cow::Borrowed(&b"response build failed"[..]))
+                .unwrap()
+        })
+}
+
 fn main() {
     ensure_blocker_file();
+
+    // Shared core state. Failure before launch is fatal: log and exit
+    // nonzero instead of panicking into a blank window.
+    let state = match VhaState::new() {
+        Ok(state) => Arc::new(state),
+        Err(error) => {
+            eprintln!("vha-desktop: failed to create VhaState: {error}");
+            std::process::exit(1);
+        }
+    };
+
+    // Event bridge: core threads emit into the unbounded channel; the
+    // App's recv loop takes the receiver out of this slot once.
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<sink::EventMessage>();
+    let channel_sink = Arc::new(sink::ChannelSink::new(tx));
+    let event_sink: Arc<dyn vha_core::EventSink> = channel_sink.clone();
+    let rx_slot: sink::EventReceiverSlot = Arc::new(Mutex::new(Some(rx)));
+
+    // No-op asset access is provided for later tasks' handler calls;
+    // the media protocol (Task 3) resolves only the open hub itself.
+    let asset_access: Arc<dyn vha_core::AssetAccess> =
+        Arc::new(sink::NoopAssetAccess);
+
     dioxus::LaunchBuilder::new()
+        .with_context(state)
+        .with_context(event_sink)
+        .with_context(asset_access)
+        .with_context(rx_slot)
         .with_cfg(desktop! {
             dioxus::desktop::Config::new()
                 .with_window(
                     dioxus::desktop::tao::window::WindowBuilder::new()
-                        .with_title("VHA Fork Gate Prototype"),
+                        .with_title("Video Hub App 3"),
                 )
+                .with_custom_protocol("vha-media", media_protocol_stub)
         })
-        .launch(App);
-}
-
-#[component]
-fn App() -> Element {
-    let snapshot = use_hook(|| {
-        Arc::new(Mutex::new(CloseSnapshot {
-            dirty: false,
-            save_dir: good_save_dir(),
-            last_error: None,
-        }))
-    });
-    let mut status = use_signal(String::new);
-    let desktop = use_window();
-
-    // Register the close-veto handler once. It captures an Arc clone of
-    // the snapshot and never touches Dioxus Signals.
-    let handler_snapshot = snapshot.clone();
-    let desktop_for_handler = desktop.clone();
-    use_hook(move || {
-        desktop_for_handler.set_on_close_handler(move || {
-            let mut snap = handler_snapshot.lock().unwrap();
-            if !snap.dirty {
-                return true;
-            }
-            match save_marker(&snap.save_dir) {
-                Ok(()) => {
-                    snap.dirty = false;
-                    snap.last_error = None;
-                    true
-                }
-                Err(e) => {
-                    snap.last_error = Some(e);
-                    false
-                }
-            }
-        });
-    });
-
-    // Reflect snapshot changes in the status Signal. The veto handler
-    // above never touches Signals; this watcher (200 ms poll) copies a
-    // newly recorded close error into the status text. A watcher is
-    // needed because during the gate's 3 s no-input idle there is no
-    // render trigger that would otherwise paint the recorded error.
-    let watcher_snapshot = snapshot.clone();
-    use_future(move || {
-        let watcher_snapshot = watcher_snapshot.clone();
-        async move {
-            let mut last_seen: Option<String> = None;
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                let current = watcher_snapshot.lock().unwrap().last_error.clone();
-                if current != last_seen {
-                    if let Some(e) = &current {
-                        status.set(format!("close error: {e}"));
-                    }
-                    last_seen = current;
-                }
-            }
-        }
-    });
-
-    let make_dirty_snapshot = snapshot.clone();
-    let break_snapshot = snapshot.clone();
-    let fix_snapshot = snapshot.clone();
-
-    let status_now = status.read().clone();
-
-    rsx! {
-        div {
-            h1 { "VHA Fork Gate Prototype" }
-            p { "status: {status_now}" }
-            button {
-                onclick: move |_| {
-                    let mut snap = make_dirty_snapshot.lock().unwrap();
-                    snap.dirty = true;
-                    snap.last_error = None;
-                    status.set(snapshot_status(&snap));
-                },
-                "Make dirty"
-            }
-            button {
-                onclick: move |_| {
-                    ensure_blocker_file();
-                    let mut snap = break_snapshot.lock().unwrap();
-                    snap.save_dir = broken_save_dir();
-                    status.set(snapshot_status(&snap));
-                },
-                "Break save dir"
-            }
-            button {
-                onclick: move |_| {
-                    let mut snap = fix_snapshot.lock().unwrap();
-                    snap.save_dir = good_save_dir();
-                    status.set(snapshot_status(&snap));
-                },
-                "Fix save dir"
-            }
-        }
-    }
+        .launch(app::App);
 }
