@@ -1,6 +1,6 @@
 //! Phase 2 Task 2 desktop shell: startup wiring (`VhaState` + event
 //! bridge channel supplied as LaunchBuilder contexts), the `vha-media`
-//! protocol registration stub (Task 3 replaces the 404 handler), and
+//! protocol registration (real handler in `protocol.rs`, Task 3), and
 //! the App frame in `app.rs`.
 //!
 //! The Task 1 close-veto prototype is preserved here/in `app.rs`:
@@ -9,9 +9,9 @@
 //! with real close-state plumbing (`close_state.rs`).
 
 mod app;
+mod protocol;
 mod sink;
 
-use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -77,24 +77,6 @@ pub(crate) fn snapshot_status(snap: &CloseSnapshot) -> String {
     }
 }
 
-/// `vha-media` protocol handler stub (Task 2): registration only; every
-/// request is a 404 until Task 3 wires the real hub-media resolution.
-fn media_protocol_stub(
-    _id: dioxus::desktop::wry::WebViewId,
-    _request: dioxus::desktop::wry::http::Request<Vec<u8>>,
-) -> dioxus::desktop::wry::http::Response<Cow<'static, [u8]>> {
-    dioxus::desktop::wry::http::Response::builder()
-        .status(404)
-        .header("Content-Type", "text/plain")
-        .body(Cow::Borrowed(&b"vha-media not implemented yet"[..]))
-        .unwrap_or_else(|_| {
-            dioxus::desktop::wry::http::Response::builder()
-                .status(500)
-                .body(Cow::Borrowed(&b"response build failed"[..]))
-                .unwrap()
-        })
-}
-
 fn main() {
     ensure_blocker_file();
 
@@ -116,9 +98,13 @@ fn main() {
     let rx_slot: sink::EventReceiverSlot = Arc::new(Mutex::new(Some(rx)));
 
     // No-op asset access is provided for later tasks' handler calls;
-    // the media protocol (Task 3) resolves only the open hub itself.
+    // the media protocol resolves only the open hub itself.
     let asset_access: Arc<dyn vha_core::AssetAccess> =
         Arc::new(sink::NoopAssetAccess);
+
+    // The `vha-media` protocol handler captures its own clone of the
+    // shared state and reads the currently open hub at request time.
+    let media_state = state.clone();
 
     dioxus::LaunchBuilder::new()
         .with_context(state)
@@ -131,7 +117,7 @@ fn main() {
                     dioxus::desktop::tao::window::WindowBuilder::new()
                         .with_title("Video Hub App 3"),
                 )
-                .with_custom_protocol("vha-media", media_protocol_stub)
+                .with_custom_protocol("vha-media", protocol::media_handler(media_state))
         })
         .launch(app::App);
 }

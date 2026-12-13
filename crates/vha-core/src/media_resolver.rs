@@ -4,11 +4,14 @@ use crate::state::VhaState;
 
 /// Split a hub-media request URI into media segments.
 ///
-/// Accepts both URL shapes a webview surfaces:
-/// - Windows/WebView2: `http://spikemedia.<kind>/<file>` — the kind arrives
-///   in the host suffix (host is `spikemedia.<kind>`), so `spikemedia` is
-///   dropped and the remaining host parts become leading segments.
-/// - Normal: `spikemedia://<kind>/<file>` — the kind is the host itself.
+/// Scheme-agnostic: accepts both URL shapes a webview surfaces for any
+/// scheme name (e.g. `spikemedia`, `vha-media`):
+/// - Windows/WebView2: `http://<scheme>.<kind>/<file>` — the kind arrives
+///   in the host suffix (host is `<scheme>.<kind>`), so when the host
+///   contains a `.`, ONLY the first dot-label (the scheme) is dropped and
+///   the remaining host labels become leading segments.
+/// - Normal: `<scheme>://<kind>/<file>` — the host has no dot and is the
+///   kind segment itself.
 ///
 /// Path parts follow, with empty parts (leading/trailing/duplicate `/`)
 /// dropped. Segments are kept verbatim: percent-escapes are never decoded
@@ -18,10 +21,16 @@ use crate::state::VhaState;
 pub fn parse_media_segments(host: Option<&str>, path: &str) -> Vec<String> {
   let mut segments: Vec<String> = Vec::new();
   if let Some(host) = host {
-    for part in host.split('.') {
-      if part != "spikemedia" && !part.is_empty() {
-        segments.push(part.to_string());
-      }
+    if host.contains('.') {
+      segments.extend(
+        host
+          .split('.')
+          .skip(1)
+          .filter(|part| !part.is_empty())
+          .map(|part| part.to_string()),
+      );
+    } else if !host.is_empty() {
+      segments.push(host.to_string());
     }
   }
   segments.extend(
@@ -34,18 +43,17 @@ pub fn parse_media_segments(host: Option<&str>, path: &str) -> Vec<String> {
   segments
 }
 
-/// Resolve hub-media `segments` (`[<kind>, "<hash>.jpg"]`) under `asset_dir`
-/// to `<asset_dir>/<kind>/<hash>.jpg`.
+/// Resolve hub-media `segments` (`[<kind>, "<hash>.<ext>"]`) under
+/// `asset_dir` to `<asset_dir>/<kind>/<hash>.<ext>`.
 ///
 /// Single entry point for the production hub-media path: requires exactly
-/// 2 segments, an allowlisted kind, and a `.jpg` extension, then delegates
-/// hash validation and lexical + canonical (junction/symlink) containment
-/// to `resolve_media`. Segments are not percent-decoded.
+/// 2 segments, an allowlisted kind, and an accepted extension, then
+/// delegates hash validation and lexical + canonical (junction/symlink)
+/// containment to `resolve_media`. Segments are not percent-decoded.
 ///
-/// JPEG-only scope: serving clips/mp4 bytes needs HTTP Range handling,
-/// which is a Phase 2 shell design item. This resolver must not be ported
-/// verbatim for video bytes — a future video entry point must resolve the
-/// path the same way but serve the file through a Range-capable reader.
+/// Extensions: `.jpg` for every kind (clips posters included); `.mp4`
+/// only for `clips` (video previews — the shell serves them through a
+/// Range-capable reader). Any other kind/extension combination is an Err.
 pub fn resolve_hub_media(asset_dir: &Path, segments: &[String]) -> Result<PathBuf, String> {
   if segments.len() != 2 {
     return Err(format!("expected 2 media segments, got {}", segments.len()));
@@ -54,10 +62,17 @@ pub fn resolve_hub_media(asset_dir: &Path, segments: &[String]) -> Result<PathBu
   if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
     return Err(format!("unknown media kind: {kind}"));
   }
-  let Some(hash) = segments[1].strip_suffix(".jpg") else {
+  let (hash, ext) = if let Some(hash) = segments[1].strip_suffix(".jpg") {
+    (hash, ".jpg")
+  } else if kind == "clips" {
+    match segments[1].strip_suffix(".mp4") {
+      Some(hash) => (hash, ".mp4"),
+      None => return Err("expected .jpg or .mp4".to_string()),
+    }
+  } else {
     return Err("expected .jpg".to_string());
   };
-  resolve_media(asset_dir, kind, hash)
+  resolve_media(asset_dir, kind, hash, ext)
 }
 
 /// Resolve hub-media `segments` under the currently open hub's
@@ -74,10 +89,12 @@ pub fn current_hub_media(state: &VhaState, segments: &[String]) -> Result<PathBu
   resolve_hub_media(&hub.asset_folder, segments)
 }
 
-/// Resolve `<asset_dir>/<kind>/<hash>.jpg`, rejecting any hash/kind that
-/// would escape `asset_dir`.
-fn resolve_media(asset_dir: &Path, kind: &str, hash: &str) -> Result<PathBuf, String> {
-  resolve_with_canonicalizer(asset_dir, kind, hash, &|path| {
+/// Resolve `<asset_dir>/<kind>/<hash><ext>`, rejecting any hash/kind that
+/// would escape `asset_dir`. `ext` is a caller-validated literal (`.jpg`
+/// or, for clips, `.mp4` — see [`resolve_hub_media`]); it is never taken
+/// verbatim from raw URL segments.
+fn resolve_media(asset_dir: &Path, kind: &str, hash: &str, ext: &str) -> Result<PathBuf, String> {
+  resolve_with_canonicalizer(asset_dir, kind, hash, ext, &|path| {
     std::fs::canonicalize(path)
   })
 }
@@ -92,6 +109,7 @@ fn resolve_with_canonicalizer(
   asset_dir: &Path,
   kind: &str,
   hash: &str,
+  ext: &str,
   canonicalize: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
 ) -> Result<PathBuf, String> {
   if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
@@ -106,7 +124,7 @@ fn resolve_with_canonicalizer(
     return Err(format!("invalid media hash: {hash}"));
   }
   let base = normalize_lexically(asset_dir);
-  let candidate = normalize_lexically(&base.join(kind).join(format!("{hash}.jpg")));
+  let candidate = normalize_lexically(&base.join(kind).join(format!("{hash}{ext}")));
   if !candidate.starts_with(&base) {
     return Err(format!("media path escapes asset dir: {}", candidate.display()));
   }
@@ -169,6 +187,64 @@ mod tests {
     let expected = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
     assert_eq!(windows_form, expected);
     assert_eq!(normal_form, expected);
+  }
+
+  #[test]
+  fn parse_media_segments_scheme_agnostic_both_forms() {
+    // Phase 2 Task 3: the parser must not hardcode the literal scheme.
+    // For any scheme name, the Windows form `http://<scheme>.<kind>/<file>`
+    // (host `<scheme>.<kind>`) and the normal form `<scheme>://<kind>/<file>`
+    // (host `<kind>`) must yield the same segment list.
+    let expected = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+    for scheme in ["spikemedia", "vha-media", "myscheme"] {
+      let windows_host = format!("{scheme}.thumbnails");
+      let windows_form = parse_media_segments(Some(&windows_host), "/abc123.jpg");
+      assert_eq!(windows_form, expected, "scheme={scheme} windows form");
+    }
+    let normal_form = parse_media_segments(Some("thumbnails"), "/abc123.jpg");
+    assert_eq!(normal_form, expected);
+    // A dotted host drops ONLY the first label (the scheme); a dotless
+    // host is the kind itself.
+    assert_eq!(
+      parse_media_segments(Some("vha-media.clips"), "/abc123.mp4"),
+      vec!["clips".to_string(), "abc123.mp4".to_string()]
+    );
+    assert_eq!(
+      parse_media_segments(Some("clips"), "/abc123.mp4"),
+      vec!["clips".to_string(), "abc123.mp4".to_string()]
+    );
+  }
+
+  #[test]
+  fn resolve_hub_media_resolves_clips_mp4_and_jpg() {
+    // Clips posters stay .jpg; clips video previews resolve .mp4 under
+    // <asset>/clips/<hash>.mp4 (extension preserved). Purely lexical:
+    // the asset dir does not exist.
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    let mp4_segments = vec!["clips".to_string(), "abc123.mp4".to_string()];
+    assert_eq!(
+      resolve_hub_media(&asset_dir, &mp4_segments),
+      Ok(asset_dir.join("clips").join("abc123.mp4"))
+    );
+    let jpg_segments = vec!["clips".to_string(), "abc123.jpg".to_string()];
+    assert_eq!(
+      resolve_hub_media(&asset_dir, &jpg_segments),
+      Ok(asset_dir.join("clips").join("abc123.jpg"))
+    );
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_mp4_for_thumbnail_kinds() {
+    // .mp4 is clips-only: thumbnails/filmstrips/previews remain .jpg-only.
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    for kind in ["thumbnails", "filmstrips", "previews"] {
+      let segments = vec![kind.to_string(), "abc123.mp4".to_string()];
+      let result = resolve_hub_media(&asset_dir, &segments);
+      assert!(
+        result.is_err(),
+        "{kind} .mp4 must be rejected: {result:?}"
+      );
+    }
   }
 
   #[test]
@@ -264,7 +340,7 @@ mod tests {
     let fail_all = |_: &Path| -> std::io::Result<PathBuf> {
       Err(std::io::Error::other("injected canonicalize failure"))
     };
-    let base_result = resolve_with_canonicalizer(&base, "thumbnails", "abc123", &fail_all);
+    let base_result = resolve_with_canonicalizer(&base, "thumbnails", "abc123", ".jpg", &fail_all);
 
     let fail_candidate = |path: &Path| -> std::io::Result<PathBuf> {
       if path == candidate {
@@ -274,7 +350,7 @@ mod tests {
       }
     };
     let candidate_result =
-      resolve_with_canonicalizer(&base, "thumbnails", "abc123", &fail_candidate);
+      resolve_with_canonicalizer(&base, "thumbnails", "abc123", ".jpg", &fail_candidate);
 
     let _ = std::fs::remove_dir_all(&root);
     assert!(
