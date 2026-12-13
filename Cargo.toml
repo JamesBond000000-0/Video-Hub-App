@@ -1,3 +1,4 @@
 [workspace]
 members = ["crates/vha-core", "src-tauri"]
+exclude = ["tools/dioxus-spike"]
 resolver = "3"
