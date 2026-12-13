@@ -10,7 +10,21 @@
 //! verbatim. Those deferred blocks are intentionally not edited
 //! here; their keys are preserved untouched.
 //!
-//! Deferred with reasons (recorded): face/photo settings blocks and
+//! Face settings ARE included (Phase 3 Slice 2): they follow the
+//! spec's whole-object patch flow instead of the settings.json path
+//! — `with_face_defaults(current)` with the edited key replaced goes
+//! to core `face_settings_updated` first, then the same object is
+//! merged into the hub object's `faceSettings` and saved through
+//! `save_hub_object`. The UI reads the current values from core
+//! state (`VhaState::face_settings()`, seeded from the hub object at
+//! hub open), so — exactly like the settings.json controlled-input
+//! pattern — a failed core patch leaves the displayed value at the
+//! last-saved one, while a failed hub save leaves the core patch
+//! standing and only notes `face settings not saved: {error}` in
+//! the status line (the hub snapshot keeps the merged object dirty
+//! for the close-save retry, mirroring the watch-toggle flow).
+//!
+//! Deferred with reasons (recorded): the photo settings block and
 //! shortcuts editing (no MVP consumer), remote server settings,
 //! resetSettings, vhaFileHistory editing, and applying the selected
 //! language's translations (Phase 3 i18n; the dropdown only persists
@@ -123,6 +137,211 @@ pub fn is_dark_mode(settings: &Value) -> bool {
         .pointer("/buttonSettings/darkMode/toggled")
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+/// `showPersonsSidebar` gate (`buttonSettings.showPersonsSidebar.toggled`):
+/// default true when absent (the sidebar was introduced opt-out).
+pub fn is_show_persons_sidebar(settings: &Value) -> bool {
+    settings
+        .pointer("/buttonSettings/showPersonsSidebar/toggled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Set `buttonSettings.showPersonsSidebar.toggled`, preserving
+/// sibling keys of both `buttonSettings` and the toggle object
+/// (mirrors [`set_dark_mode`]).
+pub fn set_show_persons_sidebar(settings: &mut Value, toggled: bool) {
+    let buttons = child_object_mut(settings, "buttonSettings");
+    let toggle = buttons
+        .entry("showPersonsSidebar".to_string())
+        .or_insert_with(|| json!({}));
+    if !toggle.is_object() {
+        *toggle = json!({});
+    }
+    toggle
+        .as_object_mut()
+        .expect("object ensured above")
+        .insert("toggled".to_string(), Value::Bool(toggled));
+}
+
+/// Clustering-threshold clamp/round (Angular `changeFaceThreshold`):
+/// round to 2dp, then clamp into 0.1–0.9. Callers gate non-finite
+/// input first ([`parse_cluster_threshold`]).
+pub fn clamp_cluster_threshold(value: f64) -> f64 {
+    let rounded = (value * 100.0).round() / 100.0;
+    rounded.clamp(0.1, 0.9)
+}
+
+/// Parse a threshold number-input value: the clamped/rounded f64
+/// when the text parses to a finite number, else `None` (Angular
+/// ignores a NaN parse — no edit is emitted and the controlled
+/// input keeps showing the current value).
+pub fn parse_cluster_threshold(text: &str) -> Option<f64> {
+    let value: f64 = text.trim().parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(clamp_cluster_threshold(value))
+}
+
+/// Whole-object face-settings patch (spec amendment): the current
+/// settings filled with the core defaults
+/// (`persons::with_face_defaults`, which also preserves extra keys),
+/// with the single edited `key` replaced by `value`.
+pub fn face_settings_patch(current: &Value, key: &str, value: Value) -> Value {
+    let mut patch = crate::persons::with_face_defaults(current);
+    if let Some(object) = patch.as_object_mut() {
+        object.insert(key.to_string(), value);
+    }
+    patch
+}
+
+/// Whether a committed face-settings patch must also trigger a
+/// recluster (Angular `onFaceSettingsChanged` snapshot compare):
+/// the cluster threshold or the attributes toggle actually changed
+/// (previous-value snapshot), face recognition is enabled in the
+/// new object, and the index is not model-mismatched (the Persons
+/// screen gates its Recluster button on mismatch too — a core
+/// scan-family pass on mismatch would reset face data, so the
+/// auto-trigger must not bypass that gate).
+pub fn face_edit_needs_recluster(
+    previous_threshold: f64,
+    previous_attributes_enabled: bool,
+    patch: &Value,
+    model_mismatch: bool,
+) -> bool {
+    if model_mismatch {
+        return false;
+    }
+    let enabled = patch
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !enabled {
+        return false;
+    }
+    let threshold = patch
+        .get("clusterThreshold")
+        .and_then(Value::as_f64)
+        .unwrap_or(previous_threshold);
+    let attributes_enabled = patch
+        .get("attributesEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(previous_attributes_enabled);
+    threshold != previous_threshold || attributes_enabled != previous_attributes_enabled
+}
+
+/// Normalized model pack for display/download (`quality` for
+/// anything unrecognized, mirroring core `pack_name`).
+pub fn normalize_face_pack(pack: &str) -> &str {
+    match pack {
+        "quality" | "light" | "lvface" => pack,
+        _ => "quality",
+    }
+}
+
+/// Approximate pack download size shown on the download button
+/// (Angular `downloadSizeLabel`).
+pub fn face_download_size_label(pack: &str) -> &'static str {
+    match normalize_face_pack(pack) {
+        "light" => "~15 MB",
+        "lvface" => "~77 MB + detector",
+        _ => "~289 MB",
+    }
+}
+
+/// Download percentage: 0 when the total is unknown (0), capped at
+/// 100 (Angular `downloadPercent`).
+pub fn face_download_percent(received: u64, total: u64) -> u64 {
+    if total == 0 {
+        return 0;
+    }
+    ((received as f64 / total as f64) * 100.0).floor().min(100.0) as u64
+}
+
+/// Download progress text: received/total in MB with one decimal,
+/// or just the received MB while the total is unknown (Angular
+/// `downloadProgressText`).
+pub fn face_download_progress_text(received: u64, total: u64) -> String {
+    let received_mb = received as f64 / 1048576.0;
+    if total > 0 {
+        format!("{received_mb:.1} / {:.1} MB", total as f64 / 1048576.0)
+    } else {
+        format!("{received_mb:.1} MB")
+    }
+}
+
+/// The `stage` field of a download-progress payload ("" for
+/// Null/missing/non-string).
+pub fn face_download_stage(payload: &Value) -> &str {
+    payload
+        .get("stage")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// Whether a download stage means work is running (`downloading`
+/// or `extracting`; Angular `downloadInProgress`).
+pub fn face_download_is_in_progress(stage: &str) -> bool {
+    matches!(stage, "downloading" | "extracting")
+}
+
+/// Whether a download stage is terminal (`done`/`error`/`cancelled`
+/// stay visible ~6s, then auto-clear — spec amendment).
+pub fn face_download_is_terminal(stage: &str) -> bool {
+    matches!(stage, "done" | "error" | "cancelled")
+}
+
+fn download_u64(payload: &Value, key: &str) -> u64 {
+    match payload.get(key) {
+        Some(number) => number
+            .as_u64()
+            .unwrap_or_else(|| number.as_f64().map(|f| f as u64).unwrap_or(0)),
+        None => 0,
+    }
+}
+
+/// Identity fingerprint of one download-progress payload
+/// `(pack, stage, received, total, message)`, or `None` for
+/// non-object payloads / a missing stage. The auto-clear sleeper
+/// compares fingerprints so it can never clear a NEWER progress
+/// payload that replaced the terminal one it was armed for.
+pub fn face_download_fingerprint(
+    payload: &Value,
+) -> Option<(String, String, u64, u64, String)> {
+    let _ = payload.as_object()?;
+    let stage = face_download_stage(payload);
+    if stage.is_empty() {
+        return None;
+    }
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Some((
+        text("pack"),
+        stage.to_string(),
+        download_u64(payload, "received"),
+        download_u64(payload, "total"),
+        text("message"),
+    ))
+}
+
+/// Auto-clear guard for an armed terminal-download sleeper: clear
+/// only when the generation is unchanged (no newer progress of any
+/// kind arrived since arming) and the current payload still has
+/// the armed fingerprint.
+pub fn should_clear_face_download(
+    armed_generation: u64,
+    current_generation: u64,
+    armed: &Option<(String, String, u64, u64, String)>,
+    current: &Option<(String, String, u64, u64, String)>,
+) -> bool {
+    armed_generation == current_generation && armed.is_some() && armed == current
 }
 
 /// Hub-pointer upkeep (Angular home.component.ts:779-783): record
@@ -358,6 +577,122 @@ fn commit_wizard_edit<S, W>(
     }
 }
 
+/// Commit one `showPersonsSidebar` toggle (settings.json path):
+/// same save-on-change shape as [`commit_edit`], plus the
+/// belt-and-suspenders clear of the App-owned person filter when
+/// the toggle goes OFF — the sidebar that normally offers the
+/// clear affordance disappears with the gate, so an invisible
+/// active filter must not strand the narrowed grid (the Home
+/// toolbar clear chip, shown whenever a filter is active, is the
+/// second mechanism). The filter clears only on a successful save:
+/// a failed save reverts the controlled checkbox to on.
+fn commit_show_persons_sidebar(
+    snapshot: &SharedSnapshot,
+    state: &SharedState,
+    settings: &mut Signal<Value>,
+    error_dialog: &mut Signal<Option<ErrorDialog>>,
+    status_note: &mut Signal<String>,
+    face_person_filter: &mut Signal<String>,
+    toggled: bool,
+) {
+    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
+        set_show_persons_sidebar(s, toggled)
+    }) {
+        Ok(merged) => {
+            if *settings.read() != merged {
+                settings.set(merged);
+            }
+            if !toggled {
+                face_person_filter.set(String::new());
+            }
+        }
+        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
+    }
+}
+
+/// Commit one face-settings edit (whole-object patch flow):
+/// build `with_face_defaults(current core settings)` with `key`
+/// replaced, send it to core `face_settings_updated` FIRST, then
+/// merge the same object into the hub object's `faceSettings` and
+/// save immediately via `save_hub_object` (the watch-toggle
+/// snapshot pattern). Failure handling follows the local
+/// conventions: a failed core patch changes nothing (the UI reads
+/// core state, so the controlled input reverts) and only notes the
+/// status; a failed hub save likewise only notes
+/// `face settings not saved: {error}` — the core patch stands
+/// (next hub open re-seeds from disk) and the snapshot keeps the
+/// merged hub dirty for the close-save retry. A threshold/
+/// attributes change while enabled (previous-value snapshot,
+/// updated here on every successful core patch) additionally
+/// emits `face_recluster` with the hub images verbatim.
+fn commit_face_edit(
+    state: &SharedState,
+    snapshot: &SharedSnapshot,
+    sink: &Arc<dyn vha_core::EventSink>,
+    hub_object: &mut Signal<Option<Value>>,
+    status_note: &mut Signal<String>,
+    previous: &mut Signal<(f64, bool)>,
+    key: &str,
+    value: Value,
+    model_mismatch: bool,
+) {
+    let current = state
+        .0
+        .face_settings()
+        .unwrap_or_else(|_| Value::Null);
+    let patch = face_settings_patch(&current, key, value);
+    let (previous_threshold, previous_attributes) = *previous.read();
+    if let Err(error) =
+        vha_core::handlers::face_settings_updated(&state.0, sink, vec![patch.clone()])
+    {
+        status_note.set(format!("face settings not saved: {error}"));
+        return;
+    }
+    let needs_recluster = face_edit_needs_recluster(
+        previous_threshold,
+        previous_attributes,
+        &patch,
+        model_mismatch,
+    );
+    let new_threshold = patch
+        .get("clusterThreshold")
+        .and_then(Value::as_f64)
+        .unwrap_or(previous_threshold);
+    let new_attributes = patch
+        .get("attributesEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(previous_attributes);
+    previous.set((new_threshold, new_attributes));
+
+    // Merge the same object into the hub snapshot object + save.
+    // The hub-object Signal updates before the save attempt
+    // (watch-toggle pattern); on failure the merged object stays
+    // in the snapshot dirty for the close-save retry.
+    let mut hub = hub_object.read().clone();
+    if let Some(hub_value) = hub.as_mut() {
+        if !hub_value.is_object() {
+            *hub_value = json!({});
+        }
+        if let Some(object) = hub_value.as_object_mut() {
+            object.insert("faceSettings".to_string(), patch.clone());
+        }
+        let saved_hub = hub_value.clone();
+        hub_object.set(Some(saved_hub.clone()));
+        if let Err(error) = save_hub_object(&snapshot.0, &saved_hub) {
+            status_note.set(format!("face settings not saved: {error}"));
+        }
+    }
+
+    if needs_recluster {
+        let images = hub
+            .as_ref()
+            .and_then(|hub_value| hub_value.get("images"))
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let _ = vha_core::handlers::face_recluster(&state.0, sink, vec![images]);
+    }
+}
+
 /// Settings screen. All controls are disabled (and the load error
 /// is shown) when the startup settings load failed — saving is
 /// blocked in that state, see `close_state::save_settings_edit`.
@@ -368,6 +703,18 @@ pub fn SettingsView(
     settings: Signal<Value>,
     wizard: Signal<WizardOptions>,
     hub_object: Signal<Option<Value>>,
+    /// Last `face-model-status-returning` payload (App-owned;
+    /// `Value::Null` while unknown).
+    face_model_status: Signal<Value>,
+    /// Last `face-download-progress` payload (App-owned).
+    face_download: Signal<Value>,
+    /// Last slim `face-index-returning` payload (App-owned): the
+    /// model-mismatch note and the stats line read it RAW.
+    face_index: Signal<Value>,
+    /// App-owned home person filter; cleared when the
+    /// `showPersonsSidebar` toggle goes off (see
+    /// `commit_show_persons_sidebar`).
+    face_person_filter: Signal<String>,
     load_failed: bool,
     load_error: String,
     state: SharedState,
@@ -381,6 +728,8 @@ pub fn SettingsView(
     let mut error_dialog = error_dialog;
     let mut status_note = status_note;
     let mut hub_object = hub_object;
+    let mut face_download = face_download;
+    let mut face_person_filter = face_person_filter;
 
     let settings_now = settings.read().clone();
     let wizard_now = wizard.read().clone();
@@ -401,6 +750,244 @@ pub fn SettingsView(
         .as_ref()
         .map(input_dir_rows)
         .unwrap_or_default();
+
+    // --- Face settings section state (Phase 3 Slice 2, Task 6) ---
+    // Current values read from core state (seeded from the hub
+    // object at hub open, updated by every `face_settings_updated`),
+    // defaults-filled for display. Model status / download progress
+    // / slim index come from the App-owned Signals (Null = unknown).
+    let face_now = crate::persons::with_face_defaults(
+        &state.0.face_settings().unwrap_or(Value::Null),
+    );
+    let face_bool = |key: &str| {
+        face_now
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    let face_enabled = face_bool("enabled");
+    let face_auto_scan = face_now
+        .get("autoScanNew")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let face_attributes = face_bool("attributesEnabled");
+    let face_pack_raw = face_now
+        .get("modelPack")
+        .and_then(Value::as_str)
+        .unwrap_or("quality");
+    // &'static literals (not borrows of `face_now`): the download
+    // handler captures the pack in a 'static closure.
+    let face_pack: &'static str = match face_pack_raw {
+        "light" => "light",
+        "lvface" => "lvface",
+        _ => "quality",
+    };
+    let face_provider_raw = face_now
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    let face_provider: &'static str = match face_provider_raw {
+        "cuda" => "cuda",
+        "directml" => "directml",
+        "coreml" => "coreml",
+        "cpu" => "cpu",
+        _ => "auto",
+    };
+    let face_threshold = face_now
+        .get("clusterThreshold")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.5);
+    let show_persons_sidebar_now = is_show_persons_sidebar(&settings_now);
+
+    let face_status_now = face_model_status.read().clone();
+    let status_known = face_status_now.is_object();
+    let model_ready = face_status_now
+        .get("ready")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let models_dir = face_status_now
+        .get("modelsDir")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let model_files: Vec<(String, bool)> = face_status_now
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| {
+            files
+                .iter()
+                .filter_map(|file| {
+                    let name = file.get("name").and_then(Value::as_str)?;
+                    Some((
+                        name.to_string(),
+                        file.get("present").and_then(Value::as_bool).unwrap_or(false),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let genderage_present = face_status_now
+        .get("genderagePresent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let provider_info = face_status_now.get("providerInfo").cloned();
+    let provider_requested = provider_info
+        .as_ref()
+        .and_then(|info| info.get("requested"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let provider_effective = provider_info
+        .as_ref()
+        .and_then(|info| info.get("effective"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let provider_cuda_present = provider_info
+        .as_ref()
+        .and_then(|info| info.get("cudaLibsPresent"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let provider_ort_bin_dir = provider_info
+        .as_ref()
+        .and_then(|info| info.get("ortBinDir"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let failed_provider_attempts: Vec<(String, String)> = provider_info
+        .as_ref()
+        .and_then(|info| info.get("attempts"))
+        .and_then(Value::as_array)
+        .map(|attempts| {
+            attempts
+                .iter()
+                .filter(|attempt| attempt.get("ok").and_then(Value::as_bool) == Some(false))
+                .map(|attempt| {
+                    (
+                        attempt
+                            .get("provider")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                        attempt
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Slim-index RAW reads: the mismatch flag must come straight
+    // from the payload (the payload helpers read a mismatch index
+    // as empty), and the stats line from its `stats` object.
+    let face_index_now = face_index.read().clone();
+    let face_mismatch = face_index_now
+        .get("modelMismatch")
+        .and_then(Value::as_bool)
+        == Some(true);
+    let face_stats_now: Option<(u64, u64, u64)> = face_index_now
+        .get("stats")
+        .filter(|stats| stats.is_object())
+        .map(|stats| {
+            let field = |key: &str| match stats.get(key) {
+                Some(number) => number
+                    .as_u64()
+                    .unwrap_or_else(|| number.as_f64().map(|f| f as u64).unwrap_or(0)),
+                None => 0,
+            };
+            (
+                field("scannedVideos"),
+                field("totalFaces"),
+                field("totalPersons"),
+            )
+        });
+
+    let hub_present = hub_now.is_some();
+    // Angular gating (settings.component.html face block): visible
+    // when the model status is known or a hub is open.
+    let face_visible = hub_present || status_known;
+    // No hub open: core seeds faceSettings from the open hub, so
+    // there is nothing editable — inputs are disabled with a note.
+    let face_inputs_disabled = !hub_present;
+    let images_verbatim: Value = hub_now
+        .as_ref()
+        .and_then(|hub| hub.get("images"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+
+    // Previous-value snapshot for the recluster trigger: seeded
+    // from the current core values, advanced by `commit_face_edit`
+    // on every successful patch.
+    let mut face_previous = use_signal(|| (face_threshold, face_attributes));
+
+    // Download terminal auto-clear (~6s, Angular parity): the
+    // effect arms a sleeper on each NEW terminal payload; the
+    // sleeper clears the App-owned Signal only when the generation
+    // and fingerprint still match (never a newer progress). The
+    // sleeper may outlive this screen — it only clears a Signal
+    // copy guardedly.
+    let mut download_generation = use_signal(|| 0u64);
+    let mut download_last_terminal =
+        use_signal(|| None::<(String, String, u64, u64, String)>);
+    {
+        let face_download_for_effect = face_download;
+        use_effect(move || {
+            let payload = face_download_for_effect.read().clone();
+            let stage = face_download_stage(&payload).to_string();
+            if face_download_is_terminal(&stage) {
+                let fingerprint = face_download_fingerprint(&payload);
+                if *download_last_terminal.read() == fingerprint {
+                    return;
+                }
+                download_last_terminal.set(fingerprint.clone());
+                let mut generation = download_generation.write();
+                *generation += 1;
+                let armed_generation = *generation;
+                drop(generation);
+                let generation_signal = download_generation;
+                let mut clear_target = face_download_for_effect;
+                spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    let current = face_download_fingerprint(&clear_target.read());
+                    if should_clear_face_download(
+                        armed_generation,
+                        *generation_signal.read(),
+                        &fingerprint,
+                        &current,
+                    ) {
+                        clear_target.set(Value::Null);
+                    }
+                });
+            } else if download_last_terminal.read().is_some() {
+                // Non-terminal progress supersedes any armed clear.
+                download_last_terminal.set(None);
+                let mut generation = download_generation.write();
+                *generation += 1;
+            }
+        });
+    }
+
+    let face_download_now = face_download.read().clone();
+    let download_stage = face_download_stage(&face_download_now).to_string();
+    let download_in_progress = face_download_is_in_progress(&download_stage);
+    let download_terminal = face_download_is_terminal(&download_stage);
+    let download_received = download_u64(&face_download_now, "received");
+    let download_total = download_u64(&face_download_now, "total");
+    let download_percent = face_download_percent(download_received, download_total);
+    let download_text = face_download_progress_text(download_received, download_total);
+    let download_message = face_download_now
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let download_size_label = face_download_size_label(face_pack);
+    // Scan now: enabled && ready (Angular) AND not mismatched
+    // (Persons-menu parity). Recluster: enabled AND not mismatched.
+    let scan_now_disabled = face_inputs_disabled || !face_enabled || !model_ready || face_mismatch;
+    let recluster_disabled = face_inputs_disabled || !face_enabled || face_mismatch;
 
     // Clones captured by the commit handlers below. Handlers are
     // rebuilt every render, so each captures fresh values.
@@ -434,6 +1021,36 @@ pub fn SettingsView(
     let state_args = state.clone();
     let snap_apply = snapshot.clone();
     let state_apply = state.clone();
+    // Face-section handler clones (hub_object / previous / status /
+    // settings / dialog / filter Signals are Copy handles; the
+    // Shared wrappers + sink clone per handler like the ones above).
+    let snap_face_enabled = snapshot.clone();
+    let state_face_enabled = state.clone();
+    let sink_face_enabled = sink.clone();
+    let snap_face_autoscan = snapshot.clone();
+    let state_face_autoscan = state.clone();
+    let sink_face_autoscan = sink.clone();
+    let snap_face_attrs = snapshot.clone();
+    let state_face_attrs = state.clone();
+    let sink_face_attrs = sink.clone();
+    let snap_face_pack = snapshot.clone();
+    let state_face_pack = state.clone();
+    let sink_face_pack = sink.clone();
+    let snap_face_provider = snapshot.clone();
+    let state_face_provider = state.clone();
+    let sink_face_provider = sink.clone();
+    let snap_face_threshold = snapshot.clone();
+    let state_face_threshold = state.clone();
+    let sink_face_threshold = sink.clone();
+    let snap_sidebar = snapshot.clone();
+    let state_sidebar = state.clone();
+    let state_download = state.clone();
+    let sink_download = sink.clone();
+    let state_download_cancel = state.clone();
+    let state_scan_now = state.clone();
+    let sink_scan_now = sink.clone();
+    let state_recluster_btn = state.clone();
+    let sink_recluster_btn = sink.clone();
 
     rsx! {
         div { style: "width: 100%; max-width: 640px; margin: 0 auto; text-align: left;",
@@ -831,8 +1448,333 @@ pub fn SettingsView(
                     }
                 }
             }
+            // Face recognition (Phase 3 Slice 2): whole-object patch
+            // flow (core first, then hub save — see `commit_face_edit`),
+            // gated like Angular (visible when the model status is
+            // known or a hub is open) plus the Persons-screen mismatch
+            // gate on Scan/Recluster. No hub open => disabled + note.
+            // `settings_load_failed` disables ONLY the
+            // showPersonsSidebar checkbox here (it writes
+            // settings.json; the face section writes the hub file).
+            h3 { "Face recognition" }
+            if face_visible {
+                div { style: "margin-bottom: 12px;",
+                    if !hub_present {
+                        p { "No hub open: face settings cannot be changed until a hub is opened (they are stored per hub)." }
+                    }
+                    div { style: "margin-bottom: 6px;",
+                        label {
+                            input {
+                                r#type: "checkbox",
+                                "aria-label": "face enabled",
+                                checked: face_enabled,
+                                disabled: face_inputs_disabled,
+                                onclick: {
+                                    let next = !face_enabled;
+                                    move |_| {
+                                        commit_face_edit(
+                                            &state_face_enabled, &snap_face_enabled, &sink_face_enabled,
+                                            &mut hub_object, &mut status_note, &mut face_previous,
+                                            "enabled", Value::Bool(next), face_mismatch,
+                                        );
+                                    }
+                                },
+                            }
+                            " Enable face recognition"
+                        }
+                    }
+                    div { style: "margin-bottom: 6px;",
+                        label {
+                            input {
+                                r#type: "checkbox",
+                                "aria-label": "face autoScanNew",
+                                checked: face_auto_scan,
+                                disabled: face_inputs_disabled,
+                                onclick: {
+                                    let next = !face_auto_scan;
+                                    move |_| {
+                                        commit_face_edit(
+                                            &state_face_autoscan, &snap_face_autoscan, &sink_face_autoscan,
+                                            &mut hub_object, &mut status_note, &mut face_previous,
+                                            "autoScanNew", Value::Bool(next), face_mismatch,
+                                        );
+                                    }
+                                },
+                            }
+                            " Scan faces of new videos automatically"
+                        }
+                    }
+                    div { style: "margin-bottom: 6px;",
+                        label { "Model pack: " }
+                        select {
+                            "aria-label": "face model pack",
+                            disabled: face_inputs_disabled,
+                            onchange: move |e: FormEvent| {
+                                commit_face_edit(
+                                    &state_face_pack, &snap_face_pack, &sink_face_pack,
+                                    &mut hub_object, &mut status_note, &mut face_previous,
+                                    "modelPack", Value::String(e.value()), face_mismatch,
+                                );
+                            },
+                            for pack in ["quality", "light", "lvface"] {
+                                option {
+                                    value: "{pack}",
+                                    selected: face_pack == pack,
+                                    "{pack}"
+                                }
+                            }
+                        }
+                    }
+                    div { style: "margin-bottom: 6px;",
+                        label { "Execution provider: " }
+                        select {
+                            "aria-label": "face provider",
+                            disabled: face_inputs_disabled,
+                            onchange: move |e: FormEvent| {
+                                commit_face_edit(
+                                    &state_face_provider, &snap_face_provider, &sink_face_provider,
+                                    &mut hub_object, &mut status_note, &mut face_previous,
+                                    "provider", Value::String(e.value()), face_mismatch,
+                                );
+                            },
+                            for provider in ["auto", "cuda", "directml", "coreml", "cpu"] {
+                                option {
+                                    value: "{provider}",
+                                    selected: face_provider == provider,
+                                    "{provider}"
+                                }
+                            }
+                        }
+                    }
+                    div { style: "margin-bottom: 6px;",
+                        label {
+                            input {
+                                r#type: "checkbox",
+                                "aria-label": "face attributesEnabled",
+                                checked: face_attributes,
+                                disabled: face_inputs_disabled,
+                                onclick: {
+                                    let next = !face_attributes;
+                                    move |_| {
+                                        commit_face_edit(
+                                            &state_face_attrs, &snap_face_attrs, &sink_face_attrs,
+                                            &mut hub_object, &mut status_note, &mut face_previous,
+                                            "attributesEnabled", Value::Bool(next), face_mismatch,
+                                        );
+                                    }
+                                },
+                            }
+                            " Estimate age & gender (optional)"
+                        }
+                    }
+                    div { style: "margin-bottom: 6px;",
+                        label { "Clustering threshold: " }
+                        input {
+                            r#type: "number",
+                            "aria-label": "face clusterThreshold",
+                            min: "0.1",
+                            max: "0.9",
+                            step: "0.05",
+                            value: "{face_threshold}",
+                            disabled: face_inputs_disabled,
+                            style: "width: 72px; margin: 0 4px;",
+                            onchange: move |e: FormEvent| {
+                                if let Some(value) = parse_cluster_threshold(&e.value()) {
+                                    commit_face_edit(
+                                        &state_face_threshold, &snap_face_threshold, &sink_face_threshold,
+                                        &mut hub_object, &mut status_note, &mut face_previous,
+                                        "clusterThreshold", json!(value), face_mismatch,
+                                    );
+                                }
+                            },
+                        }
+                    }
+                    div { style: "margin-bottom: 6px;",
+                        label {
+                            input {
+                                r#type: "checkbox",
+                                "aria-label": "showPersonsSidebar",
+                                checked: show_persons_sidebar_now,
+                                disabled: load_failed,
+                                onclick: {
+                                    let next = !show_persons_sidebar_now;
+                                    move |_| {
+                                        commit_show_persons_sidebar(
+                                            &snap_sidebar, &state_sidebar, &mut settings,
+                                            &mut error_dialog, &mut status_note,
+                                            &mut face_person_filter, next,
+                                        );
+                                    }
+                                },
+                            }
+                            " Show people in the sidebar"
+                        }
+                    }
+                    if status_known {
+                        div { style: "margin-bottom: 8px;",
+                            div {
+                                if model_ready {
+                                    "Model files found:"
+                                } else {
+                                    "Model files not found. Place the model files in this folder:"
+                                }
+                            }
+                            div { style: "word-break: break-all;", "{models_dir}" }
+                            for (file_name, present) in model_files {
+                                {
+                                    let mark = if present { "✓" } else { "✗" };
+                                    rsx! {
+                                        div { "{mark} {file_name}" }
+                                    }
+                                }
+                            }
+                            if provider_info.is_some() {
+                                div {
+                                    if provider_effective.is_empty() {
+                                        div { "Active provider: not started yet (requested: {provider_requested}). It is resolved when the next scan starts." }
+                                    } else {
+                                        div { "Active provider: {provider_effective} (requested: {provider_requested})" }
+                                    }
+                                    for (attempt_provider, attempt_error) in failed_provider_attempts {
+                                        {
+                                            rsx! {
+                                                div { "✗ {attempt_provider}: {attempt_error}" }
+                                            }
+                                        }
+                                    }
+                                    if provider_cuda_present {
+                                        div { "CUDA provider libraries: placed ✓" }
+                                    } else {
+                                        div { "CUDA provider libraries: not placed. Place onnxruntime_providers_cuda and onnxruntime_providers_shared in this folder:" }
+                                        if !provider_ort_bin_dir.is_empty() {
+                                            div { style: "word-break: break-all;", "{provider_ort_bin_dir}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if !model_ready {
+                                div { style: "margin-top: 6px;",
+                                    if download_in_progress {
+                                        div {
+                                            if download_stage == "extracting" {
+                                                progress {}
+                                                span { " Extracting…" }
+                                            } else if download_total > 0 {
+                                                progress { value: "{download_percent}", max: "100" }
+                                                span { " {download_text}" }
+                                            } else {
+                                                progress {}
+                                                span { " {download_text}" }
+                                            }
+                                            button {
+                                                style: "padding: 4px 12px; margin-left: 8px;",
+                                                onclick: move |_| {
+                                                    let _ = vha_core::handlers::face_download_cancel(
+                                                        &state_download_cancel.0,
+                                                    );
+                                                },
+                                                "Cancel"
+                                            }
+                                        }
+                                    } else if download_terminal {
+                                        if download_stage == "done" {
+                                            p { "Download complete." }
+                                        } else if download_stage == "cancelled" {
+                                            p { "Download cancelled." }
+                                        } else {
+                                            p { "✗ {download_message}" }
+                                        }
+                                    } else {
+                                        button {
+                                            disabled: face_inputs_disabled,
+                                            style: "padding: 4px 12px;",
+                                            onclick: move |_| {
+                                                let pack = face_pack.to_string();
+                                                // Optimistic in-progress
+                                                // state (Angular
+                                                // requestModelDownload);
+                                                // core progress replaces it.
+                                                face_download.set(json!({
+                                                    "pack": pack,
+                                                    "stage": "downloading",
+                                                    "received": 0,
+                                                    "total": 0,
+                                                    "message": ""
+                                                }));
+                                                if let Err(error) = vha_core::handlers::face_download_models(
+                                                    &state_download.0,
+                                                    &sink_download,
+                                                    vec![Value::String(pack)],
+                                                ) {
+                                                    face_download.set(Value::Null);
+                                                    status_note.set(format!(
+                                                        "face download failed: {error}"
+                                                    ));
+                                                }
+                                            },
+                                            "Download models ({download_size_label})"
+                                        }
+                                    }
+                                    p { "Downloads the selected pack into the folder above." }
+                                }
+                            }
+                        }
+                    }
+                    if face_mismatch {
+                        div { style: "color: #b00020; margin-bottom: 6px;",
+                            "The existing face data was created with a different model pack. It will be rebuilt on the next scan. Scan now and Re-run classification are disabled while it mismatches."
+                        }
+                    }
+                    if let Some((scanned_videos, total_faces, total_persons)) = face_stats_now {
+                        div { style: "margin-bottom: 6px;",
+                            "Scanned videos: {scanned_videos} · Faces found: {total_faces} · People: {total_persons}"
+                        }
+                    }
+                    if face_attributes && status_known {
+                        div { style: "margin-bottom: 6px;",
+                            if genderage_present {
+                                "genderage.onnx found: attribute estimation is available."
+                            } else {
+                                "genderage.onnx not found: place it in the model folder of the quality pack (it ships only with buffalo_l). Attributes are unavailable."
+                            }
+                        }
+                    }
+                    div {
+                        button {
+                            disabled: scan_now_disabled,
+                            style: "padding: 4px 12px; margin-right: 8px;",
+                            onclick: {
+                                let images = images_verbatim.clone();
+                                move |_| {
+                                    let _ = vha_core::handlers::face_scan_request(
+                                        &state_scan_now.0,
+                                        &sink_scan_now,
+                                        vec![images.clone()],
+                                    );
+                                }
+                            },
+                            "Scan faces now"
+                        }
+                        button {
+                            disabled: recluster_disabled,
+                            style: "padding: 4px 12px;",
+                            onclick: {
+                                let images = images_verbatim.clone();
+                                move |_| {
+                                    let _ = vha_core::handlers::face_recluster(
+                                        &state_recluster_btn.0,
+                                        &sink_recluster_btn,
+                                        vec![images.clone()],
+                                    );
+                                }
+                            },
+                            "Re-run classification"
+                        }
+                    }
+                }
+            }
             // Deferred blocks (keys preserved untouched, see module docs):
-            // face/photo settings, shortcuts, remote server, resetSettings,
+            // photo settings, shortcuts, remote server, resetSettings,
             // vhaFileHistory, ~97 other buttonSettings toggles.
         }
     }
@@ -1050,5 +1992,156 @@ mod tests {
             ]
         );
         assert!(input_dir_rows(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn cluster_threshold_parse_clamps_and_rounds_like_angular() {
+        assert_eq!(parse_cluster_threshold("0.5"), Some(0.5));
+        assert_eq!(parse_cluster_threshold("0.554"), Some(0.55));
+        assert_eq!(parse_cluster_threshold("0.556"), Some(0.56));
+        assert_eq!(parse_cluster_threshold("0.05"), Some(0.1));
+        assert_eq!(parse_cluster_threshold("0"), Some(0.1));
+        assert_eq!(parse_cluster_threshold("0.95"), Some(0.9));
+        assert_eq!(parse_cluster_threshold("2"), Some(0.9));
+        assert_eq!(parse_cluster_threshold(" 0.7 "), Some(0.7));
+        // NaN parses are ignored (no edit emitted).
+        assert_eq!(parse_cluster_threshold(""), None);
+        assert_eq!(parse_cluster_threshold("abc"), None);
+        assert_eq!(parse_cluster_threshold("inf"), None);
+        assert_eq!(parse_cluster_threshold("NaN"), None);
+    }
+
+    #[test]
+    fn face_settings_patch_fills_defaults_replaces_key_preserves_extras() {
+        let current = json!({
+            "enabled": true,
+            "clusterThreshold": 0.44,
+            "futureKey": { "keep": [1, 2] }
+        });
+        let patch = face_settings_patch(&current, "autoScanNew", json!(false));
+        // Edited key replaced, present keys kept.
+        assert_eq!(patch["autoScanNew"], json!(false));
+        assert_eq!(patch["enabled"], json!(true));
+        assert_eq!(patch["clusterThreshold"], json!(0.44));
+        // Missing keys filled from the core defaults (autoScanNew
+        // default true is the overridden one above; check others).
+        assert_eq!(patch["modelPack"], json!("quality"));
+        assert_eq!(patch["attributesEnabled"], json!(false));
+        assert_eq!(patch["provider"], json!("auto"));
+        // Unknown extra keys survive verbatim.
+        assert_eq!(patch["futureKey"], json!({ "keep": [1, 2] }));
+        // Non-object current -> defaults object + the edited key.
+        let from_null = face_settings_patch(&Value::Null, "enabled", json!(true));
+        assert_eq!(from_null["enabled"], json!(true));
+        assert_eq!(from_null["autoScanNew"], json!(true));
+        assert_eq!(from_null["modelPack"], json!("quality"));
+    }
+
+    #[test]
+    fn face_recluster_trigger_uses_previous_value_snapshot_and_gates() {
+        let patch = |threshold: f64, attributes: bool, enabled: bool| {
+            json!({
+                "enabled": enabled,
+                "clusterThreshold": threshold,
+                "attributesEnabled": attributes
+            })
+        };
+        // Threshold actually changed + enabled -> recluster.
+        assert!(face_edit_needs_recluster(0.5, false, &patch(0.6, false, true), false));
+        // Attributes actually changed + enabled -> recluster.
+        assert!(face_edit_needs_recluster(0.5, false, &patch(0.5, true, true), false));
+        // Nothing changed -> no recluster (e.g. a pack switch).
+        assert!(!face_edit_needs_recluster(0.5, false, &patch(0.5, false, true), false));
+        // Disabled in the new object -> no recluster even on change.
+        assert!(!face_edit_needs_recluster(0.5, false, &patch(0.6, true, false), false));
+        // Model mismatch gates the auto-trigger like the button.
+        assert!(!face_edit_needs_recluster(0.5, false, &patch(0.6, true, true), true));
+    }
+
+    #[test]
+    fn show_persons_sidebar_defaults_true_and_preserves_siblings() {
+        assert!(is_show_persons_sidebar(&json!({})));
+        assert!(is_show_persons_sidebar(&json!({
+            "buttonSettings": { "showPersonsSidebar": { "hidden": true } }
+        })));
+        let mut settings = json!({
+            "buttonSettings": {
+                "darkMode": { "toggled": true },
+                "showPersonsSidebar": { "hidden": false, "toggled": true }
+            },
+            "untouched": [1, 2, 3]
+        });
+        set_show_persons_sidebar(&mut settings, false);
+        assert!(!is_show_persons_sidebar(&settings));
+        assert_eq!(settings["buttonSettings"]["darkMode"], json!({ "toggled": true }));
+        assert_eq!(
+            settings["buttonSettings"]["showPersonsSidebar"]["hidden"],
+            json!(false)
+        );
+        assert_eq!(settings["untouched"], json!([1, 2, 3]));
+        set_show_persons_sidebar(&mut settings, true);
+        assert!(is_show_persons_sidebar(&settings));
+    }
+
+    #[test]
+    fn face_download_helpers_match_angular_labels_and_math() {
+        assert_eq!(face_download_size_label("quality"), "~289 MB");
+        assert_eq!(face_download_size_label("light"), "~15 MB");
+        assert_eq!(face_download_size_label("lvface"), "~77 MB + detector");
+        // Unknown packs normalize to quality (core `pack_name`).
+        assert_eq!(face_download_size_label("bogus"), "~289 MB");
+        assert_eq!(normalize_face_pack("light"), "light");
+        assert_eq!(normalize_face_pack(""), "quality");
+
+        assert_eq!(face_download_percent(0, 0), 0);
+        assert_eq!(face_download_percent(50, 100), 50);
+        assert_eq!(face_download_percent(1, 3), 33);
+        assert_eq!(face_download_percent(200, 100), 100); // capped
+
+        assert_eq!(face_download_progress_text(0, 0), "0.0 MB");
+        assert_eq!(face_download_progress_text(1572864, 0), "1.5 MB");
+        assert_eq!(face_download_progress_text(1572864, 2097152), "1.5 / 2.0 MB");
+
+        assert!(face_download_is_in_progress("downloading"));
+        assert!(face_download_is_in_progress("extracting"));
+        assert!(!face_download_is_in_progress("done"));
+        assert!(face_download_is_terminal("done"));
+        assert!(face_download_is_terminal("error"));
+        assert!(face_download_is_terminal("cancelled"));
+        assert!(!face_download_is_terminal("downloading"));
+        assert_eq!(face_download_stage(&Value::Null), "");
+        assert_eq!(
+            face_download_stage(&json!({ "stage": "extracting" })),
+            "extracting"
+        );
+    }
+
+    #[test]
+    fn face_download_clear_guard_never_clears_newer_progress() {
+        let done = json!({
+            "pack": "light", "stage": "done",
+            "received": 0, "total": 0, "message": ""
+        });
+        let downloading = json!({
+            "pack": "light", "stage": "downloading",
+            "received": 1048576, "total": 2097152, "message": ""
+        });
+        let fp_done = face_download_fingerprint(&done);
+        let fp_downloading = face_download_fingerprint(&downloading);
+        assert!(fp_done.is_some());
+        assert!(fp_downloading.is_some());
+        assert_eq!(face_download_fingerprint(&Value::Null), None);
+        assert_eq!(face_download_fingerprint(&json!({})), None);
+
+        // Same generation + same terminal fingerprint -> clear.
+        assert!(should_clear_face_download(3, 3, &fp_done, &fp_done));
+        // A newer payload arrived (generation bumped) -> never clear.
+        assert!(!should_clear_face_download(3, 4, &fp_done, &fp_downloading));
+        assert!(!should_clear_face_download(3, 4, &fp_done, &fp_done));
+        // Same generation but a different (newer) fingerprint -> no.
+        assert!(!should_clear_face_download(3, 3, &fp_done, &fp_downloading));
+        // Nothing armed / nothing current -> no.
+        assert!(!should_clear_face_download(3, 3, &None, &fp_done));
+        assert!(!should_clear_face_download(3, 3, &fp_done, &None));
     }
 }
