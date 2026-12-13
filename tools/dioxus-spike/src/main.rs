@@ -217,12 +217,19 @@ fn App() -> Element {
         PathBuf::from(r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-out")
     });
     let desktop = use_window();
-    let desktop_for_effect = desktop.clone();
+    let arc_win = desktop.window.clone();
+    let mut pending_reshow = use_signal(|| false);
     // Close-to-save interception, using dioxus-desktop's event ordering:
     // wry event handlers run before `handle_close_requested` reads the
     // close-behaviour cell for the same CloseRequested event. So this
     // handler can save synchronously and choose Closes vs Hides in time.
     use_wry_event_handler(move |event, _target| {
+        // Entry reshow: runs on the next event (incl. scheduler Poll wake).
+        if pending_reshow.take() {
+            desktop.set_visible(true);
+            desktop.set_focus();
+            desktop.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+        }
         if let Event::WindowEvent {
             event: WindowEvent::CloseRequested,
             ..
@@ -238,17 +245,14 @@ fn App() -> Element {
                     Err(e) => {
                         desktop.set_close_behavior(WindowCloseBehaviour::WindowHides);
                         close_error.set(Some(e));
+                        pending_reshow.set(true);
+                        let w = arc_win.clone();
+                        std::thread::spawn(move || {
+                            let _ = w.set_visible(true);
+                        });
                     }
                 }
             }
-        }
-    });
-    // On save failure the close turned into a hide; show the window again
-    // and restore WindowCloses so the next close attempt re-runs the handler.
-    use_effect(move || {
-        if close_error.read().is_some() {
-            desktop_for_effect.set_visible(true);
-            desktop_for_effect.set_close_behavior(WindowCloseBehaviour::WindowCloses);
         }
     });
     let dirty_now = *dirty.read();
