@@ -1,11 +1,10 @@
-# Phase 1A Entry Gates — ゲート結果（実行中の記録）
+# Phase 1A Entry Gates — ゲート結果（確定版）
 
-ステータス: **作成中**。本ファイルは Phase 1A ゲートの実行記録であり、土台は Task 4
-（本番保存方式の流用範囲の確定）で作成した。閉じる時保存方式などの最終判定は
-Task 5 で確定する（本ファイルの末尾「Phase 1A ゲート判定」参照）。Task 4 の時点で
-方式の合否を先取りしていない。
+ステータス: **確定**。本ファイルは Phase 1A ゲートの実行記録である。土台は Task 4
+（本番保存方式の流用範囲の確定）で作成し、閉じる時保存方式などの最終判定は
+Task 5 で確定した（本ファイル末尾「Phase 1A ゲート判定」参照）。
 
-## 項目1: 決定的再表示プロトタイプ（Task 1）— 判定は Task 5
+## 項目1: 決定的再表示プロトタイプ（Task 1）— 主方式として不採用（best-effort に留める）
 
 - 結果の要約（Task 1 報告より）: ステータスは DONE_WITH_CONCERNS。GUI 試行20回のうち
   合格17回・失敗3回であり、brief の合格条件（20回すべて合格）には該当しない。
@@ -14,28 +13,61 @@ Task 5 で確定する（本ファイルの末尾「Phase 1A ゲート判定」�
 - 証跡・詳細: `.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-1-report.md`、
   `task1-trial-results.jsonl`、`task1-shots\`、代表証跡
   `tools/dioxus-spike/results/06-reshow-idle.png`。コミット `30e9791c`。
-- **判定（Task 5 で確定）: TBD**。本項目の記録は証跡ポインタの転記であり、方式採用の
-  可否はここでは判定しない。
+- **判定（Task 5）: 主方式として採用しない**。brief の合格条件（20回すべて合格）を
+  満たさなかった（17/20）。失敗3件の内訳と切り分けの程度は次のとおりであり、
+  いずれも自動化側の都合として棄却できるものではない:
+  - 試行4: プロセス生存・ウィンドウ可視は満たしたが、無入力3秒後もエラー文言が
+    描画されなかった（「見えているが中身が古い」状態）。アプリ側の描画失敗と
+    評価できるクリーンな失敗。
+  - 試行6: 無入力アサーションはすべて合格したが、その後「保存先を正常に戻す」→×で
+    10秒待っても終了しなかった。自動化側要因（非アクティブウィンドウへのクリック等）
+    と切り分けられていない曖昧な失敗。
+  - 試行12: ×時点で既に終了していた（dirty＋壊れた保存先という前提はボタン Invoke の
+    成功から推定したもので、試行前の状態はハーネス側で直接確認されていない）。
+    close-veto が効かなかった署名と一致する失敗。
+- 保留されていたレビュー指摘（Important）をここで処理する: `CloseRequested` ハンドラ内
+  から別スレッドで起床させる方式は、フレームワーク側の hide 処理と競合しうる上に、
+  起床結果を `let _` で捨てるため失敗を検知できない。この方式では最良でも 17/18、
+  最悪で 17/20 であり、機構として決定論的ではないことが示された。したがって本方式は
+  **そのまま（as-is）採用してはならない**。本番では × ボタン操作に対する
+  best-effort（試みるが、データ安全性をこれに依存しない）に留める。
 
-## 項目2: トレイ Quit 併設プロトタイプ（Task 2）— 判定は Task 5
+## 項目2: トレイ Quit 併設プロトタイプ（Task 2）— 主方式として採用
 
 - 結果の要約（Task 2 報告より）: ステータスは DONE_WITH_CONCERNS。最終検証は
-  シナリオ3件すべて PASS（(a) 正常時の tray Quit で保存→終了、(b) 保存失敗時に留まり
-  修正後に終了、(c) ×閉じ後に tray 左クリックで前面化）。
+  シナリオ3件すべて PASS と記録された。ただし (a)(b) が Quit 経路の実証であるのに対し、
+  (c) は「tray 左クリック後に可視＋フォーカス」という終端状態の確認に留まり、
+  tray 左クリックが再表示の原因であることまでは分離できていない（下記判定参照）。
 - 方式上の注記: brief 指定の `use_tray_menu_event_handler` は dioxus-desktop 0.7.10 では
   発火しないため（menubar 先行登録と muda の単一 OnceCell の衝突を crate ソースで確認）、
   `use_muda_event_handler` で代用した（詳細は Task 2 報告）。
 - 証跡・詳細: `.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-2-report.md`、
   `task2-trial-results.jsonl`、`task2-shots\`、証跡
   `tools/dioxus-spike/results/07-tray-quit.png`。コミット `7ae6d1e8`。
-- **判定（Task 5 で確定）: TBD**。Task 1 の方式と合わせて Task 5 で finalize する。
+- **判定（Task 5）: トレイ Quit 経路を本番の主方式（primary exit design）として採用する**。
+  根拠は試行結果 (a)(b) である: (a) 正常時の tray Quit で保存→終了が PASS、(b) 保存失敗時に
+  留まってエラー表示し、保存先を修正後に終了できることが PASS。Quit 経路は明示的操作＋
+  保存チェックで構成されるため、構造上決定論的であり、Task 1 方式のようなイベント順序への
+  依存がない。
+- 一方でシナリオ (c)（×閉じ後に tray 左クリックで前面化）は、**因果が分離できていない**:
+  tray 左クリック前に既にウィンドウが再表示されていた（`visibleBeforeTray=true`。
+  Task 1 の別スレッド起床が先に効いた）ため、「tray 左クリックが再表示の原因である」ことは
+  isolated-proven ではない。tray 左クリック時の show+focus は、フレームワーク側の
+  既定動作（`show_window_on_click` の既定 true）を crate ソースで確認した範囲の話であり、
+  本試行で実証したものではない。その旨を未検証として記録する。
+- フック配線の注記: brief 指定の `use_tray_menu_event_handler` は dioxus-desktop 0.7.10 では
+  死んでいる（menubar の先行登録が muda の単一 OnceCell を占有するため。crate ソースで
+  レビュアーが確認済み）。動作する経路は `use_muda_event_handler` である。本番でも
+  0.7.10 を使う限りこちらを使い、アップグレード時に再確認すること。predefined な Quit は
+  使用していない（通常の `MenuItem` のみ）。
 
 ## 参考: ハブメディア解決の単一化（Task 3）
 
 - spike 側でメディア解決を単一リゾルバに集約しテストを追加した記録:
   `.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-3-report.md`、
-  コミット `6d04721b` および `7ac95b36`。本ファイル（Task 4）の範囲外だが、Task 5 の
-  最終化時に参照する。
+  コミット `6d04721b` および `7ac95b36`。spike では単一リゾルバ
+  （`parse_media_segments` / `resolve_hub_media`）が実装・テスト済みであり、
+  本番（vha-core）への配置は下記「フェーズ1B 入口条件」に記録する。
 
 ## 項目3（Task 4）: 本番保存方式の流用範囲の確定
 
@@ -194,10 +226,114 @@ Rust 側に自動保存はない。`settings` / `hub` の保存は次の3契機�
 顔インデックス保存にも適用されるため、個別テストは原則不要である（ただし合成経路については
 上記のシーム設計に従う）。
 
-## Phase 1A ゲート判定（Task 5 で確定）
+## Phase 1A ゲート判定（確定）
 
-- **総合判定: TBD**（Task 5 で確定する）
-- 項目1（決定的再表示）: TBD — 証跡は本ファイル「項目1」参照。
-- 項目2（トレイ Quit 併設）: TBD — 証跡は本ファイル「項目2」参照。
-- 項目3（本番保存方式の流用範囲）: Task 4 完了。本章の棚卸し表と失敗注入テスト設計を
-  フェーズ1B の作業入力とする（ゲートの合否判定そのものは Task 5）。
+### 総合判定
+
+- **ゲート結果: 条件付き合格（主方式はトレイ Quit、×は best-effort）**。フェーズ1B へ
+  進んでよいが、下記「フェーズ1B 入口条件」を満たすことが前提である。
+- 項目1（決定的再表示）: **主方式として不採用**。20/20 の合格条件に対して 17/20 であり、
+  うち1件はアプリ側のクリーンな描画失敗（試行4）、1件は veto 不成立の署名（試行12）、
+  1件は自動化側と切り分けられない曖昧な失敗（試行6）。「17/20 = 合格」ではない。
+  本方式は × ボタン操作に対する best-effort に留め、データ安全性はこれに依存しない
+  （詳細は「項目1」参照）。
+- 項目2（トレイ Quit 併設）: **本番の主方式として採用**。シナリオ (a)(b) が PASS し、
+  結果は明示的 Quit ＋保存チェックという構造上決定論的な経路で得られた。シナリオ (c) の
+  tray 左クリック再表示は因果が分離されておらず、未実証として記録する
+  （詳細は「項目2」参照）。
+- 項目3（本番保存方式の流用範囲）: Task 4 完了。本章（3.4 の保存箇所棚卸し表と
+  3.5 の失敗注入テスト設計）をフェーズ1B の作業入力とする。本番の `hub` / `settings` は
+  既に `storage`（atomicwrites）の耐久性のある経路で保存されていることが確認済みであり、
+  残りの課題は残存ギャップ（顔インデックスの `write_json_with_backup` への寄せ、
+  embeddings への `sync_all` 追加、`.part` / `.tmp` 系への fsync 追加、低優先度の
+  派生系保存箇所）である。
+- 参考（Task 3、ハブメディア解決の単一化）: ユニファイドリゾルバは spike 側で実装・
+  テスト済み。本番では単一入口のリゾルバとして vha-core に配置し、canonical な
+  containment を満たすこと（詳細は「参考」と入口条件参照）。
+
+### 判定の根拠（コントローラ裁定）
+
+> Task 1 mechanism failed its 20/20 criterion (17/20, incl. one clean app-side render
+> failure and one veto-failure signature), so per the plan's Task 5 rule the tray-Quit
+> path becomes the primary production exit design and the thread-wake is retained only
+> as best-effort for X attempts; if Phase 1B requires X-must-quit semantics, the forked
+> close-veto is the recorded prerequisite — cost if wrong: tray-primary UX changes the
+> X button's meaning (hide-to-tray), which Phase 1B must explicitly accept or override
+> with the fork.
+
+上記のとおり、plan の Task 5 判定規則（Task 1 が 20/20 でなければ Task 2 のトレイ方式を
+主方式とする）を証跡に忠実に適用した。試行データが支持する範囲を超える主張はしない:
+トレイ Quit の保存チェック経路は実証済みだが、tray 左クリック再表示の因果と
+Task 1 方式の決定論性は実証されていない。
+
+### 採用方式と採用しなかった方式
+
+- **採用（主方式）: トレイ Quit（明示的 Quit ＋保存チェック）**。Task 2 の
+  `use_muda_event_handler` 経路（0.7.10 で実際に発火する配線）で、predefined Quit は
+  使わず通常の `MenuItem` を用いる。Quit 時に保存に失敗したら、ウィンドウを
+  表示・フォーカスしエラーを示して留まる（シナリオ (b) で PASS）。
+- **採用（best-effort に留める）: Task 1 の再表示＋別スレッド起床**。× ボタン操作時には
+  試みるが、成功を前提にしない。データ安全性は「Quit 経路での保存チェック」と
+  「保存時変更（save-on-change）の推奨」に置く。スレッド起床はフレームワークの
+  hide 処理と競合しうるため、そのまま（as-is）採用してはならない。
+- **採用しなかった: フォークなし再表示を主方式にすること**。理由は 17/20 という
+  実測であり、失敗署名が単一原因で説明できない（描画なし／終了しない／即終了）。
+- **保留（前提条件として記録）: フォークによる close-veto**。vendored
+  dioxus-desktop 0.7.10 への変更（見込み ~2ファイル・25〜35行）で、ネイティブの
+  「× = 終了」意味論を厳密に実装できる。本ゲートでは採用しないが、フェーズ1B の
+  デザインレビューで × = 終了の意味論が必須と判断された場合は、これが前提作業となる。
+- **採用しなかった: `use_tray_menu_event_handler`**。0.7.10 では発火しない
+  （menubar 先行登録が muda の単一 OnceCell を占有）。アップグレード時に再確認する。
+- **未実証として記録: tray 左クリックによる再表示**。試行ではウィンドウが既に
+  再表示済みだったため因果が分離できていない。crate ソース上の既定動作
+  （show+focus）の確認のみであり、試行による isolated-proof はない。
+
+### 残存リスク: OS シャットダウンによるバイパス
+
+- `window_destroyed` 経路では保存チェックなしに終了しうるため、OS シャットダウン等で
+  ウィンドウが破棄されると、未保存の変更が保存されないまま終了するリスクがある。
+- 緩和の方向性: Dioxus シェル側で save-on-change を導入し、シャットダウン時点で
+  dirty な状態を稀／無にすること。加えて、書き込み中の保存は atomic replace で
+  保護される（進行中の書き込み自体は壊れない）。このリスクはトレイ主方式の
+  採用範囲外として残るため、フェーズ1B で save-on-change の要否を判断すること。
+
+## フェーズ1B 入口条件（着手時の必須事項）
+
+1. **Dioxus 0.7.10 固定とイベント順序の回帰手順**: Dioxus は 0.7.10 に固定する。
+   イベント順序依存（`CloseRequested` ハンドラ、別スレッド起床、framework の hide 処理の
+   相互作用）は脆いため、Task 1 の GUI 試行スクリプトのパターン
+   （`.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task1-gui-trials.ps1`）を
+   再実行可能な回帰手順として保持し、Dioxus の版上げ時や close 経路の変更時に
+   再実行すること。試行の合格条件は「無入力3秒後に可視＋エラー描画」を含むこと。
+2. **トレイ配線**: 0.7.10 では `use_muda_event_handler` を使い、predefined Quit は
+   使わないこと（通常の `MenuItem` のみ。menubar を追加する場合は id の名前空間化を
+   検討すること）。Dioxus アップグレード時は、muda の OnceCell 衝突が解消されて
+   tray イベントの届き方が変わっていないかを crate ソースと実機で再確認すること。
+3. **単一リゾルバの本番配置**: spike 側（Task 3）で実装・テスト済みの単一リゾルバを、
+   本番では core（vha-core）内の単一入口として配置すること。canonical containment を
+   満たすこと（junction / symlink 経由の脱出拒否）。テストには次のケースを含めること:
+   encoded traversal、junction escape、unknown kind に加え、**second-hub switch**
+   （ハブを切り替えた後に前ハブのメディアが解決されないこと）。詳細は Task 3 報告参照。
+4. **保存箇所の寄せ先**: 3.4 の棚卸し表に従い、hub / settings は現行の
+   `write_json_with_backup` 経路をそのまま流用し、残存ギャップ
+   （顔インデックスを `write_json_with_backup` へ寄せる、embeddings の append 後に
+   `sync_all`、`.part` / `.tmp` 系への fsync、低優先度の派生系）をフェーズ1B で
+   処置すること。顔インデックスの `.bak` 書き込みコストは、大きなハブで保存コストを
+   実測してから判断すること（保存呼び出しは走査中に頻繁）。
+5. **失敗注入テストのシーム**: 3.5 のとおり、T1–T5 は vha-core への storage 移行時に
+   同居させること。「バックアップ成功→本体置換失敗」の合成経路はファイルシステム
+   注入だけでは未固定（unpinned）であるため、コミット時点の差し替えシーム
+   （置換操作を引数に取る内部関数化等）を設計し、本物の期待値
+   （`.bak` = 現行版に更新され、宛先は不変、エラーが返る）を決定的に固定すること。
+   T2 は読み取り失敗による早期 return であり、置換失敗の証明ではないことを明記する。
+6. **Tauri 側の差分（許可は蓄積され取り消されない）**: Tauri の asset-scope 等の許可は
+   蓄積され取り消されないため、第二ハブを開いた後も第一ハブへのアクセス許可が残る。
+   Dioxus 側の単一リゾルバは「現在開いているハブのみを canonical containment で
+   解決する」設計とし、この差分を前提に書くこと（詳細は Task 3 報告参照）。
+7. **非 Windows 動作の未検証**: macOS / Linux における tray、別スレッド起床、
+   プロトコル URL 形式（`spikemedia.<kind>` ホスト形式等）の挙動は未検証である。
+   フェーズ1B で非 Windows を対象にする場合は個別に検証すること。
+8. **× の意味論の決定**: トレイ主方式では × ボタンの意味が「終了」から
+   「トレイへ隠す（hide-to-tray）」方向に変わる。この UX をフェーズ1B が明示的に
+   受け入れるか、フォークによる close-veto（前提作業として上記に記録）で
+   × = 終了を強制するかを、フェーズ1B の設計レビューで決定すること。
