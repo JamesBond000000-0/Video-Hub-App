@@ -33,6 +33,16 @@
 - 閉じる時保存は上記イベント順序の性質を利用する。dirty時はwryハンドラ内で `save_marker` を同期的に実行し、成功→`WindowCloses`／失敗→`WindowHides`＋エラーSignal→再表示、の順で実装する。
 - カスタムタイトルバーの閉じるボタンだけで代替する実装は、ネイティブの×ボタン経由のデータ消失を防げないため採用しない。
 
-## 項目2〜6
+## 項目2: ハブコピーを開いてサムネイル表示（Task 2）
 
-未実施（Task 2〜6で追記する）。
+- 結果: 成立。
+- `parse_hub` / `resolve_media` の単体テスト2件合格（コピー読み込み、トラバーサル拒否）。
+- メディア配信はカスタムプロトコル方式（`Config::with_custom_protocol("spikemedia", …)`、config.rs:226で確認したシグネチャを使用）を採用。配信スコープは、ハブを開いた時に設定される `asset_dir` 配下のみとし、`resolve_media` の検証（kind許可リスト＋hash文字検証＋正規化後プレフィックス確認）を通ったファイルだけを返す。
+- WindowsでのURL変換の実測: `<img src="http://spikemedia.thumbnails/<hash>.jpg">` に対するリクエストはハンドラ内で `spikemedia://thumbnails/<hash>.jpg` として届いた（ホスト部にkindが来る）。初回実装はこの形を取りこぼして404になったため、ホスト断片とパス断片を両方セグメントとして連結するよう修正した（実測ログ: `uri=spikemedia://thumbnails/c28571fe…jpg`）。
+- ダイアログでハブコピー（`dioxus-spike-hub\gerrardon.vha2`）を開き、Jeremy Zuckerエントリのサムネイル表示を確認。証跡: `results/02-hub-thumb.png`。ホバーではフィルムストリップ画像への切替リクエストと配信も確認した（証跡: `results/02-hub-hover.png`、プロトコルログの2行目）。
+- 原本不変: 検証前後で `visual-check2\gerrardon.vha2` のSHA-256は `2BBF4BD6…AB04B` のまま一致。
+- 運用上の注意: rfdのファイルダイアログは主ウィンドウの背面（画面左上）に開くことがあり、自動操作時は前面化/移動が必要だった（製品コードの不具合ではなく検証手順側の留意点）。
+
+## 項目3〜6
+
+未実施（Task 3〜6で追記する）。
