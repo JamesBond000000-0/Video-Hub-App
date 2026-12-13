@@ -21,10 +21,15 @@ use std::sync::{Arc, Mutex};
 use vha_core::state::VhaState;
 
 use crate::close_state::{
-    CloseSnapshot, record_hub_mutation, record_hub_opened, run_close_save, save_hub_object,
-    save_settings_edit,
+    CloseSnapshot, ScanSaveOutcome, flush_pending_scan_save, record_hub_mutation,
+    record_hub_opened, run_close_save, save_hub_object, save_settings_edit,
 };
 use crate::sink::EventReceiverSlot;
+
+/// Quiet period after the last scan accumulation before its
+/// debounced save to the .vha2 runs. Close/flush paths remain
+/// authoritative; this only bounds the loss window.
+const SCAN_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Top-level screens switched by the header nav buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,15 +245,33 @@ fn handle_event(
         // grid then grows to the imported count during the scan.
         "new-video-meta" => {
             if let Some(element) = args.into_iter().next() {
-                let mut hub_guard = hub_object.write();
-                if let Some(hub) = hub_guard.as_mut() {
-                    if append_media_element(hub, element) {
-                        // Mirror the accumulation into the close
-                        // snapshot (no save: core writes the .vha2
-                        // later) so Task 7's close-save sees every
-                        // scanned element.
-                        record_hub_mutation(snapshot, hub);
+                let mut token = None;
+                {
+                    let mut hub_guard = hub_object.write();
+                    if let Some(hub) = hub_guard.as_mut() {
+                        if append_media_element(hub, element) {
+                            // Mirror the accumulation into the close
+                            // snapshot (debounced save scheduled ~2s
+                            // after the last accumulation; close/flush
+                            // remain authoritative) so Task 7's
+                            // close-save sees every scanned element.
+                            token = Some(record_hub_mutation(snapshot, hub));
+                        }
                     }
+                }
+                if let Some(token) = token {
+                    let snapshot_for_save = snapshot.clone();
+                    let mut status_note_for_save = status_note;
+                    spawn(async move {
+                        tokio::time::sleep(SCAN_SAVE_DEBOUNCE).await;
+                        match flush_pending_scan_save(&snapshot_for_save, token) {
+                            ScanSaveOutcome::Failed(e) => {
+                                status_note_for_save
+                                    .set(format!("scan results not saved yet: {e}"))
+                            }
+                            _ => {}
+                        }
+                    });
                 }
             }
         }
