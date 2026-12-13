@@ -50,26 +50,50 @@ fn arg_text(args: &[Value], index: usize) -> String {
 
 /// Append one scanned element to the in-memory hub object's
 /// `images` (scan-time accumulation; the on-disk .vha2 is written
-/// later by core's save path). Duplicates (same hash + fileName)
-/// are skipped so a restarted scan cannot double-count. Returns
-/// whether the element was appended.
+/// later by core's save path). Re-emissions of the same item are
+/// skipped using core's own save-dedupe key
+/// `(fileName, partialPath, inputSource)` (hub.rs `prepare_for_save`,
+/// with its `string_field`/`input_source_key` normalization) — NOT
+/// the content hash, which collides for identical copies in
+/// different subfolders/sources. Returns whether it was appended.
 fn append_media_element(hub: &mut Value, element: Value) -> bool {
     let Some(images) = hub.get_mut("images").and_then(Value::as_array_mut) else {
         return false;
     };
-    let hash = element.get("hash").cloned();
-    let file_name = element.get("fileName").cloned();
-    if hash.is_some() {
-        let duplicate = images.iter().any(|existing| {
-            existing.get("hash") == hash.as_ref()
-                && existing.get("fileName") == file_name.as_ref()
-        });
-        if duplicate {
-            return false;
-        }
+    fn media_key(item: &Value) -> (String, String, String) {
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let source = match item.get("inputSource") {
+            Some(Value::Number(number)) => number.to_string(),
+            Some(Value::String(source)) => source.clone(),
+            _ => String::new(),
+        };
+        (text("fileName"), text("partialPath"), source)
+    }
+    let key = media_key(&element);
+    if images.iter().any(|existing| media_key(existing) == key) {
+        return false;
     }
     images.push(element);
     true
+}
+
+/// Importing-state transition for one `import-progress-update`
+/// stage, pinning the lifecycle the bridge drives: a non-empty,
+/// non-"done" stage means extraction is running (importing=true);
+/// "done" ends it; an empty stage leaves the state unchanged.
+/// (The other resets — submit Err, please-fix-hub-name, cancel
+/// click — live outside this helper.)
+fn importing_after_progress(stage: &str, current: bool) -> bool {
+    match stage {
+        "done" => false,
+        "" => current,
+        _ => true,
+    }
 }
 
 /// Route one core emission into the shell Signals. Called only from the
@@ -107,6 +131,21 @@ fn handle_event(
             } else {
                 format!("{stage} {current}/{total}")
             });
+            // Importing lifecycle is driven by progress stages:
+            // non-done stage -> extraction running (importing=true,
+            // header cancel visible, wizard Create disabled);
+            // "done" -> finished. This replaces the old
+            // final-object-returning reset, which fired at scan
+            // START (core emits it synchronously inside
+            // start_import) and made cancel unreachable during the
+            // long extraction. Note core also emits a [1,1,"done"]
+            // at import start (finish_import in start_import);
+            // the following non-done stage sets importing=true
+            // again immediately, so the only window is the brief
+            // span before the scan's first progress event (same
+            // semantics as Angular's importStage).
+            let importing_now = *importing.read();
+            importing.set(importing_after_progress(&stage, importing_now));
             // Scan finished ("done" 1/1): thumbnail/filmstrip files
             // now exist, but <img> requests issued when the elements
             // were first appended (before extraction) already
@@ -120,8 +159,14 @@ fn handle_event(
         // args: [finalObject, pathToFile, outputFolderPath]. Task 4
         // stores the hub file path too (details full path +
         // save-on-open persistence). A successful import lands here
-        // too: end the importing state and navigate Home (the grid
-        // updates from the hub Signal via Task 4 wiring).
+        // too: navigate Home (the grid updates from the hub Signal
+        // via Task 4 wiring) — but `importing` is deliberately NOT
+        // reset here: core emits this synchronously inside
+        // start_import, before the scan/extraction starts. The
+        // importing state is driven by import-progress-update
+        // stages (done -> false) plus the Err / please-fix-hub-name
+        // / cancel resets, so cancel stays reachable (App-level
+        // header button) for the whole extraction.
         "final-object-returning" => {
             let path = arg_text(&args, 1);
             hub_object.set(args.into_iter().next());
@@ -129,7 +174,6 @@ fn handle_event(
                 hub_path.set(path.clone());
                 status_note.set(format!("hub opened: {path}"));
             }
-            importing.set(false);
             screen.set(Screen::Home);
         }
         // Core emits this (no args) when the wizard hub name already
@@ -424,9 +468,12 @@ pub fn App() -> Element {
 
     // Wizard create/cancel callbacks. Submit goes through
     // `wizard::submit_import`, which replicates the Tauri wrapper
-    // dialog on Err. On Ok the bridge ends the importing state
-    // (final-object-returning -> Home, or please-fix-hub-name ->
-    // stay on the wizard with Create re-enabled).
+    // dialog on Err. The submit sets `importing` optimistically;
+    // the bridge then drives it from progress stages (non-done ->
+    // true, done -> false) for the whole extraction, while the
+    // Err closure and please-fix-hub-name reset it immediately.
+    // The same cancel callback backs both the wizard's button and
+    // the App-level header button shown whenever importing.
     let state_for_create = state.clone();
     let sink_for_create = sink.clone();
     let assets_for_create = assets.clone();
@@ -476,6 +523,7 @@ pub fn App() -> Element {
     let progress_now = progress_text.read().clone();
     let status_now = status_note.read().clone();
     let hub_now = hub_object.read().clone();
+    let importing_now = *importing.read();
     let settings_now = settings.read().clone();
     let settings_keys = settings_now.as_object().map(|map| map.len());
     let settings_label = match settings_keys {
@@ -528,8 +576,17 @@ pub fn App() -> Element {
                     "設定"
                 }
             }
-            if !progress_now.is_empty() {
-                p { style: "color: #555;", "{progress_now}" }
+            if !progress_now.is_empty() || importing_now {
+                div { style: "display: flex; align-items: center; gap: 8px;",
+                    p { style: "color: #555; margin: 4px 0;", "{progress_now}" }
+                    if importing_now {
+                        button {
+                            onclick: move |_| on_cancel.call(()),
+                            style: "padding: 4px 12px;",
+                            "取り込みをキャンセル"
+                        }
+                    }
+                }
             }
             if let Some(err) = error_now.as_ref() {
                 div {
@@ -608,20 +665,53 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn append_media_element_appends_once_and_dedupes() {
+    fn append_media_element_dedupes_on_core_key_not_hash() {
+        // Dedupe key mirrors core prepare_for_save:
+        // (fileName, partialPath, inputSource). The content-sample
+        // hash is NOT part of the key.
         let mut hub = json!({ "hubName": "demo", "images": [] });
-        let element = json!({ "hash": "abc", "fileName": "a.mp4", "cleanName": "a" });
+        let element = json!({
+            "hash": "abc", "fileName": "a.mp4", "cleanName": "a",
+            "partialPath": "", "inputSource": 0
+        });
         assert!(append_media_element(&mut hub, element.clone()));
         assert_eq!(hub["images"].as_array().unwrap().len(), 1);
-        // Same hash + fileName again (restarted scan) -> skipped.
+        // Exact re-emission of the same (fileName, partialPath,
+        // inputSource) triple -> skipped (restarted scan).
         assert!(!append_media_element(&mut hub, element));
         assert_eq!(hub["images"].as_array().unwrap().len(), 1);
-        // Different fileName under the same hash is a distinct element.
+        // Same fileName AND same hash, different partialPath:
+        // a distinct item (identical copy in a subfolder) — kept.
         assert!(append_media_element(
             &mut hub,
-            json!({ "hash": "abc", "fileName": "b.mp4" })
+            json!({ "hash": "abc", "fileName": "a.mp4", "partialPath": "sub", "inputSource": 0 })
         ));
-        assert_eq!(hub["images"].as_array().unwrap().len(), 2);
+        // Same fileName + partialPath, different inputSource: kept.
+        assert!(append_media_element(
+            &mut hub,
+            json!({ "hash": "abc", "fileName": "a.mp4", "partialPath": "", "inputSource": 1 })
+        ));
+        // inputSource as string "0" normalizes to number 0's key
+        // via core's input_source_key — still deduped.
+        assert!(!append_media_element(
+            &mut hub,
+            json!({ "hash": "zzz", "fileName": "a.mp4", "partialPath": "", "inputSource": "0" })
+        ));
+        assert_eq!(hub["images"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn importing_after_progress_pins_lifecycle() {
+        // Non-done stages (scan/extraction running) -> importing.
+        assert!(importing_after_progress("importingMeta", false));
+        assert!(importing_after_progress("importingScreenshots", false));
+        assert!(importing_after_progress("scanningFaces", true));
+        // "done" ends the lifecycle from either state.
+        assert!(!importing_after_progress("done", true));
+        assert!(!importing_after_progress("done", false));
+        // Empty stage leaves the state untouched.
+        assert!(importing_after_progress("", true));
+        assert!(!importing_after_progress("", false));
     }
 
     #[test]
