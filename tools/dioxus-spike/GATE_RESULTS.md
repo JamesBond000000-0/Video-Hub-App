@@ -756,3 +756,129 @@ faceインデックス保存、当面対象外の範囲、非Windows未検証は
   `%TEMP%\opencode\visual-check2\gerrardon.vha2` を原本として
   使用した（スクリプトはDownloads側が存在すればそちらを優先し、
   実際に使用したパスをJSONLに記録する）。
+
+## Phase 3 スライス2完了記録（Persons／顔UI、2026-12-14）
+
+Phase 2完了記録で後送りとしたpersons／顔UI（サイドバー＋人物
+フィルター、Persons画面、検出顔ビューア、顔設定＋モデルダウン
+ロード）をDioxusデスクトップへ移植したスライスである。コアの
+ハンドラ／ペイロード／保存形式は変更していない（Task 1–6の
+コミット: `1c871b8e` メディアプロトコルへのfacecrops／
+facealigned追加、`86b51f88` 5チャネルの配線とview-model、
+`256a19af` サイドバーとHome人物フィルター、`be1b70b9`
+Persons画面（rename／hide／groups／split／move／merge）、
+`a5702fa5` 検出顔ビューア（pin／exclude／restore）、
+`9d9dba6e` 設定画面の顔セクション＋モデルダウンロード）。
+
+### GUI検証（Task 7）
+
+- **スクリプト**: `apps/vha-desktop/gate-regression/
+  task10-persons.ps1`（再ビルドした `vha-desktop.exe` に対して
+  実行。証跡JSONL＋スクリーンショット＋UIAダンプは
+  `apps/vha-desktop/gate-regression/task10-out/`、secretは
+  コミット対象外）。確定runは全ステップPASS（`pass=true /
+  corePass=true`、task4・optionalもPASS）。
+- **フィクスチャの扱い**: `%TEMP%\opencode\visual-check2` の
+  freshなtempコピーに対してのみ実行。コピーの `.vha2` は
+  起動前にコピー上でのみ書き換え、`inputDirs` を
+  `C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos`
+  の1件のみにし（起動前に再読して文字列をassert）、
+  `faceSettings.modelPack` をコピーのindex `modelId`
+  `buffalo_l-r50` に対応する `quality`（`crates/vha-core/src/
+  face.rs` の `pack_info` 対応表）へ揃えた。アプリはfreshな
+  temp設定コピーに対して `PORTABLE_EXECUTABLE_DIR` で起動。
+  `Downloads\aniota` を指すハブは一度も開いていない。
+- **コアジャーニー（各ステップでコピーの `faces/index.json` /
+  `.vha2` をディスクから再読して検証）**: ハブを開くとサイド
+  バーに2人物（`Person 4`＝p000004／`Person 1`＝p000001、代表
+  クロップ付き）が表示→サイドバー行クリックでグリッドが
+  `0..0 of 0` へ狭まり、ツールバーのクリアチップ
+  （`人物フィルターをクリア: Person 4 ✕`）が表示され、クリックで
+  `0..1 of 1` へ復帰→Persons画面に2カード（`1 videos · 11 faces` /
+  `1 videos · 10 faces`）→p000001のrename（`Task10 Renamed` が
+  indexへ永続化）→hide→unhide（`hidden` の遷移が両方向とも
+  永続化）→検出顔ビューア（p000001=10顔＋p000004=11顔＝計21顔）
+  →素クリックで代表顔pin（p000004の
+  `representativeFaceId` が `gerrardon001-0001` へ永続化）→
+  顔1件のexclude→restore（`gerrardon001-0004` が
+  `excludedFaces` へ入り／戻ることを両方向で確認。なおビューア
+  内のCtrlクリック多重選択はexclude試行では合成入力で選択が
+  成立せず素クリック選択へフォールバックし、restore試行では
+  Ctrlクリックで選択できた——ビューア側のCtrl選択は合成入力下で
+  不安定として記録する。カード側のCtrl／Metaクリックは下記の
+  とおりPASSした）→p000004のグループ#2（8顔）を新人物
+  p000005へsplit（11顔の真部分集合として永続化）→別グループを
+  未割当へmove（2顔）→未割当パネルからp000004へ戻す（両方
+  永続化）→最後に破壊的操作としてp000005をp000001へmerge
+  （生存者はp000001、18顔。p000004は3顔のまま）。
+- **Task 4ランタイムゲート**: Ctrl+クリックでカードのmerge
+  選択がトグルされ（画面遷移なし、`Merge (1)` 表示）**PASS**。
+  Meta（Winキー）+クリックも同様に選択トグルされ**PASS**
+  （Dioxus 0.7.10の修飾子配線は実機で動作した）。ヘッダーの
+  Merge peopleトグル＋カード上チェックボックス経由のmerge選択
+  も**PASS**（二重トグルで選択が入る／戻ることも確認）。
+  ペイロード変更時のarmリセットも**PASS**（merge選択2件→
+  `Confirm merge` までarm→人物hideでindex更新→arm＋選択が
+  クリアされ `Merge (0)` に戻り、ディスク上のmergeは未実行
+  （人物数3→3不変））。Persons画面でのEsc→Homeも**PASS**
+  （Backボタン経路も併存）。
+- **設定**: 実行中に顔 `enabled` をトグルし、コピー `.vha2` の
+  `faceSettings.enabled` へ永続化されることを確認（true→
+  false→true）。`showPersonsSidebar` のoff→onもtemp設定コピー
+  へ永続化され、サイドバーが戻ることを確認。
+- **ハブ切替**: 人物フィルターが有効な状態で第2のfreshコピー
+  へ切り替え、サイドバーが新ハブの2人物（`Person 1` /
+  `Person 4`）のみを表示し、旧名（`Task10 Renamed`）もクリア
+  チップも残らないことを確認。最後にクリーン×終了。
+- **任意ステップ（ライトパックのダウンロード＋Scan now）**:
+  設定UIでmodel packをlightへ変更（コピー `.vha2` へ永続化）
+  し、`Download models` から実ダウンロードを実行。実機の
+  `%APPDATA%\Video Hub App 3\face-models\light\` へ
+  `det_500m.onnx`（2,524,817 B）と `w600k_mbf.onnx`
+  （13,616,099 B）が到着した。その後、別freshコピー（コピー側
+  の `faces/` のみ除去したfresh-scan用）×lightパック＋enabledで
+  `Scan faces now` を実行し、indexが `modelId=buffalo_sc-mbf`・
+  3人物・11顔で生成されることを確認した（確定runでは「既に
+  ダウンロード済み」としてダウンロードをスキップし、Scanを
+  再度PASSで確認）。ネットワークは正常に動作した。
+- **自動化側の反復**: 確定runまでの各runの失敗はすべて
+  スクリプト側の要因だった（PS変数の大文字小文字衝突、ビュー
+  ア顔ボタンの画面下端配置に対するInvoke化、除外顔ボタンの
+  名前変化（`False detection …`）への追随、ネイティブ
+  `<select>` 選択の複数ストラテジ化、renameのEnter／blur
+  リトライ、修飾子クリックの対象をrename用name-divからカード
+  画像へ変更）。アプリ側の欠陥は確定runでは検出されなかった。
+  全runのJSONLは `task10-out/` に残置する。
+
+### テスト／ビルド
+
+- `cargo test --manifest-path apps/vha-desktop/Cargo.toml`:
+  **96 passed / 0 failed**。
+- `cargo test --workspace`（ルート）: **65 passed / 0 failed /
+  2 ignored**。
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml` 成功。
+  警告は既存の2件のみ（`ort::ep::ExecutionProvider` のunused
+  import、`sleep.rs` のdead_code variant）で新規なし。
+
+### 残存・後送り
+
+- **カードのホバー時クロップ循環は未実装**（仕様のsub-choice
+  どおり後送り。カードは固定代表クロップ表示）。
+- 顔インデックス保存コストの本番規模での実測は未実施
+  （フィクスチャは4.4KBで自明に安価。大きなハブの指定が前提）。
+- i18n適用、非Windows動作は従来どおり未検証。
+- ビューア内Ctrl多重選択の合成入力での不安定さ（上記）は
+  実機手入力では未再現確認。必要ならフォローアップで再検証。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の `portable/settings.json` も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1
+と同様に `%TEMP%\opencode\visual-check2\gerrardon.vha2` を
+原本（保護対象）として使用した（スクリプトはDownloads側が
+存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
+する）。
