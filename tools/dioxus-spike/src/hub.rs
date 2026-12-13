@@ -51,6 +51,9 @@ pub fn parse_hub(path: &Path) -> Result<ParsedHub, String> {
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| format!("no parent directory for {}", path.display()))?;
+    if !is_safe_hub_name(&file.hub_name) {
+        return Err(format!("unsafe hubName: {:?}", file.hub_name));
+    }
     let asset_dir = hub_dir.join(format!("vha-{}", file.hub_name));
     let entries = file
         .images
@@ -91,7 +94,36 @@ pub fn resolve_media(asset_dir: &Path, kind: &str, hash: &str) -> Result<PathBuf
     if !candidate.starts_with(&base) {
         return Err(format!("media path escapes asset dir: {}", candidate.display()));
     }
+    // Lexical containment is not enough: a junction/symlink inside the
+    // asset dir can point outside it. When the target exists, require the
+    // canonical target to stay under the canonical base.
+    if candidate.exists() {
+        if let Ok(base_canon) = std::fs::canonicalize(&base) {
+            if let Ok(cand_canon) = std::fs::canonicalize(&candidate) {
+                if !cand_canon.starts_with(&base_canon) {
+                    return Err(format!(
+                        "media path escapes asset dir via link: {}",
+                        candidate.display()
+                    ));
+                }
+            }
+        }
+    }
     Ok(candidate)
+}
+
+fn is_safe_hub_name(name: &str) -> bool {
+    if name.is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    if name.contains('/')
+        || name.contains('\\')
+        || name.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
 }
 
 fn normalize_lexically(path: &Path) -> PathBuf {
@@ -122,6 +154,54 @@ mod tests {
         assert_eq!(hub.hub_name, "gerrardon");
         assert_eq!(hub.entries.len(), 1);
         assert_eq!(hub.entries[0].hash, "c28571fe5a7d923c8e660523352b58a1");
+    }
+
+    #[test]
+    fn parse_hub_rejects_traversal_hub_name() {
+        let dir: PathBuf = std::env::temp_dir().join(format!(
+            "dioxus-spike-hubname-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("evil.vha2");
+        std::fs::write(
+            &file,
+            r#"{"hubName":"../outside","images":[]}"#,
+        )
+        .unwrap();
+        let result = parse_hub(&file);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_err(), "traversal hubName must be rejected: {result:?}");
+    }
+
+    #[test]
+    fn resolve_media_rejects_junction_escape() {
+        // Build: base/thumbnails ->(junction) outside/, outside/abc.jpg exists.
+        // resolve_media must reject because the canonical target escapes base.
+        let root: PathBuf = std::env::temp_dir().join(format!(
+            "dioxus-spike-junction-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let base = root.join("vha-test");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("abc123.jpg"), b"secret").unwrap();
+        let link = base.join("thumbnails");
+        let link_ok = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", &link.to_string_lossy(), &outside.to_string_lossy()])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !link_ok {
+            let _ = std::fs::remove_dir_all(&root);
+            return; // junctions unavailable on this host; nothing to prove here
+        }
+        let result = resolve_media(&base, "thumbnails", "abc123");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(result.is_err(), "junction escape must be rejected: {result:?}");
     }
 
     #[test]

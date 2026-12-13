@@ -8,15 +8,34 @@ pub struct VideoMeta {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanReport {
+    pub found: Vec<PathBuf>,
+    pub errors: Vec<String>,
+}
+
 pub fn scan_videos(root: &Path) -> Vec<PathBuf> {
+    scan_videos_report(root).found
+}
+
+/// Like `scan_videos` but keeps per-entry walk errors instead of dropping
+/// them silently, so partial scans are visible to the caller.
+pub fn scan_videos_report(root: &Path) -> ScanReport {
     let mut found = Vec::new();
+    let mut errors = Vec::new();
     let walker = walkdir::WalkDir::new(root).into_iter();
     for entry in walker.filter_entry(|e| {
         !(e.file_type().is_dir()
             && e.file_name().to_string_lossy().starts_with("vha-")
             && e.path() != root)
     }) {
-        let Ok(entry) = entry else { continue };
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                errors.push(format!("scan error: {e}"));
+                continue;
+            }
+        };
         if !entry.file_type().is_file() {
             continue;
         }
@@ -30,7 +49,7 @@ pub fn scan_videos(root: &Path) -> Vec<PathBuf> {
         }
     }
     found.sort();
-    found
+    ScanReport { found, errors }
 }
 
 fn locate_on_path(env_var: &str, exe_names: &[&str]) -> Result<PathBuf, String> {
@@ -87,20 +106,33 @@ pub fn probe_metadata(ffprobe: &Path, path: &Path) -> Result<VideoMeta, String> 
     }
     let json: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(|e| format!("parse ffprobe json: {e}"))?;
+    parse_probe_json(&json).map_err(|e| format!("{e} (in {})", path.display()))
+}
+
+/// Parse ffprobe's JSON strictly: a missing video stream, width, height, or
+/// duration is an error rather than a silent zero.
+pub fn parse_probe_json(json: &serde_json::Value) -> Result<VideoMeta, String> {
     let stream = json
         .get("streams")
         .and_then(|s| s.get(0))
-        .ok_or_else(|| format!("no video stream in ffprobe output for {}", path.display()))?;
-    let width = stream.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let height = stream.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let duration_sec = stream
-        .get("duration")
-        .map(|v| match v {
-            serde_json::Value::String(s) => s.parse::<f64>().unwrap_or(0.0),
-            serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0),
-            _ => 0.0,
-        })
-        .unwrap_or(0.0);
+        .ok_or_else(|| "no video stream in ffprobe output".to_string())?;
+    let width = stream
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "missing width in ffprobe output".to_string())? as u32;
+    let height = stream
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| "missing height in ffprobe output".to_string())? as u32;
+    let duration_sec = match stream.get("duration") {
+        Some(serde_json::Value::String(s)) => s
+            .parse::<f64>()
+            .map_err(|_| format!("unparsable duration: {s}"))?,
+        Some(serde_json::Value::Number(n)) => {
+            n.as_f64().ok_or_else(|| "unparsable duration".to_string())?
+        }
+        _ => return Err("missing duration in ffprobe output".to_string()),
+    };
     Ok(VideoMeta {
         duration_sec,
         width,
@@ -123,7 +155,11 @@ pub fn make_thumbnail(
         .arg(&out)
         .output()
         .map_err(|e| format!("run ffmpeg on {}: {e}", src.display()))?;
-    if !output.status.success() || !out.is_file() {
+    let out_nonempty = out
+        .metadata()
+        .map(|m| m.len() > 0)
+        .unwrap_or(false);
+    if !output.status.success() || !out_nonempty {
         return Err(format!(
             "ffmpeg thumbnail failed for {}: {}",
             src.display(),
@@ -137,6 +173,23 @@ pub fn make_thumbnail(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn parse_probe_json_rejects_missing_fields() {
+        let missing_width = serde_json::json!({"streams": [{"height": 1080, "duration": "12.5"}]});
+        assert!(parse_probe_json(&missing_width).is_err());
+        let no_streams = serde_json::json!({"streams": []});
+        assert!(parse_probe_json(&no_streams).is_err());
+    }
+
+    #[test]
+    fn parse_probe_json_reads_stream_fields() {
+        let value = serde_json::json!({"streams": [{"width": 1920, "height": 1080, "duration": "180.6"}]});
+        let meta = parse_probe_json(&value).unwrap();
+        assert_eq!(meta.width, 1920);
+        assert_eq!(meta.height, 1080);
+        assert!((meta.duration_sec - 180.6).abs() < 0.001);
+    }
 
     #[test]
     fn scan_videos_finds_only_mp4_outside_vha_dirs() {

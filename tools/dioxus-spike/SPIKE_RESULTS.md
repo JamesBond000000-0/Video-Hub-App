@@ -1,6 +1,7 @@
-# Dioxus Desktop Spike — 検証結果（途中経過）
+# Dioxus Desktop Spike — 検証結果（最終判定版）
 
-判定はTask 6で確定する。本ファイルは各タスクの結果を追記していく作業メモである。
+判定: **Conditional Go**（条件付きで方式1を本採用。詳細は末尾の判定セクション）。
+本ファイルはフェーズ1の判断材料として使う記録であり、最終レビュー後の修正も含めて確定させた。
 
 ## 環境
 
@@ -37,7 +38,7 @@
 
 - 結果: 成立。
 - `parse_hub` / `resolve_media` の単体テスト2件合格（コピー読み込み、トラバーサル拒否）。
-- メディア配信はカスタムプロトコル方式（`Config::with_custom_protocol("spikemedia", …)`、config.rs:226で確認したシグネチャを使用）を採用。配信スコープは、ハブを開いた時に設定される `asset_dir` 配下のみとし、`resolve_media` の検証（kind許可リスト＋hash文字検証＋正規化後プレフィックス確認）を通ったファイルだけを返す。
+- メディア配信はカスタムプロトコル方式（`Config::with_custom_protocol("spikemedia", …)`、config.rs:226で確認したシグネチャを使用）を採用。**ハブメディア（thumbnails/filmstrips）については**、ハブを開いた時に設定される `asset_dir` 配下のみを対象とし、`resolve_media` の検証を通ったファイルだけを返す（最終レビュー後に `hubName` の単一コンポーネント検証と、存在するファイルに対する正規化後包含確認（junction/シンボリックリンク経由の逸脱拒否）を追加し、テストで固定した）。なおspikeには検証専用の別枝（生成サムネイル用 `out/` と、テストフォルダ内動画のインデックス配信 `videos/`）も存在するが、これらは本番の配信設計として流用しない。
 - WindowsでのURL変換の実測: `<img src="http://spikemedia.thumbnails/<hash>.jpg">` に対するリクエストはハンドラ内で `spikemedia://thumbnails/<hash>.jpg` として届いた（ホスト部にkindが来る）。初回実装はこの形を取りこぼして404になったため、ホスト断片とパス断片を両方セグメントとして連結するよう修正した（実測ログ: `uri=spikemedia://thumbnails/c28571fe…jpg`）。
 - ダイアログでハブコピー（`dioxus-spike-hub\gerrardon.vha2`）を開き、Jeremy Zuckerエントリのサムネイル表示を確認。証跡: `results/02-hub-thumb.png`。ホバーではフィルムストリップ画像への切替リクエストと配信も確認した（証跡: `results/02-hub-hover.png`、プロトコルログの2行目）。
 - 原本不変: 検証前後で `visual-check2\gerrardon.vha2` のSHA-256は `2BBF4BD6…AB04B` のまま一致。
@@ -67,7 +68,7 @@
 ## 項目6: ウィンドウ周りと閉じる時保存（Task 1調査＋Task 5）
 
 - 閉じる時保存【必須】: 成立（データ保護の意味では必須パリティを満たす）。
-  - 正常系: dirty状態で×を押すと、先に `save_marker`（一時ファイル経由の原子的置換）で `spike-state.json` が更新されてから終了することを確認した。証跡: `results/05-close-dirty.png`、保存内容 `spike-close-save`。
+  - 正常系: dirty状態で×を押すと、先に `save_marker` で `spike-state.json` が更新されてから終了することを確認した。証跡: `results/05-close-dirty.png`、保存内容 `spike-close-save`。（最終レビュー後に置換方式を、削除→renameという間隙のある方式から、一意な一時ファイルへの書き込み＋同期＋Windows `MoveFileEx`・上書き置換（失敗時は既存ファイルを壊さないことと、失敗時の既存データ保持をテストで固定）へ改善した。電源断等に対する完全な耐久性保証はフェーズ1の設計事項であり、本spikeの主張範囲外である。）
   - 異常系: 保存先を壊した（親がファイルのため作成失敗）状態で×を押すと、終了せずウィンドウにエラーメッセージ（`close error: create … (os error 183)`）を表示して開いたままになることを確認した。保存先を直して再び×を押すと保存→終了することを確認した。証跡: `results/05-close-failed-stays-open.png`、`results/05-close-restored.png`。
   - 仕組み: Dioxus 0.7.10にはclose veto用コールバックが無い。代わりに「wryイベントハンドラが `handle_close_requested` より先に走り、その時点の `WindowCloseBehaviour` セルを読む」というイベント順序を利用し、ハンドラ内で同期保存→成功時は `WindowCloses`／失敗時は `WindowHides` に切り替える。
   - 残課題（重要）: 失敗時に `WindowHides` で隠れたウィンドウの再表示は、次のイベント/描画フラッシュに依存し、無入力のままでは再表示が遅れる場合があることを観測した（データは失われないが、ユーザーが「閉じた」と誤認しうる）。本番移植では再表示を決定的にする手段（毎イベントでの再表示チェック、トレイ常駐＋明示Quit方式など）を設計で確定させること。これが唯一の要注意点である。
@@ -83,16 +84,16 @@
 | 3 | 空フォルダの指定2本だけを取り込む | 成立 | 2件のみ・1920×1080・秒数一致（`results/03-import.png`、`03-import-scroll.png`） |
 | 4 | ホバー動画プレビュー | 成立（`<video>` 本体） | フレーム進行＋Range配信ログ（`results/04-grid-hover.png`） |
 | 5 | 大量一覧の仮想化 | 成立 | 5,000件中20件のみ描画、スクロール追随（`results/04-grid-scrolled.png`） |
-| 6 | ウィンドウ周り／閉じる時保存 | 保存は成立（再表示に要設計） | 正常系・異常系・復旧系を確認（`results/05-close-*.png`）。境界なし/テーマはAPI上可能で未実装 |
+| 6 | ウィンドウ周り／閉じる時保存 | 条件付き成立（データ保護は成立、再表示の決定的方式は未確立） | 正常系・異常系・復旧系を確認（`results/05-close-*.png`）。境界なし/テーマはAPI上可能で未実装 |
 
-## Go/No-Go 判定: **Go（方式1を本採用する）**
+## Go/No-Go 判定: **Conditional Go（条件付きで方式1を本採用する）**
 
-設計書§6の基準（1〜3成立、4は再生制御または代替成立、5に破綻なし、6の閉じる時保存成立）をすべて満たしたため、方式1（フルDioxus Desktop）を本採用とし、フェーズ1（コア切り出しとMVP画面移植）の計画へ進んでよい。
+設計書§6の基準（1〜3成立、4は再生制御または代替成立、5に破綻なし、6の閉じる時保存成立）は満たしたが、項目6は「データは失われない」ことの証明であり、「失敗時にウィンドウが確実に画面へ戻る」ことまでは証明していない。そのため無条件のGoではなく条件付きGoとする。フェーズ1に進んでよいが、下記のゲートをフェーズ1着手前に潰すことを条件とする。
 
-条件・申し送り:
+条件・申し送り（フェーズ1の入口ゲート）:
 
-- 閉じる時保存の「失敗時に隠れたウィンドウの再表示」は決定的でない現行回避策のまま本番化しないこと。フェーズ1の設計で、毎イベントでの再表示チェック／トレイ常駐＋明示Quit など、無入力でも確実な方式を確定させること（データ保護そのものは成立している）。
-- メディア配信はカスタムプロトコル（`with_custom_protocol`）を軸に、本番ではハブ単位の許可スコープ解決として設計し直すこと（spikeの `out/` ルートやインデックスURLは流用しない）。
+- 閉じる時保存の再表示を決定的にする方式を、無入力でも再表示できるプロトタイプで実証すること（例: パッチ/フォークしたDioxus Desktopでの真实のclose-veto、またはトレイ常駐＋明示Quit方式）。あわせて、イベント順序への依存（フレームワーク内部仕様）がDioxus版アップグレードで壊れないことの回帰テストを用意すること。現行の「失敗時に隠れたウィンドウの再表示は決定的でない回避策」のまま本番化しないこと（データ保護そのものは成立している）。
+- メディア配信はカスタムプロトコル（`with_custom_protocol`）を軸に、本番ではハブ単位の許可スコープ解決として設計し直すこと（spikeの `out/` ルートやインデックスURLは流用しない）。全種別を単一のリゾルバに通し、`hubName`検証・正規化包含（symlink/junction・符号化トラバーサル・2つ目のハブを開くケースを含むテスト）までを本番設計で担保すること（spikeでは `hubName`検証と存在ファイルの正規化包含を最終レビュー後に追加・テスト済み）。
 - 境界なしウィンドウ＋自前タイトルバー（ドラッグは `DesktopContext::drag()`）とテーマ追随（tao `ThemeChanged` 経由）は代替可領域のため、MVPでは後回しでよい。
 - 配布は個人利用・未署名で確定済み。`dx` CLIは未導入のため、バンドル手段はフェーズ1以降で改めて選定する。
 
@@ -103,7 +104,17 @@
 
 ## テスト結果
 
-spike単体テスト6件すべて合格（`cargo test --manifest-path tools/dioxus-spike/Cargo.toml`）:
+spike単体テスト11件すべて合格（`cargo test --manifest-path tools/dioxus-spike/Cargo.toml`、最終レビュー後の修正パスで5件追加）:
 `visible_range_mid_list` / `visible_range_clamps_at_end` / `resolve_media_rejects_traversal_hash` /
 `parse_hub_copy_returns_gerrardon_entry` / `scan_videos_finds_only_mp4_outside_vha_dirs` /
-`save_marker_writes_and_overwrites`。
+`save_marker_writes_and_overwrites` / `parse_hub_rejects_traversal_hub_name` /
+`resolve_media_rejects_junction_escape` / `save_marker_failure_preserves_existing_destination` /
+`parse_probe_json_rejects_missing_fields` / `parse_probe_json_reads_stream_fields`。
+
+## 最終レビュー後の修正（要約）
+
+- 判定を無条件Goから **Conditional Go** へ格下げし、再表示の決定的方式の実証をフェーズ1の入口ゲートとして明記。
+- メディアスコープ: `hubName` のトラバーサルを `parse_hub` で拒否し、存在するメディアファイルについては正規化後の包含でjunction/シンボリックリンク経由の逸脱を拒否するよう修正（テスト追加）。本文のスコープ主張はハブメディア枝に限定して正確化。
+- `save_marker`: 固定名一時ファイル＋削除→renameをやめ、一意な一時名＋書き込み同期＋Windows `MoveFileEx` の上書き置換（他OSはrename）へ変更。失敗時に既存宛先が保持されることをテストで固定。「原子的」という表現は取り下げ、上記の正確な範囲に留めた。
+- 取り込み診断: ffprobe JSON解析を厳格化（欠落フィールドは黙って0にせずエラー）、スキャンの走査エラーを保持するレポートを追加し、画面の取り込み結果にもエラー件数と内容が残るようにした。サムネイル生成は非空ファイルであることも確認する。
+- 先送り（Minorとして記録）: インデックス式動画URLの付け替え問題、実パス固定テストの非Hermetic性、Range配信の単純さ、プロトコルログのハードコードパスとmutex unwrap、kind/拡張子の不整合。これらはフェーズ1設計で扱う。

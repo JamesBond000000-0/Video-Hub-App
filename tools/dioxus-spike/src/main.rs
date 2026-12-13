@@ -287,7 +287,9 @@ fn App() -> Element {
                 onclick: move |_| {
                     let root = PathBuf::from(r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos");
                     let out_dir = PathBuf::from(r"C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-out");
-                    let found = import_probe::scan_videos(&root);
+                    let report = import_probe::scan_videos_report(&root);
+                    let found = report.found;
+                    let mut errors: Vec<String> = report.errors;
                     let ffprobe = match import_probe::locate_ffprobe() {
                         Ok(p) => p,
                         Err(e) => {
@@ -320,10 +322,26 @@ fn App() -> Element {
                                 duration_sec: meta.duration_sec,
                                 thumb_hash,
                             }),
-                            Err(e) => status.set(format!("import failed for {}: {e}", path.display())),
+                            Err(e) => {
+                                errors.push(format!("import failed for {}: {e}", path.display()))
+                            }
                         }
                     }
-                    status.set(format!("import root={} count={}", root.display(), items.len()));
+                    if errors.is_empty() {
+                        status.set(format!(
+                            "import root={} count={} errors=0",
+                            root.display(),
+                            items.len()
+                        ));
+                    } else {
+                        status.set(format!(
+                            "import root={} count={} errors={} [{}]",
+                            root.display(),
+                            items.len(),
+                            errors.len(),
+                            errors.join(" | ")
+                        ));
+                    }
                     imported.set(items);
                 },
                 "テストフォルダを取り込む"
