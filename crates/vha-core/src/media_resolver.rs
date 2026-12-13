@@ -77,6 +77,23 @@ pub fn current_hub_media(state: &VhaState, segments: &[String]) -> Result<PathBu
 /// Resolve `<asset_dir>/<kind>/<hash>.jpg`, rejecting any hash/kind that
 /// would escape `asset_dir`.
 fn resolve_media(asset_dir: &Path, kind: &str, hash: &str) -> Result<PathBuf, String> {
+  resolve_with_canonicalizer(asset_dir, kind, hash, &|path| {
+    std::fs::canonicalize(path)
+  })
+}
+
+/// [`resolve_media`] with the canonicalizer injected. The seam exists so
+/// the fail-closed canonicalize-failure branch is deterministically
+/// testable (a failure cannot be triggered portably against the real
+/// filesystem without races); production always passes
+/// `std::fs::canonicalize` via [`resolve_media`]. Behavior is otherwise
+/// identical.
+fn resolve_with_canonicalizer(
+  asset_dir: &Path,
+  kind: &str,
+  hash: &str,
+  canonicalize: &dyn Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, String> {
   if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
     return Err(format!("unknown media kind: {kind}"));
   }
@@ -101,10 +118,10 @@ fn resolve_media(asset_dir: &Path, kind: &str, hash: &str) -> Result<PathBuf, St
   // not exist, the lexical check above suffices and the reader reports
   // not-found.
   if candidate.exists() {
-    let base_canon = std::fs::canonicalize(&base).map_err(|error| {
+    let base_canon = canonicalize(&base).map_err(|error| {
       format!("cannot canonicalize media base {}: {error}", base.display())
     })?;
-    let cand_canon = std::fs::canonicalize(&candidate).map_err(|error| {
+    let cand_canon = canonicalize(&candidate).map_err(|error| {
       format!(
         "cannot canonicalize media path {}: {error}",
         candidate.display()
@@ -228,6 +245,49 @@ mod tests {
   }
 
   #[test]
+  fn resolve_with_canonicalizer_fails_closed_on_canonicalize_failure() {
+    // Existing candidate, injected canonicalizer: a canonicalize failure
+    // for the base or for the candidate must be Err (fail closed), never
+    // the spike's fail-open Ok. Pins the production branch of
+    // `resolve_with_canonicalizer` deterministically.
+    let root: PathBuf = std::env::temp_dir().join(format!(
+      "vha-core-media-resolver-failclosed-test-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let base = root.join("vha-test");
+    let kind_dir = base.join("thumbnails");
+    std::fs::create_dir_all(&kind_dir).unwrap();
+    std::fs::write(kind_dir.join("abc123.jpg"), b"jpeg").unwrap();
+    let candidate = kind_dir.join("abc123.jpg");
+
+    let fail_all = |_: &Path| -> std::io::Result<PathBuf> {
+      Err(std::io::Error::other("injected canonicalize failure"))
+    };
+    let base_result = resolve_with_canonicalizer(&base, "thumbnails", "abc123", &fail_all);
+
+    let fail_candidate = |path: &Path| -> std::io::Result<PathBuf> {
+      if path == candidate {
+        Err(std::io::Error::other("injected canonicalize failure"))
+      } else {
+        std::fs::canonicalize(path)
+      }
+    };
+    let candidate_result =
+      resolve_with_canonicalizer(&base, "thumbnails", "abc123", &fail_candidate);
+
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+      matches!(&base_result, Err(error) if error.contains("cannot canonicalize media base")),
+      "base canonicalize failure must fail closed: {base_result:?}"
+    );
+    assert!(
+      matches!(&candidate_result, Err(error) if error.contains("cannot canonicalize media path")),
+      "candidate canonicalize failure must fail closed: {candidate_result:?}"
+    );
+  }
+
+  #[test]
   fn resolve_hub_media_rejects_junction_escape() {
     // Build: base/thumbnails ->(junction) outside/, outside/abc123.jpg
     // exists. Resolution must reject because the canonical target escapes
@@ -243,14 +303,33 @@ mod tests {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("abc123.jpg"), b"secret").unwrap();
     let link = base.join("thumbnails");
-    let link_ok = std::process::Command::new("cmd")
+    let link_output = std::process::Command::new("cmd")
       .args(["/c", "mklink", "/J", &link.to_string_lossy(), &outside.to_string_lossy()])
-      .output()
+      .output();
+    let link_ok = link_output
+      .as_ref()
       .map(|o| o.status.success())
       .unwrap_or(false);
     if !link_ok {
+      let detail = match &link_output {
+        Ok(output) => format!(
+          "status={}, stdout={}, stderr={}",
+          output.status,
+          String::from_utf8_lossy(&output.stdout),
+          String::from_utf8_lossy(&output.stderr)
+        ),
+        Err(error) => error.to_string(),
+      };
       let _ = std::fs::remove_dir_all(&root);
-      return; // junctions unavailable on this host; nothing to prove here
+      // On Windows this test must prove the canonical escape is rejected,
+      // so junction creation failing is a test failure, not a skip.
+      #[cfg(windows)]
+      assert!(link_ok, "mklink /J must succeed on Windows: {detail}");
+      #[cfg(not(windows))]
+      {
+        let _ = detail;
+        return; // junctions unavailable off Windows; nothing to prove here
+      }
     }
     let segments = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
     let result = resolve_hub_media(&base, &segments);
