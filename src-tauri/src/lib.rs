@@ -14,7 +14,7 @@ pub fn run() {
     // Must be first: forwards a second instance's argv to this one and
     // exits the second process. A .vha2 argument opens that hub here.
     .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-      if let Some(path) = ipc::launch_file_from_args(&argv) {
+      if let Some(path) = vha_core::handlers::launch_file_from_args(&argv) {
         ipc::handle_external_hub_path(app, path);
       }
     }))
@@ -28,7 +28,7 @@ pub fn run() {
       );
       // A .vha2 passed on the command line (file association, manual launch)
       // wins over the hub restored from settings at startup.
-      if let Some(path) = ipc::launch_file_from_args(&std::env::args().collect::<Vec<_>>()) {
+      if let Some(path) = vha_core::handlers::launch_file_from_args(&std::env::args().collect::<Vec<_>>()) {
         state.set_launch_file(path);
       }
       app.manage(state);

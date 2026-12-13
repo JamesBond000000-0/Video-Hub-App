@@ -1,7 +1,10 @@
-//! Hub-lifecycle IPC handler cores, extracted from the Tauri shell
-//! (`src-tauri/src/ipc.rs`): open a hub, create a hub via the import
-//! wizard, save the current hub before loading another, and the save
-//! half of closing the window.
+//! IPC handler cores, extracted from the Tauri shell
+//! (`src-tauri/src/ipc.rs`): the hub lifecycle (open a hub, create a
+//! hub via the import wizard, save the current hub before loading
+//! another, and the save half of closing the window) plus the
+//! remaining orchestration channels — folder watching, media file
+//! operations (rename/delete/thumbnails/playlist), face recognition
+//! queries, edits and background passes, and settings updates.
 //!
 //! Signature note: the plan sketched `(&VhaState, &dyn EventSink,
 //! &dyn AssetAccess, args: Vec<Value>)`, but the watcher callback
@@ -24,7 +27,8 @@
 
 use std::{
   fs,
-  path::PathBuf,
+  path::{Path, PathBuf},
+  process::Command,
   sync::Arc,
 };
 
@@ -74,6 +78,101 @@ fn finish_import(sink: &Arc<dyn EventSink>) {
   );
 }
 
+/// Emit the error dialog for `result` when it is `Err` (best-effort
+/// through the sink), then return the result unchanged. This is the
+/// core counterpart of the shell's `with_error_dialog` dispatch
+/// wrapper; emit failures cannot propagate here because
+/// `EventSink::emit` returns `()` (accepted Task 5/8 class).
+fn with_error_dialog(
+  state: &VhaState,
+  sink: &Arc<dyn EventSink>,
+  content: &str,
+  result: Result<(), String>,
+) -> Result<(), String> {
+  match result {
+    Ok(()) => Ok(()),
+    Err(error) => {
+      show_error(state, sink, content, &error);
+      Err(error)
+    }
+  }
+}
+
+fn source_index_arg(args: &[Value], index: usize) -> Result<u64, String> {
+  match required_arg(args, index)? {
+    Value::Number(number) => number
+      .as_u64()
+      .ok_or_else(|| "Input source index must be a non-negative integer".to_string()),
+    Value::String(number) => number
+      .parse()
+      .map_err(|_| "Input source index must be a non-negative integer".to_string()),
+    _ => Err("Input source index must be a non-negative integer".to_string()),
+  }
+}
+
+fn string_arg(args: &[Value], index: usize) -> String {
+  args
+    .get(index)
+    .and_then(Value::as_str)
+    .unwrap_or_default()
+    .to_string()
+}
+
+fn string_vec_arg(args: &[Value], index: usize) -> Vec<String> {
+  args
+    .get(index)
+    .and_then(Value::as_array)
+    .map(|items| {
+      items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn elements_arg(args: &[Value], index: usize) -> Vec<Value> {
+  args
+    .get(index)
+    .and_then(Value::as_array)
+    .cloned()
+    .unwrap_or_default()
+}
+
+/// First `.vha2` path among launch arguments (file association / argv).
+pub fn launch_file_from_args(args: &[String]) -> Option<PathBuf> {
+  args.iter().skip(1).find_map(|arg| {
+    let path = PathBuf::from(arg);
+    let is_hub = path
+      .extension()
+      .and_then(|ext| ext.to_str())
+      .is_some_and(|ext| ext.eq_ignore_ascii_case("vha2"));
+    is_hub.then_some(path)
+  })
+}
+
+/// A hub was requested from outside the running frontend (single-instance
+/// second launch, macOS Opened event): deliver it through the Angular
+/// save-and-load flow when the frontend is listening; otherwise stash
+/// it for the startup pull. The Tauri shell wrapper retains the
+/// main-window existence check (its AppHandle/window wiring), which
+/// this core delivery cannot know.
+pub fn handle_external_hub_path(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  path: PathBuf,
+) {
+  if state.frontend_ready() {
+    sink.emit(
+      "open-hub-file-from-os",
+      vec![Value::String(path.to_string_lossy().to_string())],
+    );
+  } else {
+    state.set_launch_file(path);
+  }
+}
+
 fn default_screenshot_settings() -> Value {
   json!({
     "height": 288,
@@ -85,7 +184,7 @@ fn default_screenshot_settings() -> Value {
   })
 }
 
-pub fn screenshot_settings_from_wizard(wizard: &Value) -> Value {
+fn screenshot_settings_from_wizard(wizard: &Value) -> Value {
   let fixed = wizard
     .get("isFixedNumberOfScreenshots")
     .and_then(Value::as_bool)
@@ -485,6 +584,905 @@ pub fn start_import(
       }
     }
   }
+  Ok(())
+}
+
+/// `start-watching-folder`: record the source folder, start native
+/// watching when the watch toggle is on, and kick off a scan of the
+/// source. Errors emit the scan error dialog (as the old shell
+/// dispatch wrapper did) and propagate.
+pub fn start_watching_folder(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  with_error_dialog(
+    state,
+    sink,
+    "Could not scan the selected source folder",
+    (|| {
+      let source_index = source_index_arg(&args, 0)?;
+      let source_path = path_arg(&args, 1)?;
+      // persistent=true (watch toggle on) also starts continuous watching;
+      // persistent=false is a one-off scan (manual rescan / newly added source)
+      // and must not clear an existing watch flag or stop an active watcher.
+      let persistent = args
+        .get(2)
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+      let effective_watch = persistent || state.source_watch(source_index).unwrap_or(false);
+      state.update_source_folder(source_index, source_path.clone(), effective_watch)?;
+      if persistent {
+        state.start_watching(watch_change_callback(state, sink), source_index, &source_path)?;
+      }
+      let generation = state.begin_background_work();
+      media::spawn_scan(
+        JobCtx {
+          state: state.clone(),
+          sink: sink.clone(),
+        },
+        generation,
+        Some(vec![source_index]),
+      );
+      Ok(())
+    })(),
+  )
+}
+
+/// `stop-watching-folder`: stop native watching for one source and
+/// clear its watch flag.
+pub fn stop_watching_folder(
+  state: &Arc<VhaState>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let source_index = source_index_arg(&args, 0)?;
+  state.stop_watching(source_index);
+  state.set_source_watch(source_index, false)
+}
+
+/// `update-source-folder`: record a source folder path (and its watch
+/// flag) without starting a scan.
+pub fn update_source_folder(
+  state: &Arc<VhaState>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  state.update_source_folder(
+    source_index_arg(&args, 0)?,
+    path_arg(&args, 1)?,
+    args.get(2).and_then(Value::as_bool).unwrap_or(false),
+  )
+}
+
+/// `add-missing-thumbnails`: generate thumbnails for the given
+/// elements (args[0]) in the background. Errors emit the thumbnail
+/// error dialog (as the old shell dispatch wrapper did) and propagate.
+pub fn add_missing_thumbnails(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  with_error_dialog(
+    state,
+    sink,
+    "Could not generate the missing thumbnails",
+    (|| {
+      let images = required_arg(&args, 0)?
+        .as_array()
+        .cloned()
+        .ok_or_else(|| "Missing-thumbnail input must be an array".to_string())?;
+      let generation = state.begin_background_work();
+      media::spawn_missing_thumbnails(
+        JobCtx {
+          state: state.clone(),
+          sink: sink.clone(),
+        },
+        generation,
+        images,
+      );
+      Ok(())
+    })(),
+  )
+}
+
+/// `cancel-current-import`: cancel background work and finish the
+/// import progress signal.
+pub fn cancel_current_import(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+  state.cancel_background_work();
+  finish_import(sink);
+  Ok(())
+}
+
+/// `system-messages-updated`: store the frontend's localized system
+/// message table (args[0]).
+pub fn set_system_messages(
+  state: &Arc<VhaState>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  state.set_system_messages(required_arg(&args, 0)?.clone())
+}
+
+/// `update-additional-extensions`: store the comma-separated extra
+/// media extensions string (args[0]).
+pub fn update_additional_extensions(
+  state: &Arc<VhaState>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let extensions = required_arg(&args, 0)?
+    .as_str()
+    .ok_or_else(|| "Additional extensions must be a string".to_string())?
+    .split(',')
+    .map(|item| item.trim().to_string())
+    .collect();
+  state.set_additional_extensions(extensions)
+}
+
+/// `face-get-model-status`: report the face model packs' on-disk
+/// status (with the remembered provider resolution).
+pub fn face_model_status(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+  let settings = state.face_settings()?;
+  let resolution = state.face_provider_info()?;
+  sink.emit(
+    "face-model-status-returning",
+    vec![crate::face::model_status_with(
+      &settings,
+      &crate::face::face_models_root(),
+      resolution.as_ref(),
+    )],
+  );
+  Ok(())
+}
+
+/// `face-get-index`: reply with the hub's slim face index payload
+/// (or the empty payload when no hub is open).
+pub fn face_get_index(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+  let settings = state.face_settings()?;
+  let payload = match state.current_hub()? {
+    Some(hub) => crate::face::hub_index_payload(&hub.asset_folder, &settings),
+    None => crate::face::empty_index_payload(),
+  };
+  sink.emit("face-index-returning", vec![payload]);
+  Ok(())
+}
+
+/// All detected faces of one person (face-get-person-faces): backs
+/// the "detected faces" viewer, which needs per-face records the slim
+/// index payload no longer carries. Replies on
+/// `face-person-faces-returning` with [personId, faces].
+pub fn face_get_person_faces(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let person_id = string_arg(&args, 0);
+  let faces = match state.current_hub()? {
+    Some(hub) => {
+      let settings = state.face_settings()?;
+      let store = crate::face::hub_store(&hub.asset_folder, &settings);
+      crate::face::collect_person_faces(store.index(), &person_id)
+    }
+    None => Vec::new(),
+  };
+  sink.emit(
+    "face-person-faces-returning",
+    vec![Value::String(person_id), Value::Array(faces)],
+  );
+  Ok(())
+}
+
+/// The person a face currently belongs to (its stored personId, retained
+/// for excluded faces so the viewer can refresh/restore them).
+fn find_face_person_id(index: &Value, face_id: &str) -> Option<String> {
+  let videos = index.get("videos").and_then(Value::as_object)?;
+  for entry in videos.values() {
+    if let Some(faces) = entry.get("faces").and_then(Value::as_array) {
+      for face in faces {
+        if face.get("faceId").and_then(Value::as_str) == Some(face_id) {
+          return face.get("personId").and_then(Value::as_str).map(str::to_string);
+        }
+      }
+    }
+  }
+  None
+}
+
+/// Mark/restore a false detection (face-set-face-excluded): toggles
+/// the face's exclusion, re-clusters, then refreshes both the index
+/// payload and the detected-faces viewer list. Runs on a worker
+/// thread under the face-work lock, like the other store writers
+/// (re-clustering must not occupy the IPC thread).
+pub fn face_set_face_excluded(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let face_id = string_arg(&args, 0);
+  let excluded = args.get(1).and_then(Value::as_bool).unwrap_or(true);
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let settings = state.face_settings()?;
+  let lock = state.face_work_lock();
+  let sink = sink.clone();
+  std::thread::spawn(move || {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = crate::face::hub_store(&hub.asset_folder, &settings);
+    let person_id = find_face_person_id(store.index(), &face_id);
+    match store.set_face_excluded(&face_id, excluded) {
+      Ok(true) => {
+        // Index first, person faces second: the index receipt clears
+        // the frontend's person-faces cache, so the refreshed list
+        // must land after it.
+        sink.emit("face-index-returning", vec![store.payload()]);
+        if let Some(person_id) = person_id {
+          let faces = crate::face::collect_person_faces(store.index(), &person_id);
+          sink.emit(
+            "face-person-faces-returning",
+            vec![Value::String(person_id), Value::Array(faces)],
+          );
+        }
+      }
+      Ok(false) => {}
+      Err(error) => eprintln!("face exclusion failed for {face_id}: {error}"),
+    }
+  });
+  Ok(())
+}
+
+/// `face-settings-updated`: apply the settings patch (args[0]), then
+/// reply with the refreshed model status.
+pub fn face_settings_updated(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let patch = required_arg(&args, 0)?;
+  state.update_face_settings(patch)?;
+  face_model_status(state, sink)
+}
+
+/// `photo-settings-updated`: apply the photo settings patch (args[0]).
+pub fn photo_settings_updated(
+  state: &Arc<VhaState>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let patch = required_arg(&args, 0)?;
+  state.update_photo_settings(patch)?;
+  Ok(())
+}
+
+/// `face-download-models`: download a model pack (args[0]) on a
+/// worker thread, emitting `face-download-progress`; a second request
+/// while one is running is ignored. The status is refreshed either way.
+pub fn face_download_models(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let pack = string_arg(&args, 0);
+  if !crate::model_download::is_downloadable_pack(&pack) {
+    return Err(format!("Unknown model pack: {pack}"));
+  }
+  let Some(cancel) = state.begin_model_download() else {
+    return Ok(()); // a download is already running; its progress is showing
+  };
+  let sink = sink.clone();
+  let state = state.clone();
+  std::thread::spawn(move || {
+    let result = crate::model_download::run_download(
+      sink.as_ref(),
+      &pack,
+      &crate::face::face_models_root(),
+      &cancel,
+    );
+    state.finish_model_download();
+    if let Err(error) = result {
+      let stage = if error == "cancelled" { "cancelled" } else { "error" };
+      sink.emit(
+        "face-download-progress",
+        vec![json!({
+          "pack": pack,
+          "stage": stage,
+          "received": 0,
+          "total": 0,
+          "message": if stage == "error" { error } else { String::new() },
+        })],
+      );
+    }
+    // Refresh the model status either way so the settings view
+    // reflects whatever is on disk now.
+    if let Ok(settings) = state.face_settings() {
+      let resolution = state.face_provider_info().ok().flatten();
+      sink.emit(
+        "face-model-status-returning",
+        vec![crate::face::model_status_with(
+          &settings,
+          &crate::face::face_models_root(),
+          resolution.as_ref(),
+        )],
+      );
+    }
+  });
+  Ok(())
+}
+
+/// `face-download-cancel`: ask the running model download to stop.
+pub fn face_download_cancel(state: &Arc<VhaState>) -> Result<(), String> {
+  state.cancel_model_download();
+  Ok(())
+}
+
+/// Run a person edit serialized against every other face-store writer:
+/// the edit itself runs on a worker thread holding the face-work lock
+/// (queued behind any running scan pass), then the refreshed payload
+/// is emitted exactly like the synchronous handlers did.
+fn run_face_edit(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  edit: impl FnOnce(&mut crate::face::FaceStore) + Send + 'static,
+) -> Result<(), String> {
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let settings = state.face_settings()?;
+  let lock = state.face_work_lock();
+  let sink = sink.clone();
+  std::thread::spawn(move || {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = crate::face::hub_store(&hub.asset_folder, &settings);
+    edit(&mut store);
+    sink.emit("face-index-returning", vec![store.payload()]);
+  });
+  Ok(())
+}
+
+/// Mirror of the face-recluster handler in main-face.ts: recluster,
+/// then recompute attributes (the elements argument feeds the video
+/// path registry), then return the payload. Runs on a worker thread
+/// under the face-work lock: the full re-cluster plus per-person frame
+/// extraction must not occupy the IPC (main) thread.
+pub fn face_recluster(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let Some(hub) = state.current_hub()? else {
+    return face_get_index(state, sink);
+  };
+  let settings = state.face_settings()?;
+  let elements = elements_arg(&args, 0);
+  let lock = state.face_work_lock();
+  let sink = sink.clone();
+  let state = state.clone();
+  std::thread::spawn(move || {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = crate::face::hub_store(&hub.asset_folder, &settings);
+    crate::face_infer::recluster_pass(&settings, &mut store);
+    let registry = crate::face_infer::registry_for(&hub.input_dirs, &elements);
+    if let Some(info) = crate::face_infer::attributes_pass(&settings, &mut store, &registry) {
+      let _ = state.set_face_provider_info(info);
+    }
+    sink.emit("face-index-returning", vec![store.payload()]);
+  });
+  Ok(())
+}
+
+/// Manual scan from Settings (face-scan-request): scan every element
+/// that has no face data yet in the background, then recluster,
+/// recompute attributes, and broadcast face-index-updated — the same
+/// sequence the Electron face queue drains into.
+pub fn face_scan_request(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let settings = state.face_settings()?;
+  let elements = elements_arg(&args, 0);
+  let sink = sink.clone();
+  let state = state.clone();
+  let lock = state.face_work_lock();
+  std::thread::spawn(move || {
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (provider_info, changed) = crate::face_infer::scan_missing_pass(
+      &settings,
+      &hub.asset_folder,
+      &hub.input_dirs,
+      &elements,
+      Some(&state),
+      Some(sink.as_ref()),
+    );
+    crate::face_infer::finish_face_pass(
+      &state,
+      sink.as_ref(),
+      &settings,
+      &hub.asset_folder,
+      &hub.input_dirs,
+      &elements,
+      provider_info,
+      changed,
+    );
+  });
+  Ok(())
+}
+
+/// Recompute person attributes (face-attributes-request): re-extract
+/// the sample frames for the elements given, aggregate, store, and
+/// return the payload.
+pub fn face_attributes_request(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let Some(hub) = state.current_hub()? else {
+    return face_get_index(state, sink);
+  };
+  let settings = state.face_settings()?;
+  let elements = elements_arg(&args, 0);
+  let sink = sink.clone();
+  let state = state.clone();
+  let lock = state.face_work_lock();
+  std::thread::spawn(move || {
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = crate::face::hub_store(&hub.asset_folder, &settings);
+    let registry = crate::face_infer::registry_for(&hub.input_dirs, &elements);
+    if let Some(info) = crate::face_infer::attributes_pass(&settings, &mut store, &registry) {
+      let _ = state.set_face_provider_info(info);
+    }
+    sink.emit("face-index-returning", vec![store.payload()]);
+  });
+  Ok(())
+}
+
+/// `face-rename-person`: rename a person (args[0] id, args[1] name).
+pub fn face_rename_person(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let person_id = string_arg(&args, 0);
+  let name = string_arg(&args, 1).trim().to_string();
+  run_face_edit(state, sink, move |store| {
+    let _ = store.rename_person(&person_id, &name);
+  })
+}
+
+/// `face-set-person-hidden`: hide/unhide a person (args[0] id, args[1] flag).
+pub fn face_set_person_hidden(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let person_id = string_arg(&args, 0);
+  let hidden = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+  run_face_edit(state, sink, move |store| {
+    let _ = store.set_person_hidden(&person_id, hidden);
+  })
+}
+
+/// `face-merge-persons`: merge the persons in args[0] into one.
+pub fn face_merge_persons(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let ids = string_vec_arg(&args, 0);
+  run_face_edit(state, sink, move |store| {
+    let _ = store.merge_persons(ids);
+  })
+}
+
+/// `face-split-person`: split a person (args[0]) into the groups
+/// named by args[1].
+pub fn face_split_person(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let person_id = string_arg(&args, 0);
+  let group_keys = string_vec_arg(&args, 1);
+  run_face_edit(state, sink, move |store| {
+    let _ = store.split_person(&person_id, group_keys);
+  })
+}
+
+/// `face-move-groups`: move the groups in args[0] to args[1]
+/// (null/omitted target = ungroup).
+pub fn face_move_groups(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let group_keys = string_vec_arg(&args, 0);
+  let target = args
+    .get(1)
+    .and_then(Value::as_str)
+    .map(str::to_string);
+  run_face_edit(state, sink, move |store| {
+    let _ = store.move_groups(group_keys, target);
+  })
+}
+
+/// `face-set-person-representative`: set a person's representative
+/// face (args[0] person id, args[1] face id).
+pub fn face_set_person_representative(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let person_id = string_arg(&args, 0);
+  let face_id = string_arg(&args, 1);
+  run_face_edit(state, sink, move |store| {
+    let _ = store.set_person_representative(&person_id, &face_id);
+  })
+}
+
+/// Split a user/player argument string on whitespace, honoring
+/// single/double quotes (the frontend builds e.g. `--start-time=42`
+/// plus free-form user args). No shell is involved anywhere.
+fn split_player_args(args: &str) -> Vec<String> {
+  let mut out: Vec<String> = Vec::new();
+  let mut current = String::new();
+  let mut quote: Option<char> = None;
+  let mut escaped = false;
+  for character in args.chars() {
+    if escaped {
+      current.push(character);
+      escaped = false;
+    } else if character == '\\' && quote == Some('"') {
+      escaped = true;
+    } else if let Some(active) = quote {
+      if character == active {
+        quote = None;
+      } else {
+        current.push(character);
+      }
+    } else if character == '"' || character == '\'' {
+      quote = Some(character);
+    } else if character.is_whitespace() {
+      if !current.is_empty() {
+        out.push(std::mem::take(&mut current));
+      }
+    } else {
+      current.push(character);
+    }
+  }
+  if !current.is_empty() {
+    out.push(current);
+  }
+  out
+}
+
+/// Rename a media file on disk (try-to-rename-this-file in
+/// main-ipc.ts). Always replies `rename-file-response` with
+/// [index, success, renameTo, oldFileName, errMsg?]; the frontend
+/// re-enables its rename dialog only on that reply.
+pub fn rename_media_file(
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let source_folder = path_arg(&args, 0)?;
+  let rel_path = string_arg(&args, 1);
+  let file = string_arg(&args, 2);
+  let rename_to = string_arg(&args, 3);
+  let index = args.get(4).cloned().unwrap_or(Value::Null);
+
+  let reply = |success: bool, err_msg: Option<&str>| {
+    sink.emit(
+      "rename-file-response",
+      vec![
+        index.clone(),
+        Value::Bool(success),
+        Value::String(rename_to.clone()),
+        Value::String(file.clone()),
+        err_msg.map(|msg| Value::String(msg.to_string())).unwrap_or(Value::Null),
+      ],
+    );
+  };
+
+  // The new name must be a plain file name, never a path.
+  let plain_name = Path::new(&rename_to)
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned());
+  if plain_name.as_deref() != Some(rename_to.as_str()) || rename_to.is_empty() {
+    reply(false, Some("RIGHTCLICK.errorSomeError"));
+    return Ok(());
+  }
+
+  let original = hub::video_path(&source_folder, &rel_path, &file);
+  let renamed = hub::video_path(&source_folder, &rel_path, &rename_to);
+  if renamed.exists() {
+    reply(false, Some("RIGHTCLICK.errorFileNameExists"));
+    return Ok(());
+  }
+  match fs::rename(&original, &renamed) {
+    Ok(()) => reply(true, None),
+    Err(error) => {
+      let err_msg = if error.kind() == std::io::ErrorKind::NotFound {
+        "RIGHTCLICK.errorFileNotFound"
+      } else {
+        "RIGHTCLICK.errorSomeError"
+      };
+      eprintln!("rename failed for {}: {error}", original.display());
+      reply(false, Some(err_msg));
+    }
+  }
+  Ok(())
+}
+
+/// Delete a media file (delete-video-file in main-ipc.ts): to the
+/// trash/recycle bin normally, permanent unlink when `dangerous`.
+/// Emits `file-deleted` with the element on success.
+pub fn delete_media_file(
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let base_path = path_arg(&args, 0)?;
+  let item = required_arg(&args, 1)?.clone();
+  let dangerous = args.get(2).and_then(Value::as_bool).unwrap_or(false);
+  let partial_path = item.get("partialPath").and_then(Value::as_str).unwrap_or_default();
+  let file_name = item.get("fileName").and_then(Value::as_str).unwrap_or_default();
+  let target = hub::video_path(&base_path, partial_path, file_name);
+
+  let deleted = if dangerous {
+    fs::remove_file(&target)
+  } else {
+    trash::delete(&target).map_err(|error| std::io::Error::other(error.to_string()))
+  };
+  match deleted {
+    Ok(()) => {
+      if !target.exists() {
+        sink.emit("file-deleted", vec![item]);
+      }
+    }
+    Err(error) => eprintln!("delete failed for {}: {error}", target.display()),
+  }
+  Ok(())
+}
+
+/// Play a file in the user-configured preferred player at a timestamp
+/// (open-media-file-at-timestamp in main-ipc.ts). The player is a
+/// local path from the user's own settings; it is spawned directly
+/// (argv array, no shell) like the media pipeline spawns ffmpeg.
+pub fn open_media_at_timestamp(
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let executable = path_arg(&args, 0)?;
+  let full_path = path_arg(&args, 1)?;
+  let player_args = string_arg(&args, 2);
+  if !full_path.exists() {
+    sink.emit("file-not-found", Vec::new());
+    return Ok(());
+  }
+  let mut command = Command::new(&executable);
+  command.arg(&full_path).args(split_player_args(&player_args));
+  match command.spawn() {
+    Ok(mut child) => {
+      // Detached: reaping here would block the IPC thread on playback.
+      std::thread::spawn(move || {
+        let _ = child.wait();
+      });
+    }
+    Err(error) => {
+      eprintln!("cannot start preferred player {}: {error}", executable.display());
+      sink.emit("file-not-found", Vec::new());
+    }
+  }
+  Ok(())
+}
+
+/// Replace a video's thumbnail with a user-dropped image
+/// (replace-thumbnail in main-ipc.ts): letterboxed to the hub's
+/// screenshot size via ffmpeg, then `thumbnail-replaced` is emitted.
+pub fn replace_thumbnail(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let incoming = path_arg(&args, 0)?;
+  let Some(item) = args.get(1) else {
+    return Ok(());
+  };
+  let hash = item.get("hash").and_then(Value::as_str).unwrap_or_default().to_string();
+  if crate::face_infer::validate_hash(&hash).is_err() {
+    return Ok(());
+  }
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let height = hub
+    .screenshot_settings
+    .get("height")
+    .and_then(Value::as_i64)
+    .unwrap_or(288)
+    .max(16);
+  let width = (height * 16) / 9;
+  let target = hub.asset_folder.join("thumbnails").join(format!("{hash}.jpg"));
+  let ffmpeg = media::ffmpeg_executable();
+  let sink = sink.clone();
+  std::thread::spawn(move || {
+    let filter = format!(
+      "scale=w={width}:h={height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+    );
+    let result = Command::new(&ffmpeg)
+      .args(["-y", "-i"])
+      .arg(&incoming)
+      .args(["-vf", &filter])
+      .arg(&target)
+      .stdin(std::process::Stdio::null())
+      .stdout(std::process::Stdio::null())
+      .stderr(std::process::Stdio::null())
+      .status();
+    match result {
+      Ok(status) if status.success() => {
+        sink.emit("thumbnail-replaced", Vec::new());
+      }
+      Ok(status) => eprintln!("thumbnail replacement ffmpeg exited with {status}"),
+      Err(error) => eprintln!("thumbnail replacement failed: {error}"),
+    }
+  });
+  Ok(())
+}
+
+/// Open a file with the OS default application (playlist hand-off).
+fn open_with_default_app(path: &Path) -> Result<(), String> {
+  #[cfg(target_os = "windows")]
+  let mut command = {
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/c", "start", ""]).arg(path);
+    cmd
+  };
+  #[cfg(target_os = "macos")]
+  let mut command = Command::new("open").arg(path);
+  #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+  let mut command = Command::new("xdg-open").arg(path);
+  command
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .map(|_| ())
+    .map_err(|error| format!("Cannot open {}: {error}", path.display()))
+}
+
+/// Create and play a .pls playlist (please-create-playlist in
+/// main-ipc.ts): folders filtered out, written next to the settings
+/// file, then opened with the preferred player or the OS default.
+pub fn create_playlist(
+  state: &Arc<VhaState>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let Some(playlist) = args.get(0).and_then(Value::as_array) else {
+    return Ok(());
+  };
+  let sources = args.get(1).cloned().unwrap_or(Value::Null);
+  let exec_path = string_arg(&args, 2);
+
+  let mut lines: Vec<String> = Vec::new();
+  let mut entries: Vec<(String, String)> = Vec::new();
+  for element in playlist {
+    if element.get("cleanName").and_then(Value::as_str) == Some("*FOLDER*") {
+      continue;
+    }
+    let source_index = element.get("inputSource").and_then(|value| match value {
+      Value::Number(number) => number.as_u64().map(|n| n.to_string()),
+      Value::String(text) => Some(text.clone()),
+      _ => None,
+    });
+    let Some(source_index) = source_index else { continue };
+    let Some(base) = sources
+      .get(&source_index)
+      .and_then(|source| source.get("path"))
+      .and_then(Value::as_str)
+    else {
+      continue;
+    };
+    let full = hub::video_path(
+      Path::new(base),
+      element.get("partialPath").and_then(Value::as_str).unwrap_or_default(),
+      element.get("fileName").and_then(Value::as_str).unwrap_or_default(),
+    );
+    entries.push((
+      full.to_string_lossy().into_owned(),
+      element.get("cleanName").and_then(Value::as_str).unwrap_or_default().to_string(),
+    ));
+  }
+  if entries.is_empty() {
+    return Ok(());
+  }
+  lines.push("[playlist]".to_string());
+  lines.push(format!("NumberOfEntries={}", entries.len()));
+  for (i, (full, title)) in entries.iter().enumerate() {
+    lines.push(format!("File{}={full}", i + 1));
+    lines.push(format!("Title{}={title}", i + 1));
+  }
+  lines.push(String::new());
+
+  let save_path = state
+    .settings_file()
+    .parent()
+    .map(|dir| dir.join("temp.pls"))
+    .unwrap_or_else(|| PathBuf::from("temp.pls"));
+  fs::write(&save_path, lines.join("\n"))
+    .map_err(|error| format!("Cannot write {}: {error}", save_path.display()))?;
+
+  if !exec_path.is_empty() {
+    let player = PathBuf::from(&exec_path);
+    std::thread::spawn(move || {
+      if let Ok(mut child) = Command::new(&player).arg(&save_path).spawn() {
+        let _ = child.wait();
+      }
+    });
+  } else {
+    open_with_default_app(&save_path)?;
+  }
+  Ok(())
+}
+
+/// Delete generated media for videos no longer in the hub
+/// (clean-old-thumbnails in main-ipc.ts). Only the generated-media
+/// folders are swept, and only files named `<hash>.jpg|.mp4` whose
+/// hash is absent from the live element list. Emits
+/// `number-of-screenshots-deleted` with the count afterwards.
+pub fn clean_old_thumbnails(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let Some(hub) = state.current_hub()? else {
+    sink.emit("number-of-screenshots-deleted", vec![Value::from(0)]);
+    return Ok(());
+  };
+  let mut live: std::collections::HashSet<String> = std::collections::HashSet::new();
+  if let Some(elements) = args.get(0).and_then(Value::as_array) {
+    for element in elements {
+      if element.get("deleted").and_then(Value::as_bool) == Some(true) {
+        continue;
+      }
+      if let Some(hash) = element.get("hash").and_then(Value::as_str) {
+        live.insert(hash.to_string());
+      }
+    }
+  }
+  let sink = sink.clone();
+  let asset_folder = hub.asset_folder.clone();
+  std::thread::spawn(move || {
+    let mut deleted: u64 = 0;
+    for subdir in ["thumbnails", "filmstrips", "clips", "previews"] {
+      let dir = asset_folder.join(subdir);
+      let Ok(entries) = fs::read_dir(&dir) else { continue };
+      for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+          continue;
+        };
+        let is_media = path
+          .extension()
+          .map(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("mp4"))
+          .unwrap_or(false);
+        if is_media && !live.contains(&stem) && fs::remove_file(&path).is_ok() {
+          deleted += 1;
+        }
+      }
+    }
+    sink.emit(
+      "number-of-screenshots-deleted",
+      vec![Value::from(deleted)],
+    );
+  });
   Ok(())
 }
 
