@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
+vha-core = { path = "../crates/vha-core" }
 atomicwrites = "0.4"
 dirs = "6.0"
 image = "0.25"
