@@ -5,12 +5,14 @@
 //! `use_future` tasks, click handlers) — never from core threads or the
 //! close-veto handler.
 //!
-//! The close-veto snapshot lives in `close_state.rs` (Task 6 pulled
-//! the Task 1 prototype out of `main.rs` into production shape:
-//! settings + hub snapshot with guarded save-on-change helpers).
-//! The prototype veto save (`save_marker`), the 200 ms status
-//! watcher, and the dirty/break/fix buttons are preserved until
-//! Task 7 swaps the veto save for core `close_with_save`.
+//! The close-veto snapshot lives in `close_state.rs` (settings +
+//! hub snapshot with guarded save-on-change helpers). Task 7 wired
+//! the production close paths: the fork veto handler runs
+//! `close_state::run_close_save` against the snapshot, and tray
+//! Quit merely requests the same close (`desktop.close()`), so the
+//! veto is the single save-check for both paths. Close failures
+//! surface through the core error dialog via the event bridge
+//! (no Signal is ever written from the veto handler).
 
 use dioxus::desktop::use_window;
 use dioxus::prelude::*;
@@ -19,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use vha_core::state::VhaState;
 
 use crate::close_state::{
-    CloseSnapshot, broken_save_dir, ensure_blocker_file, good_save_dir, record_hub_mutation,
-    record_hub_opened, save_hub_object, save_marker, save_settings_edit, snapshot_status,
+    CloseSnapshot, record_hub_mutation, record_hub_opened, run_close_save, save_hub_object,
+    save_settings_edit,
 };
 use crate::sink::EventReceiverSlot;
 
@@ -529,52 +531,64 @@ pub fn App() -> Element {
         }
     });
 
-    // --- Task 1 close-veto prototype (preserved; see module doc) ---
+    // --- Production close paths (Task 7) ---
+    //
+    // One save-check for both exits: the fork veto handler runs
+    // `run_close_save` against the snapshot, and tray Quit below
+    // only calls `desktop.close()`, which the fork dispatches
+    // through the same `handle_close_requested` consultation — so
+    // the save logic exists exactly once and a failed save keeps
+    // the window open (with core's error dialog arriving through
+    // the event bridge) on either path. The handler captures Arc
+    // clones only (snapshot/state/sink/assets), never Signals.
     let desktop = use_window();
 
-    // Register the close-veto handler once. It captures an Arc clone of
-    // the snapshot and never touches Dioxus Signals.
     let handler_snapshot = snapshot.clone();
+    let handler_state = state.clone();
+    let handler_sink = sink.clone();
+    let handler_assets = assets.clone();
     let desktop_for_handler = desktop.clone();
     use_hook(move || {
+        let handler_snapshot = handler_snapshot.clone();
+        let handler_state = handler_state.clone();
+        let handler_sink = handler_sink.clone();
+        let handler_assets = handler_assets.clone();
         desktop_for_handler.set_on_close_handler(move || {
-            let mut snap = handler_snapshot.lock().unwrap();
-            if !snap.dirty {
-                return true;
-            }
-            match save_marker(&snap.save_dir) {
-                Ok(()) => {
-                    snap.dirty = false;
-                    snap.last_error = None;
-                    true
-                }
-                Err(e) => {
-                    snap.last_error = Some(e);
-                    false
-                }
-            }
+            run_close_save(
+                &handler_snapshot,
+                &handler_state,
+                &handler_sink,
+                &handler_assets,
+            )
         });
     });
 
-    // PROTOTYPE PAINT (Task 6/7 replaces): reflect snapshot close errors
-    // in the status Signal via a 200 ms poll. The veto handler above
-    // never touches Signals; this watcher only copies the recorded error
-    // text into the status note.
-    let watcher_snapshot = snapshot.clone();
-    use_future(move || {
-        let watcher_snapshot = watcher_snapshot.clone();
-        async move {
-            let mut last_seen: Option<String> = None;
-            loop {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                let current = watcher_snapshot.lock().unwrap().last_error.clone();
-                if current != last_seen {
-                    if let Some(e) = &current {
-                        status_note.set(format!("close error: {e}"));
-                    }
-                    last_seen = current;
-                }
-            }
+    // Tray icon: created once via use_hook and retained in the hook
+    // value (dropping the TrayIcon handle removes the icon). Quit is
+    // a normal MenuItem with the namespaced id "vha.quit" — never
+    // the predefined quit item, which would bypass the veto
+    // consultation entirely. Tray menu events arrive through
+    // `use_muda_event_handler` (proven routing on dioxus-desktop
+    // 0.7.10); `use_tray_menu_event_handler` is dead there — the
+    // menubar receiver wins muda's write-once global handler cell,
+    // so tray clicks surface as MudaMenuEvent user events.
+    let _tray = use_hook(|| {
+        use dioxus::desktop::trayicon::menu::{Menu, MenuItem};
+        let menu = Menu::new();
+        let quit = MenuItem::with_id("vha.quit", "Quit", true, None);
+        menu.append(&quit).unwrap();
+        dioxus::desktop::trayicon::init_tray_icon(menu, None)
+    });
+    let tray_desktop = desktop.clone();
+    dioxus::desktop::use_muda_event_handler(move |ev| {
+        if ev.id().0 == "vha.quit" {
+            // Show + focus first so a vetoed close (save failure)
+            // leaves the window visible with the error dialog in
+            // front; on success the close proceeds through the
+            // same veto consultation as the OS X path.
+            tray_desktop.set_visible(true);
+            tray_desktop.set_focus();
+            tray_desktop.close();
         }
     });
 
@@ -627,10 +641,6 @@ pub fn App() -> Element {
             &open_snapshot,
         );
     });
-
-    let make_dirty_snapshot = snapshot.clone();
-    let break_snapshot = snapshot.clone();
-    let fix_snapshot = snapshot.clone();
 
     let screen_now = *screen.read();
     let error_now = error_dialog.read().clone();
@@ -742,36 +752,7 @@ pub fn App() -> Element {
                     Screen::Home => rsx! {
                         div { style: "width: 100%;",
                             crate::home::HomeView { hub_object: hub_now.clone(), on_open: on_open_item, media_epoch: *media_epoch.read() }
-                            h2 { "close-veto prototype (Task 1, temporary)" }
                             p { "status: {status_now}" }
-                            div { style: "display: flex; gap: 8px;",
-                                button {
-                                    onclick: move |_| {
-                                        let mut snap = make_dirty_snapshot.lock().unwrap();
-                                        snap.dirty = true;
-                                        snap.last_error = None;
-                                        status_note.set(snapshot_status(&snap));
-                                    },
-                                    "Make dirty"
-                                }
-                                button {
-                                    onclick: move |_| {
-                                        ensure_blocker_file();
-                                        let mut snap = break_snapshot.lock().unwrap();
-                                        snap.save_dir = broken_save_dir();
-                                        status_note.set(snapshot_status(&snap));
-                                    },
-                                    "Break save dir"
-                                }
-                                button {
-                                    onclick: move |_| {
-                                        let mut snap = fix_snapshot.lock().unwrap();
-                                        snap.save_dir = good_save_dir();
-                                        status_note.set(snapshot_status(&snap));
-                                    },
-                                    "Fix save dir"
-                                }
-                            }
                         }
                     },
                     Screen::Wizard => rsx! {

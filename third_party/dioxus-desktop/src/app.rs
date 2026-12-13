@@ -204,9 +204,17 @@ impl App {
         // called and put back afterwards (unless replaced meanwhile), so
         // no `RefCell` borrow is held across user code. `false` vetoes
         // the close: return without touching visibility or exit state.
+        //
+        // Fork hardening (Task 7): the call is wrapped in
+        // `catch_unwind` so a panicking handler cannot unwind through
+        // the event loop (leaving the window half-closed and the
+        // handler lost); the handler is restored on every path
+        // (success / veto / panic) and a panic is treated as a veto
+        // (`false`, the window stays open and usable).
         let mut taken_handler = window.desktop_context.on_close.borrow_mut().take();
         if let Some(handler) = taken_handler.as_mut() {
-            let proceed = handler();
+            let proceed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler()))
+                .unwrap_or(false);
             let mut slot = window.desktop_context.on_close.borrow_mut();
             if slot.is_none() {
                 *slot = taken_handler;

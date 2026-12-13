@@ -3,11 +3,10 @@
 //! protocol registration (real handler in `protocol.rs`, Task 3), and
 //! the App frame in `app.rs`.
 //!
-//! The close-veto snapshot lives in `close_state.rs` (Task 6 pulled
-//! the Task 1 prototype out of this file): `CloseSnapshot` +
-//! `save_marker` there are the snapshot/helpers the veto handler
-//! registered in `app.rs` uses. Task 7 replaces `save_marker` with
-//! core `close_with_save`, driven from the same snapshot.
+//! The close-veto snapshot lives in `close_state.rs`: the veto
+//! handler registered in `app.rs` and the tray Quit path both run
+//! the shared save-check (`close_state::run_close_save`, backed by
+//! core `handlers::close_with_save`) against that snapshot.
 
 mod app;
 mod close_state;
@@ -23,8 +22,6 @@ use dioxus::prelude::*;
 use vha_core::state::VhaState;
 
 fn main() {
-    close_state::ensure_blocker_file();
-
     // Shared core state. Failure before launch is fatal: log and exit
     // nonzero instead of panicking into a blank window.
     let state = match VhaState::new() {

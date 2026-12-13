@@ -4,12 +4,16 @@
 //! touches this snapshot, never Dioxus Signals, so every UI mutation
 //! site must mirror its change here through the helpers below.
 //!
-//! Save seam for Task 7: there is exactly one save function per
-//! artifact — `save_settings_edit` (settings.json via core
-//! `settings::save`) and `save_hub_object` (.vha2 via core
-//! `hub::save`). Task 7 replaces the prototype `save_marker` veto
-//! save with core `handlers::close_with_save`, driven from this same
-//! snapshot; it must not invent a second save path.
+//! Save seams: there is exactly one save function per artifact —
+//! `save_settings_edit` (settings.json via core `settings::save`)
+//! and `save_hub_object` (.vha2 via core `hub::save`) for the
+//! save-on-change paths, and `run_close_save` below for the close
+//! paths (OS X veto and tray Quit both funnel into it). The close
+//! save normally delegates to core `handlers::close_with_save`
+//! (settings first, then the hub, one error dialog through the
+//! sink) built from this snapshot; the single exception is the
+//! settings-load-failed case, where the snapshot settings are the
+//! `{}` fallback and must never be written (see `run_close_save`).
 //!
 //! Snapshot-update semantics differ per artifact, deliberately:
 //! - Settings: the snapshot (and the UI Signal) update ONLY on a
@@ -30,9 +34,6 @@ use serde_json::{Value, json};
 /// touches this snapshot, never Dioxus Signals.
 pub(crate) struct CloseSnapshot {
     pub(crate) dirty: bool,
-    /// Prototype veto save directory (Task 1 gate); Task 7 removes
-    /// this with `save_marker`.
-    pub(crate) save_dir: PathBuf,
     pub(crate) last_error: Option<String>,
     /// Last hub object handed to / recorded by the shell (in-memory
     /// truth for the Task 7 close save, including unsaved mutations).
@@ -51,64 +52,12 @@ impl CloseSnapshot {
     pub(crate) fn new(settings: Value, settings_load_failed: bool) -> Self {
         Self {
             dirty: false,
-            save_dir: good_save_dir(),
             last_error: None,
             hub_object: None,
             hub_path: None,
             settings,
             settings_load_failed,
         }
-    }
-}
-
-pub(crate) fn out_root() -> PathBuf {
-    std::env::temp_dir().join("opencode").join("fork-gate-out")
-}
-
-pub(crate) fn good_save_dir() -> PathBuf {
-    out_root()
-}
-
-/// Regular file whose presence makes `broken_save_dir()` uncreatable:
-/// `create_dir_all` fails when a parent component is an existing file.
-fn blocker_file() -> PathBuf {
-    out_root().join("fork-gate-blocker")
-}
-
-pub(crate) fn broken_save_dir() -> PathBuf {
-    blocker_file().join("sub")
-}
-
-pub(crate) fn ensure_blocker_file() {
-    let root = out_root();
-    let _ = std::fs::create_dir_all(&root);
-    let blocker = blocker_file();
-    if !blocker.exists() {
-        let _ = std::fs::write(&blocker, b"fork-gate-blocker\n");
-    }
-}
-
-/// Minimal prototype save (Task 7 replaces this with the core save path):
-/// create the directory and write the marker the gate trials check for.
-pub(crate) fn save_marker(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let dest = dir.join("spike-state.json");
-    std::fs::write(&dest, "fork-gate-close-save")
-        .map_err(|e| format!("write {}: {e}", dest.display()))
-}
-
-pub(crate) fn snapshot_status(snap: &CloseSnapshot) -> String {
-    match &snap.last_error {
-        Some(e) => format!(
-            "dirty={} save_dir={} close error: {e}",
-            snap.dirty,
-            snap.save_dir.display()
-        ),
-        None => format!(
-            "dirty={} save_dir={}",
-            snap.dirty,
-            snap.save_dir.display()
-        ),
     }
 }
 
@@ -161,6 +110,13 @@ where
 
 /// Record a hub as opened (or created): snapshot mirror of the
 /// `final-object-returning` Signals. Does not save anything.
+/// The snapshot hub is replaced by the authoritative object, so any
+/// previous hub's unsaved-mutation flag is cleared: carrying it over
+/// would make the close save write the newly opened hub's object
+/// back to its path (or the old object to the new path via core's
+/// path resolution) even though nothing changed since the open.
+/// Mutations after the open set `dirty` again through
+/// `record_hub_mutation` / `save_hub_object`.
 pub(crate) fn record_hub_opened(
     snapshot: &Arc<Mutex<CloseSnapshot>>,
     hub_object: Option<Value>,
@@ -168,6 +124,7 @@ pub(crate) fn record_hub_opened(
 ) {
     if let Ok(mut snap) = lock_snapshot(snapshot) {
         snap.hub_object = hub_object;
+        snap.dirty = false;
         if !hub_path.is_empty() {
             snap.hub_path = Some(PathBuf::from(hub_path));
         }
@@ -212,6 +169,118 @@ pub(crate) fn save_hub_object(
         Err(error) => {
             snap.last_error = Some(error.clone());
             Err(error)
+        }
+    }
+}
+
+/// Emit the close-failure error dialog exactly once through the
+/// sink, replicating core `handlers::close_with_save`'s `show_error`
+/// shape ([localized "error" title, core's content string, details]).
+/// Only the load-failed hub-only path below emits from the shell;
+/// the normal path lets core emit.
+fn emit_close_error_dialog(
+    state: &vha_core::state::VhaState,
+    sink: &Arc<dyn vha_core::EventSink>,
+    error: &str,
+) {
+    sink.emit(
+        "show-msg-dialog",
+        vec![
+            Value::String(state.system_message("error", "Error")),
+            Value::String("Changes could not be saved. The app will stay open.".to_string()),
+            Value::String(error.to_string()),
+        ],
+    );
+}
+
+/// The shared close save-check behind both close paths: the OS X
+/// veto handler (fork `handle_close_requested`) and tray Quit
+/// (which simply requests the same close, so the veto performs the
+/// check — one save path, never two). Returns `true` when the
+/// window may close, `false` to veto and stay open.
+///
+/// - Not dirty: close immediately, nothing is saved or emitted.
+/// - Dirty, settings loaded fine: delegate to core
+///   `handlers::close_with_save` with `[snapshot settings,
+///   snapshot hub object or Null]` — core saves settings first,
+///   then the hub (when non-null), emits exactly one error dialog
+///   through the sink on failure, and sets `allow_quit` on success.
+///   The snapshot settings are the last-saved value (edits save
+///   immediately), so re-saving them here is idempotent.
+/// - Dirty, settings load failed at startup: core's
+///   `close_with_save` saves arg0 unconditionally — `{}`, its
+///   non-object fallback, would clobber the real malformed
+///   settings.json, and a Null arg0 makes core fail the settings
+///   save before ever reaching the hub. So this path saves only
+///   the hub, through core `hub::save` to the snapshot-recorded
+///   hub path, replicating core's pre-save steps
+///   (`cancel_background_work` + the done progress emission) and
+///   its single error dialog emission, and sets `allow_quit` on
+///   success. The `{}` fallback settings are never written.
+///
+/// On success `dirty` clears (and `last_error`); on failure
+/// `dirty` stays set and `last_error` records the error so a later
+/// close attempt retries the same snapshot contents. The snapshot
+/// lock is held across the save (like the save-on-change helpers),
+/// so a concurrent UI mutation cannot be lost between the save and
+/// the dirty update. A poisoned lock is recovered via `into_inner`
+/// — a previous panic while holding it (the fork veto catches
+/// handler panics) must not wedge every later close attempt.
+pub(crate) fn run_close_save(
+    snapshot: &Arc<Mutex<CloseSnapshot>>,
+    state: &Arc<vha_core::state::VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    assets: &Arc<dyn vha_core::AssetAccess>,
+) -> bool {
+    let mut snap = match snapshot.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if !snap.dirty {
+        return true;
+    }
+
+    if snap.settings_load_failed {
+        state.cancel_background_work();
+        sink.emit(
+            "import-progress-update",
+            vec![Value::from(1), Value::from(1), Value::String("done".to_string())],
+        );
+        let result: Result<(), String> = match (snap.hub_object.clone(), snap.hub_path.clone()) {
+            (Some(hub), Some(path)) => vha_core::hub::save(&path, &hub),
+            (Some(_), None) => Err("Cannot determine which hub file to save".to_string()),
+            // Dirty without a hub object cannot arise from the
+            // production mutation paths; there is nothing to save.
+            (None, _) => Ok(()),
+        };
+        return match result {
+            Ok(()) => {
+                state.allow_quit();
+                snap.dirty = false;
+                snap.last_error = None;
+                true
+            }
+            Err(error) => {
+                emit_close_error_dialog(state, sink, &error);
+                snap.last_error = Some(error);
+                false
+            }
+        };
+    }
+
+    let hub_arg = snap.hub_object.clone().unwrap_or(Value::Null);
+    let args = vec![snap.settings.clone(), hub_arg];
+    match vha_core::handlers::close_with_save(state, sink, assets.as_ref(), args) {
+        Ok(()) => {
+            snap.dirty = false;
+            snap.last_error = None;
+            true
+        }
+        Err(error) => {
+            // Core already emitted the single error dialog through
+            // the sink; never emit a second one from here.
+            snap.last_error = Some(error);
+            false
         }
     }
 }
@@ -387,5 +456,238 @@ mod tests {
         assert_eq!(hub["inputDirs"]["0"]["watch"], json!(true));
         assert_eq!(hub["inputDirs"]["0"]["path"], json!("C:\\videos"));
         assert!(!set_input_dir_watch(&mut hub, 9, true));
+    }
+
+    #[test]
+    fn opened_hub_clears_previous_dirty_flag() {
+        // Opening a hub replaces the snapshot hub with the
+        // authoritative object: a previous hub's unsaved flag must
+        // not carry over (the close save would otherwise write the
+        // new hub on a clean close).
+        let dir = temp_dir("reopen-clears-dirty");
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), dir.join("a.vha2").to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &sample_hub());
+        assert!(snap.lock().unwrap().dirty);
+        let mut other = sample_hub();
+        other["hubName"] = json!("other");
+        record_hub_opened(&snap, Some(other.clone()), dir.join("b.vha2").to_string_lossy().as_ref());
+        let guard = snap.lock().unwrap();
+        assert!(!guard.dirty);
+        assert_eq!(guard.hub_object, Some(other));
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- run_close_save (Task 7) ---
+
+    #[derive(Default)]
+    struct RecordingSink {
+        events: Mutex<Vec<(String, Vec<Value>)>>,
+    }
+
+    impl vha_core::EventSink for RecordingSink {
+        fn emit(&self, channel: &str, args: Vec<Value>) {
+            self.events.lock().unwrap().push((channel.to_string(), args));
+        }
+    }
+
+    struct OkAssets;
+
+    impl vha_core::AssetAccess for OkAssets {
+        fn allow_directory(&self, _dir: &Path) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// Serializes the env-dependent VhaState constructions below:
+    /// `PORTABLE_EXECUTABLE_DIR` is process-global, so the
+    /// set-var + construct + restore sequence (and the rest of each
+    /// test) must not interleave with another test doing the same.
+    static PORTABLE_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn portable_state_guard() -> std::sync::MutexGuard<'static, ()> {
+        match PORTABLE_ENV_LOCK.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn portable_state(dir: &Path) -> Arc<vha_core::state::VhaState> {
+        let previous = std::env::var_os("PORTABLE_EXECUTABLE_DIR");
+        std::env::set_var("PORTABLE_EXECUTABLE_DIR", dir);
+        let state = vha_core::state::VhaState::new().expect("state");
+        match previous {
+            Some(value) => std::env::set_var("PORTABLE_EXECUTABLE_DIR", value),
+            None => std::env::remove_var("PORTABLE_EXECUTABLE_DIR"),
+        }
+        Arc::new(state)
+    }
+
+    fn recording() -> (Arc<RecordingSink>, Arc<dyn vha_core::EventSink>) {
+        let recording = Arc::new(RecordingSink::default());
+        let sink: Arc<dyn vha_core::EventSink> = recording.clone();
+        (recording, sink)
+    }
+
+    fn dialogs(recording: &RecordingSink) -> Vec<Vec<Value>> {
+        recording
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(channel, _)| channel == "show-msg-dialog")
+            .map(|(_, args)| args.clone())
+            .collect()
+    }
+
+    fn mutated_hub() -> Value {
+        let mut hub = sample_hub();
+        hub["images"][0]["timesPlayed"] = json!(2);
+        hub
+    }
+
+    #[test]
+    fn close_save_clean_proceeds_without_saving_or_emitting() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-clean");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        let snap = snapshot_with(json!({ "appState": { "language": "ja" } }), false);
+        assert!(run_close_save(&snap, &state, &sink, &assets));
+        assert!(!state.settings_file().exists(), "clean close must not write settings");
+        assert!(rec.events.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_save_dirty_saves_settings_then_hub_and_clears_dirty() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-ok");
+        let state = portable_state(&dir);
+        let (_rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        let hub_dir = dir.join("hub");
+        std::fs::create_dir_all(&hub_dir).unwrap();
+        let hub_path = hub_dir.join("demo.vha2");
+        std::fs::write(&hub_path, sample_hub().to_string()).unwrap();
+        let settings = json!({
+            "appState": {
+                "language": "ja",
+                "currentVhaFile": hub_path.to_string_lossy().to_string()
+            }
+        });
+        let snap = snapshot_with(settings.clone(), false);
+        record_hub_opened(&snap, Some(sample_hub()), hub_path.to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &mutated_hub());
+        assert!(snap.lock().unwrap().dirty);
+
+        assert!(run_close_save(&snap, &state, &sink, &assets));
+
+        let saved_settings: Value =
+            serde_json::from_slice(&std::fs::read(state.settings_file()).unwrap()).unwrap();
+        assert_eq!(saved_settings, settings);
+        let saved_hub: Value = serde_json::from_slice(&std::fs::read(&hub_path).unwrap()).unwrap();
+        assert_eq!(saved_hub["images"][0]["timesPlayed"], json!(2));
+        let guard = snap.lock().unwrap();
+        assert!(!guard.dirty);
+        assert!(guard.last_error.is_none());
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_save_dirty_hub_failure_keeps_dirty_and_emits_one_dialog() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-hub-fails");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        // A regular file as a path component makes the hub write fail.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let hub_path = blocker.join("demo.vha2");
+        let settings = json!({
+            "appState": { "currentVhaFile": hub_path.to_string_lossy().to_string() }
+        });
+        let snap = snapshot_with(settings, false);
+        record_hub_opened(&snap, Some(sample_hub()), hub_path.to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &mutated_hub());
+
+        assert!(!run_close_save(&snap, &state, &sink, &assets));
+
+        let guard = snap.lock().unwrap();
+        assert!(guard.dirty);
+        assert!(guard.last_error.is_some());
+        drop(guard);
+        let dialogs = dialogs(&rec);
+        assert_eq!(dialogs.len(), 1, "exactly one dialog: {dialogs:?}");
+        assert_eq!(
+            dialogs[0][1],
+            Value::String("Changes could not be saved. The app will stay open.".to_string())
+        );
+        assert!(!state.ready_to_quit());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_save_load_failed_never_writes_settings_and_saves_hub_only() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-load-failed-ok");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        // The real (malformed) settings.json must survive byte-identical.
+        let original = b"{ malformed json".to_vec();
+        std::fs::write(state.settings_file(), &original).unwrap();
+        let hub_path = dir.join("demo.vha2");
+        std::fs::write(&hub_path, sample_hub().to_string()).unwrap();
+        let snap = snapshot_with(json!({}), true);
+        record_hub_opened(&snap, Some(sample_hub()), hub_path.to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &mutated_hub());
+
+        assert!(run_close_save(&snap, &state, &sink, &assets));
+
+        assert_eq!(std::fs::read(state.settings_file()).unwrap(), original);
+        let saved_hub: Value = serde_json::from_slice(&std::fs::read(&hub_path).unwrap()).unwrap();
+        assert_eq!(saved_hub["images"][0]["timesPlayed"], json!(2));
+        assert!(dialogs(&rec).is_empty());
+        assert!(state.ready_to_quit());
+        assert!(!snap.lock().unwrap().dirty);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_save_load_failed_hub_failure_emits_one_dialog_and_keeps_settings() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-load-failed-fails");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        let original = b"{ malformed json".to_vec();
+        std::fs::write(state.settings_file(), &original).unwrap();
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let hub_path = blocker.join("demo.vha2");
+        let snap = snapshot_with(json!({}), true);
+        record_hub_opened(&snap, Some(sample_hub()), hub_path.to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &mutated_hub());
+
+        assert!(!run_close_save(&snap, &state, &sink, &assets));
+
+        assert_eq!(std::fs::read(state.settings_file()).unwrap(), original);
+        let guard = snap.lock().unwrap();
+        assert!(guard.dirty);
+        assert!(guard.last_error.is_some());
+        drop(guard);
+        let dialogs = dialogs(&rec);
+        assert_eq!(dialogs.len(), 1, "exactly one dialog: {dialogs:?}");
+        assert_eq!(
+            dialogs[0][1],
+            Value::String("Changes could not be saved. The app will stay open.".to_string())
+        );
+        assert!(!state.ready_to_quit());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
