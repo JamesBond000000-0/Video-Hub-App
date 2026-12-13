@@ -368,6 +368,7 @@ OS シャットダウン時の `window_destroyed` バイパス（下記。コン
    確認のうえで (i) Dioxus シェル側の save-on-change を採用してシャットダウン時点で
    dirty な状態を稀／無にするか、(ii) シャットダウン時のデータ損失を明示的に受け入れるかを
    決定し、記録すること。未確認のまま「save-on-change で安全」と主張しないこと。
+   （1Bで確定・更新: 本ファイル末尾「Phase 1B 完了記録」Step 1・2参照）
 6. **単一リゾルバの本番配置**: spike 側（Task 3）で実装・テスト済みの単一リゾルバを、
    本番では core（vha-core）内の単一入口として配置すること。canonical containment を
    満たすこと（junction / symlink 経由の脱出拒否）。テストには次のケースを含めること:
@@ -395,9 +396,154 @@ OS シャットダウン時の `window_destroyed` バイパス（下記。コン
 10. **非 Windows 動作の未検証**: macOS / Linux における tray、別スレッド起床、
    プロトコル URL 形式（`spikemedia.<kind>` ホスト形式等）の挙動は未検証である。
    フェーズ1B で非 Windows を対象にする場合は個別に検証すること。
+   （1B完了記録でも持越しとして再記録）
 11. **× の意味論の決定**: トレイ主方式では × ボタンの意味が「終了」から
     「トレイへ隠す（hide-to-tray）」方向に変わる。この UX をフェーズ1B が明示的に
     受け入れるか、フォークによる close-veto（前提作業として上記に記録）で
     × = 終了を強制するかを、フェーズ1B の設計レビューで決定すること。この決定がなされる
     まで、フェーズ1B の出口設計は確定しない（総合判定参照）。hide-to-tray を受け入れる
     場合は入口条件4の isolated-proof が復旧経路の前提となる。
+  （1Bでは決定せず、Phase 2へ先送りのまま。下記 Phase 1B 完了記録参照）
+
+## Phase 1B 完了記録（2026-12-13）
+
+本章はフェーズ1B（core抽出）完了時点の確定記録である。検証はコミット
+`f1a826e0`（core抽出の最終状態）および `b38fc2f2`（下記 workspace exclude 修正）時点で
+実施した。上記入口条件のうち本章で確定するものは入口条件5のみであり、残りは
+「持越し」として明記する。
+
+### core抽出の完了状態（最終状態）
+
+- ワークスペース: ルート `Cargo.toml` の members は `crates/vha-core` と `src-tauri`。
+  spike はメンバーではなく、下記 Step 3 のとおり `exclude` で明示的に除外する。
+- vha-core のモジュール（`crates/vha-core/src/lib.rs`）: `face`、`face_cluster`、
+  `face_infer`、`handlers`、`hub`、`media`、`media_resolver`、`model_download`、
+  `photo`、`settings`、`sleep`、`state`、`storage` の13モジュール。シェル境界は
+  同 `lib.rs` の `EventSink` / `AssetAccess` / `JobCtx` が担う。
+- シェル（`src-tauri/src`）に残るのは `lib.rs` / `ipc.rs` / `main.rs` のみであり、
+  モジュール宣言は `mod ipc;` のみである（ipcはcoreのハンドラへのアダプタ）。
+  ドメインロジックとipcハンドラの実体はすべてcoreへ移行済みである。
+- 入口条件6（単一リゾルバの本番配置）: 単一入口リゾルバは `media_resolver` として
+  core に配置済み。入口条件7（保存箇所の寄せ先の処置）も3.4の方針どおり完了済み
+  （顔インデックスの `write_json_with_backup` 化、fsync追加、temp+rename化等）。
+
+### Step 1: OSシャットダウン経路のcrateソース確認（入口条件5）
+
+対象は固定した dioxus-desktop 0.7.10 であり、依存する tao は spike の
+`Cargo.lock` 解決版 0.34.8 である。
+
+(a) Destroyed経路はユーザーcloseハンドラ／保存チェックを経由しない:
+
+- イベントディスパッチは互いに素なmatch腕である（dioxus-desktop
+  `src/launch.rs:27-37`）: `CloseRequested => app.handle_close_requested(window_id)`
+  （`launch.rs:33`）と `Destroyed => app.window_destroyed(window_id)`（`launch.rs:34`）。
+- `window_destroyed`（`src/app.rs:222-228`）は `WindowCloseBehaviour` を参照せず、
+  `handle_close_requested` を呼ばず、ユーザコールバックを一切参照しない。
+- そもそも `handle_close_requested`（`src/app.rs:195-220`）自体にもユーザー保存チェック
+  や veto のフックは存在しない。参照するのは設定enum `WindowCloseBehaviour`
+  （`src/config.rs:30-36`、`WindowHides`/`WindowCloses`）のみである。すなわち0.7.10では
+  「保存チェックをしてから閉じる」機構はフレームワーク契約としては提供されない。
+- 観測専用フックは存在しDestroyedも観測できるが、vetoはできない:
+  `Config::with_custom_event_handler`（`src/config.rs:215-223`）は全イベントの
+  ディスパッチ前に呼ばれる（`src/launch.rs:21-25`）が `FnMut(&Event, target)` で
+  戻り値を持たない。`use_wry_event_handler`（`src/hooks.rs:19-36`）も
+  `tick`→`apply_event`（`src/app.rs:116-121`、`src/event_handlers.rs:50-69`）の
+  観測のみである。Destroyed時点ではウィンドウは既に破棄済みであり、ここで保存を
+  阻止することはできない。
+
+(b) Destroyed経路の実際の動作: `src/app.rs:222-228` のとおり
+`self.webviews.remove(&id)` のみを行い、`exit_on_last_window_close` が有効で
+webviewが空になれば `ControlFlow::Exit` を設定して終了する。`WindowHides`
+（非表示化して存続させる分岐）は無視される。対照として `handle_close_requested` の
+`WindowCloses`（`src/app.rs:209-218`）も同じ除去＋終了条件であり、
+`WindowHides`（`src/app.rs:203-205`）だけが `set_visible(false)` で存続させる。
+
+(c) tao側でDestroyed/CloseRequestedがいつ発火するか（ソースが支持する範囲）:
+
+- ドキュメント（tao-0.34.8 `src/event.rs:270-279`）: CloseRequestedは
+  「The window has been requested to close」、Destroyedは「The window has been
+  destroyed. Windows/Linux: Only fired if the `Window` is dropped. macOS: Fired if
+  the `Window` is dropped or the dock `Quit` item is clicked.」
+- Windows実装（`src/platform_impl/windows/event_loop.rs`）: `WM_CLOSE` →
+  CloseRequestedを送りプロシージャ結果を握り潰すためウィンドウはtao側では破棄されない
+  （`event_loop.rs:1061-1068`）。`WM_DESTROY` → Destroyed（`event_loop.rs:1070-1079`）。
+  `WM_QUERYENDSESSION` は意図的に未処理（`event_loop.rs:2382-2383`）。
+  `WM_ENDSESSION`（セッション終了、wparam=TRUE）では `loop_destroyed()` が呼ばれ
+  （`event_loop.rs:2384-2392`）、ランナーの状態遷移により `Event::LoopDestroyed` が
+  発火する（`src/platform_impl/windows/event_loop/runner.rs:238-240`）。
+  ウィンドウ単位のDestroyed/CloseRequestedはこの経路では送出されない。
+  dioxus側の `handle_loop_destroyed`（`src/app.rs:481-484`）もdebug時の
+  ウィンドウ状態保存のみで、ユーザー向けフックはない。
+- macOS実装: `windowWillClose:` でDestroyedを送出する
+  （`src/platform_impl/macos/window_delegate.rs:333-344`）。
+- Linux(GTK)実装: delete-eventでCloseRequested（`src/platform_impl/linux/event_loop.rs:589-597`）、
+  destroyシグナルでDestroyed（`event_loop.rs:660-670`）。
+
+未検証として残す事項（crateソースは決着させていない）:
+
+- Windowsのセッション終了（シャットダウン／ログオフ）時に実OSがどの順序で
+  `WM_CLOSE`/`WM_DESTROY`/`WM_ENDSESSION` を送出するか、プロセスが実際に強制終了されるまでの
+  猶予時間、キュー済みCloseRequestedがLoopDestroyed前にディスパッチされるかは、
+  taoソースからは確定できない。上記は「受け取ったメッセージをどう変換するか」の
+  確認であり、OSの送出順序・タイミングの実証ではない。
+- `WM_ENDSESSION` 処理中のLoopDestroyedの同期観測はソースから支持されるが、
+  OSの猶予時間内に保存が完了することを保証するものではないため、主緩和策としては
+  採用しない（Phase 2設計時の副次フック候補としてのみ記録する）。
+- 非Windows（macOS/Linux）のtray・起床・プロトコルURL形は引き続き未検証であり、
+  入口条件10のとおり持越す（下記参照）。
+
+### Step 2: save-on-change採用決定（入口条件5の決定部）
+
+**決定: Phase 2 Dioxusシェルで save-on-change を採用する（主緩和策）。**
+hub/settingsの変更をトリガーに、debounce後にcoreの保存関数
+（`write_json_with_backup`、atomic replace保護）で保存する。残存するdebounce窓内の
+損失は明示的に受容し、本記録をもってその受容を確定する。tray-Quit／closeの
+保存チェックは最終flushとして併存させる。faceインデックスは3.4補足の保存コスト
+実測が必要なため当面の対象外とする。
+
+理由: Step 1のとおりDestroyed/LoopDestroyed経路にveto可能なユーザーフックはなく、
+観測専用フックでは終了を止められない。save-on-changeは終了経路に依存せず
+dirtyな窓をdebounce幅まで縮小でき、進行中の書き込みはatomic replaceで保護される。
+
+今決定すること: 採用可否（採用）、対象（hub/settings）、debounce窓内の残存損失の受容。
+Phase 2へ先送りすること: debounce間隔、トリガー対象の正確な範囲、flush機構、
+LoopDestroyed観測フックの副次利用可否。×の意味論（入口条件11）は本決定には含まれず、
+不変のまま先送りする。
+
+### Step 3: 最終検証結果（2026-12-13実施）
+
+- `cargo test --workspace`: **53 passed / 0 failed / 2 ignored**。ignoredは
+  `face_infer::tests::manual_probe_with_downloaded_sample` と
+  `model_download::tests::download_light_pack_end_to_end` であり回帰フロアと一致する。
+  警告は既存の2件（`unused import: ort::ep::ExecutionProvider`、
+  未使用variant `Child`/`None`）のみ。
+- `cargo build --manifest-path src-tauri/Cargo.toml`: 成功。
+- 原本ハブSHA-256: `2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+  と一致（`Get-FileHash` で確認）。
+- gate-regression手順の有効性: 両スクリプトともPowerShellパースエラー0件。
+  スクリプトが計算するパス（`tools/dioxus-spike/target/debug/dioxus-spike.exe`、
+  `$PSScriptRoot` 配下の出力、絶対tempパス）はワークスペース再編後も解決し、
+  ワークスペースやSDDワークスペースへの参照は残っていない。READMEの閾値は
+  入口条件1（20/20）、入口条件3（各10回・計20すべて合格）、入口条件4
+  （isolated-proofの必須要求）と一致する。GUI試行自体は本検証では再実行していないため、
+  閾値の達成判定はPhase 2で依存する前に実施する課題として残る。
+- 発見と修正（workspace exclude問題）: 初回検証で、ルートワークスペース化
+  （フェーズ1Bの導入）により `tools/dioxus-spike` が暗黙にワークスペースへ
+  取り込まれ、README前提手順1のspikeビルドが
+  「current package believes it's in a workspace when it's not」で失敗することを
+  発見した。ルート `Cargo.toml` へ `exclude = ["tools/dioxus-spike"]` を追加
+  （コミット `b38fc2f2`）し、`cargo build --manifest-path tools/dioxus-spike/Cargo.toml`
+  の成功（所要3分56秒、exe生成）で修復を確認した。`Cargo.lock` は不変だった。
+
+### 持越しとPhase 2に残る条件
+
+- 入口条件10（非Windows動作の未検証）: そのまま持越す。Phase 2で非Windowsを
+  対象にする場合は、tray・起床・プロトコルURL形について個別検証が必要である。
+- 入口条件11（×の意味論）: 未決定のまま先送りする。hide-to-trayの受容か、
+  フォークによるclose-vetoで× = 終了を強制するかはPhase 2の設計レビューで決定し、
+  hide-to-trayを受容する場合は入口条件4のisolated-proofが復旧経路の前提となる。
+- 入口条件1・3（×経路／トレイQuitの反復回帰）: 手順の有効性は上記のとおり確認したが、
+  閾値自体は未達成のままである（Phase 1Aの証跡は各1回の最終検証runのみ）。
+  各経路を本番の主方式として依存する前に、Phase 2で実施することが前提となる。
+- 入口条件5: 本章Step 1・2により確定した（crateソースでの確認結果と
+  save-on-change採用決定）。実装自体はPhase 2シェル設計に含まれる。
