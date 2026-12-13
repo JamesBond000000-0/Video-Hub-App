@@ -26,10 +26,12 @@ export class MagicSearchPipe implements PipeTransform {
   ) { }
 
   private personNameMap(): Map<string, string> {
+    // ngx-translate v18 exposes currentLang as a signal.
+    const currentLanguage = this.translate.currentLang();
     if (this.cachedPersonsVersion !== this.faceService.personsVersion
-      || this.cachedLanguage !== this.translate.currentLang) {
+      || this.cachedLanguage !== currentLanguage) {
       this.cachedPersonsVersion = this.faceService.personsVersion;
-      this.cachedLanguage = this.translate.currentLang;
+      this.cachedLanguage = currentLanguage;
       this.nameByPersonId = new Map<string, string>();
       for (const person of this.faceService.persons) {
         const displayName = person.name

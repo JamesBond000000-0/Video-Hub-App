@@ -1,6 +1,6 @@
 import { ChangeDetectorRef, input, output, ChangeDetectionStrategy } from '@angular/core';
 import type { OnInit } from '@angular/core';
-import { ChangeDetectionStrategy, Component, HostListener, Input } from '@angular/core';
+import { Component, HostListener, Input } from '@angular/core';
 import { DomSanitizer } from '@angular/platform-browser';
 
 import { FilePathService } from '../file-path.service';
