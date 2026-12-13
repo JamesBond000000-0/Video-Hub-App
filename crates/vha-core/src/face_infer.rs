@@ -70,8 +70,7 @@ pub fn encode_jpeg(img: &RawImage, out_path: &Path, quality: u8) -> Result<(), S
       )
       .map_err(|error| format!("Cannot encode JPEG: {error}"))?;
   }
-  std::fs::write(out_path, bytes)
-    .map_err(|error| format!("Cannot write {}: {error}", out_path.display()))
+  crate::storage::write_atomic(out_path, &bytes)
 }
 
 fn reflect101(mut i: i64, n: usize) -> usize {

@@ -1314,6 +1314,18 @@ pub fn replace_thumbnail(
   let ffmpeg = media::ffmpeg_executable();
   let sink = sink.clone();
   std::thread::spawn(move || {
+    // Write to a temp sibling first and rename over the final
+    // thumbnail only on ffmpeg success, so a failed conversion
+    // cannot clobber a good existing thumbnail.
+    let Some(tmp_dir) = target.parent() else {
+      eprintln!("thumbnail replacement failed: target has no parent directory");
+      return;
+    };
+    if let Err(error) = fs::create_dir_all(tmp_dir) {
+      eprintln!("thumbnail replacement failed: {error}");
+      return;
+    }
+    let tmp_target = tmp_dir.join(format!(".{hash}-replace-{}.jpg", std::process::id()));
     let filter = format!(
       "scale=w={width}:h={height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
     );
@@ -1321,17 +1333,27 @@ pub fn replace_thumbnail(
       .args(["-y", "-i"])
       .arg(&incoming)
       .args(["-vf", &filter])
-      .arg(&target)
+      .arg(&tmp_target)
       .stdin(std::process::Stdio::null())
       .stdout(std::process::Stdio::null())
       .stderr(std::process::Stdio::null())
       .status();
     match result {
-      Ok(status) if status.success() => {
-        sink.emit("thumbnail-replaced", Vec::new());
+      Ok(status) if status.success() => match fs::rename(&tmp_target, &target) {
+        Ok(()) => sink.emit("thumbnail-replaced", Vec::new()),
+        Err(error) => {
+          let _ = fs::remove_file(&tmp_target);
+          eprintln!("thumbnail replacement rename failed: {error}");
+        }
+      },
+      Ok(status) => {
+        let _ = fs::remove_file(&tmp_target);
+        eprintln!("thumbnail replacement ffmpeg exited with {status}");
       }
-      Ok(status) => eprintln!("thumbnail replacement ffmpeg exited with {status}"),
-      Err(error) => eprintln!("thumbnail replacement failed: {error}"),
+      Err(error) => {
+        let _ = fs::remove_file(&tmp_target);
+        eprintln!("thumbnail replacement failed: {error}");
+      }
     }
   });
   Ok(())
@@ -1640,5 +1662,228 @@ mod tests {
     let events = recording.events.lock().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, "import-progress-update");
+  }
+
+  struct FailingAssets;
+
+  impl AssetAccess for FailingAssets {
+    fn allow_directory(&self, _dir: &Path) -> Result<(), String> {
+      Err("asset scope denied (test)".to_string())
+    }
+  }
+
+  fn write_hub_file(path: &Path, hub_name: &str) {
+    fs::write(
+      path,
+      serde_json::to_vec(&json!({
+        "version": 3,
+        "hubName": hub_name,
+        "images": [],
+        "inputDirs": {}
+      }))
+      .unwrap(),
+    )
+    .unwrap();
+  }
+
+  fn set_previous_hub(state: &VhaState, path: PathBuf, asset_folder: PathBuf) {
+    state
+      .set_current_hub(CurrentHub {
+        path,
+        asset_folder,
+        input_dirs: json!({}),
+        screenshot_settings: json!({}),
+        known_paths: Default::default(),
+      })
+      .unwrap();
+  }
+
+  #[test]
+  fn close_with_save_allows_quit_and_persists_settings_on_success() {
+    let dir = temp_dir("close-ok");
+    let previous_portable = std::env::var_os("PORTABLE_EXECUTABLE_DIR");
+    // SAFETY: test-only; the variable is restored immediately after
+    // construction, and no other test in this binary writes the
+    // settings file on a success path while this runs.
+    unsafe { std::env::set_var("PORTABLE_EXECUTABLE_DIR", &dir) };
+    let state = Arc::new(VhaState::new().expect("state"));
+    unsafe {
+      match previous_portable {
+        Some(value) => std::env::set_var("PORTABLE_EXECUTABLE_DIR", value),
+        None => std::env::remove_var("PORTABLE_EXECUTABLE_DIR"),
+      }
+    }
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let assets = RecordingAssets::default();
+
+    let result = close_with_save(
+      &state,
+      &sink,
+      &assets,
+      vec![json!({ "appState": { "theme": "dark" } })],
+    );
+
+    assert_eq!(result, Ok(()));
+    assert!(state.ready_to_quit());
+    let saved: Value =
+      serde_json::from_slice(&fs::read(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["appState"]["theme"], Value::String("dark".to_string()));
+    let events = recording.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "import-progress-update");
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn load_this_vha_file_refuses_to_open_new_hub_when_saving_current_fails() {
+    let dir = temp_dir("load-refusal");
+    let previous_path = dir.join("prev.vha2");
+    write_hub_file(&previous_path, "prev");
+    let new_path = dir.join("next.vha2");
+    write_hub_file(&new_path, "next");
+
+    let state = Arc::new(VhaState::new().expect("state"));
+    set_previous_hub(&state, previous_path.clone(), dir.join("vha-prev"));
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let assets = Arc::new(RecordingAssets::default());
+
+    // args[1] is not an object, so hub::save fails before any file
+    // is written: the new hub must not be opened.
+    let result = load_this_vha_file(
+      &state,
+      &sink,
+      &*assets,
+      vec![
+        Value::String(new_path.to_string_lossy().to_string()),
+        Value::from(42),
+      ],
+    );
+
+    assert_eq!(result.unwrap_err(), "Hub payload must be a JSON object");
+    assert!(assets.allowed.lock().unwrap().is_empty());
+    let current = state.current_hub().unwrap().expect("previous hub");
+    assert_eq!(current.path, previous_path);
+    let events = recording.events.lock().unwrap();
+    let dialog = events
+      .iter()
+      .find(|(channel, _)| channel == "show-msg-dialog")
+      .expect("error dialog emitted");
+    assert_eq!(
+      dialog.1[1],
+      Value::String(
+        "The current hub could not be saved. The other hub was not opened.".to_string()
+      )
+    );
+    assert!(
+      !events
+        .iter()
+        .any(|(channel, _)| channel == "final-object-returning")
+    );
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn open_hub_asset_failure_leaves_current_hub_unchanged() {
+    let dir = temp_dir("open-asset-fails");
+    let hub_path = dir.join("demo.vha2");
+    write_hub_file(&hub_path, "demo");
+    let previous_path = dir.join("prev.vha2");
+
+    let state = Arc::new(VhaState::new().expect("state"));
+    set_previous_hub(&state, previous_path.clone(), dir.join("vha-prev"));
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+
+    let result = open_hub_with_feedback(
+      &state,
+      &sink,
+      &FailingAssets,
+      vec![Value::String(hub_path.to_string_lossy().to_string())],
+    );
+
+    assert_eq!(result.unwrap_err(), "asset scope denied (test)");
+    let current = state.current_hub().unwrap().expect("previous hub");
+    assert_eq!(current.path, previous_path);
+    let events = recording.events.lock().unwrap();
+    assert!(events.iter().any(|(channel, _)| channel == "show-msg-dialog"));
+    assert!(events.iter().any(|(channel, _)| channel == "please-open-wizard"));
+    assert!(
+      !events
+        .iter()
+        .any(|(channel, _)| channel == "final-object-returning")
+    );
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn start_import_refuses_existing_hub_without_allowing_assets_or_setting_hub() {
+    let dir = temp_dir("import-exists");
+    let hub_path = dir.join("demo.vha2");
+    fs::write(&hub_path, b"keep me").unwrap();
+
+    let state = Arc::new(VhaState::new().expect("state"));
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let assets = Arc::new(RecordingAssets::default());
+
+    let wizard = json!({
+      "futureHubName": "demo",
+      "selectedOutputFolder": dir.to_string_lossy(),
+      "selectedSourceFolder": {}
+    });
+    let result = start_import(&state, &sink, &*assets, vec![wizard]);
+
+    assert_eq!(result, Ok(()));
+    assert!(assets.allowed.lock().unwrap().is_empty());
+    assert!(state.current_hub().unwrap().is_none());
+    assert_eq!(fs::read(&hub_path).unwrap(), b"keep me");
+    let events = recording.events.lock().unwrap();
+    assert!(events.iter().any(|(channel, _)| channel == "show-msg-dialog"));
+    assert!(events.iter().any(|(channel, _)| channel == "please-fix-hub-name"));
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn start_import_creates_hub_allows_assets_and_sets_current_hub() {
+    let dir = temp_dir("import-ok");
+    let out_dir = dir.join("out");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let state = Arc::new(VhaState::new().expect("state"));
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let assets = Arc::new(RecordingAssets::default());
+
+    let wizard = json!({
+      "futureHubName": "fresh",
+      "selectedOutputFolder": out_dir.to_string_lossy(),
+      "selectedSourceFolder": {}
+    });
+    let result = start_import(&state, &sink, &*assets, vec![wizard]);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+      assets.allowed.lock().unwrap().as_slice(),
+      [out_dir.join("vha-fresh")].as_slice()
+    );
+    let hub_path = out_dir.join("fresh.vha2");
+    let saved: Value = serde_json::from_slice(&fs::read(&hub_path).unwrap()).unwrap();
+    assert_eq!(saved["hubName"], Value::String("fresh".to_string()));
+    let current = state.current_hub().unwrap().expect("current hub");
+    assert_eq!(current.path, hub_path);
+    let events = recording.events.lock().unwrap();
+    assert!(
+      events
+        .iter()
+        .any(|(channel, _)| channel == "final-object-returning")
+    );
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
   }
 }

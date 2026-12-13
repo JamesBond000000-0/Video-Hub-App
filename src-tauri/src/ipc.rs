@@ -27,7 +27,9 @@ struct TauriEventSink(AppHandle);
 
 impl vha_core::EventSink for TauriEventSink {
   fn emit(&self, channel: &str, args: Vec<Value>) {
-    let _ = self.0.emit(channel, Value::Array(args));
+    if let Err(error) = self.0.emit(channel, Value::Array(args)) {
+      eprintln!("Could not emit {channel}: {error}");
+    }
   }
 }
 

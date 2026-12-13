@@ -497,8 +497,11 @@ webviewが空になれば `ControlFlow::Exit` を設定して終了する。`Win
 **決定: Phase 2 Dioxusシェルで save-on-change を採用する（主緩和策）。**
 hub/settingsの変更をトリガーに、debounce後にcoreの保存関数
 （`write_json_with_backup`、atomic replace保護）で保存する。残存するdebounce窓内の
-損失は明示的に受容し、本記録をもってその受容を確定する。tray-Quit／closeの
-保存チェックは最終flushとして併存させる。faceインデックスは3.4補足の保存コスト
+損失は明示的に受容し、本記録をもってその受容を確定する。tray-Quit（アプリ所有の
+終了経路）の保存チェックは最終flushとして併存させ、失敗時は終了を止められる。
+一方、OSのclose／destroy（ウィンドウ破棄・セッション終了等）はStep 1のとおり
+0.7.10では観測専用でvetoできず、保存チェックは最善努力（best-effort）の
+最終flushにすぎない。faceインデックスは3.4補足の保存コスト
 実測が必要なため当面の対象外とする。
 
 理由: Step 1のとおりDestroyed/LoopDestroyed経路にveto可能なユーザーフックはなく、

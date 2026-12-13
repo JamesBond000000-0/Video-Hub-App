@@ -874,6 +874,14 @@ impl FaceStore {
         .append(true)
         .open(self.faces_dir.join("embeddings.bin"))
         .map_err(|e| format!("Cannot open embeddings.bin: {e}"))?;
+      // Roll back any partially appended tail on error: the caller
+      // may continue with this same store, and `embeddings_stored`
+      // is not advanced on failure, so leftover bytes would shift
+      // the offsets of every later successful append.
+      let original_len = bin
+        .metadata()
+        .map(|meta| meta.len())
+        .map_err(|e| format!("Cannot stat embeddings.bin: {e}"))?;
       for (offset, face) in faces.iter().enumerate() {
         records.push(json!({
           "faceId": face.face_id,
@@ -889,15 +897,18 @@ impl FaceStore {
         for value in &face.embedding {
           bytes.extend_from_slice(&value.to_le_bytes());
         }
-        bin
-          .write_all(&bytes)
-          .map_err(|e| format!("Cannot append embeddings: {e}"))?;
+        if let Err(error) = bin.write_all(&bytes) {
+          let _ = bin.set_len(original_len);
+          return Err(format!("Cannot append embeddings: {error}"));
+        }
       }
       // Durability invariant: embeddings must be synced before any
       // index save can reference them, on both the immediate and the
       // deferred (flush_index) paths, so sync unconditionally here.
-      bin.sync_all()
-        .map_err(|e| format!("Cannot sync embeddings.bin: {e}"))?;
+      if let Err(error) = bin.sync_all() {
+        let _ = bin.set_len(original_len);
+        return Err(format!("Cannot sync embeddings.bin: {error}"));
+      }
       self.embeddings_stored += faces.len() as u64;
     }
     let mut entry = json!({
