@@ -110,13 +110,14 @@ where
 
 /// Record a hub as opened (or created): snapshot mirror of the
 /// `final-object-returning` Signals. Does not save anything.
-/// The snapshot hub is replaced by the authoritative object, so any
-/// previous hub's unsaved-mutation flag is cleared: carrying it over
-/// would make the close save write the newly opened hub's object
-/// back to its path (or the old object to the new path via core's
-/// path resolution) even though nothing changed since the open.
-/// Mutations after the open set `dirty` again through
-/// `record_hub_mutation` / `save_hub_object`.
+/// The snapshot hub is replaced by the authoritative object, so the
+/// dirty flag clears — honest only because switch paths flush the
+/// previous hub first (`flush_previous_hub_before_open` in the
+/// header open path and the wizard create path, core
+/// `load_this_vha_file` semantics): a failed flush aborts the
+/// switch before this is ever called, leaving the previous hub,
+/// its path, and `dirty=true` intact. Mutations after the open set
+/// `dirty` again through `record_hub_mutation` / `save_hub_object`.
 pub(crate) fn record_hub_opened(
     snapshot: &Arc<Mutex<CloseSnapshot>>,
     hub_object: Option<Value>,
@@ -173,24 +174,92 @@ pub(crate) fn save_hub_object(
     }
 }
 
-/// Emit the close-failure error dialog exactly once through the
-/// sink, replicating core `handlers::close_with_save`'s `show_error`
-/// shape ([localized "error" title, core's content string, details]).
-/// Only the load-failed hub-only path below emits from the shell;
-/// the normal path lets core emit.
-fn emit_close_error_dialog(
+/// Emit one error dialog through the sink, replicating core's
+/// `show_error` shape ([localized "error" title, content, details]).
+/// Used by the shell-side paths that fork part of a core handler's
+/// save flow (the load-failed close path and the flush-before-switch
+/// gate); the normal close path lets core emit.
+fn emit_error_dialog(
     state: &vha_core::state::VhaState,
     sink: &Arc<dyn vha_core::EventSink>,
+    content: &str,
     error: &str,
 ) {
     sink.emit(
         "show-msg-dialog",
         vec![
             Value::String(state.system_message("error", "Error")),
-            Value::String("Changes could not be saved. The app will stay open.".to_string()),
+            Value::String(content.to_string()),
             Value::String(error.to_string()),
         ],
     );
+}
+
+impl CloseSnapshot {
+    /// Flush the previous hub's unsaved mutation to its recorded
+    /// path through core `hub::save` (including `prepare_for_save`),
+    /// in preparation for switching to another hub. Clean snapshot:
+    /// no-op, the file is not rewritten. Dirty: on success `dirty`
+    /// clears (and `last_error`); on failure `dirty`, the hub object,
+    /// and the hub path are left intact for a retry and the error is
+    /// recorded in `last_error` and returned. When dirty but no hub
+    /// path/object is recorded there is nothing identifiable to save,
+    /// so it fails like core's `load_this_vha_file` ("Cannot determine
+    /// which hub to save before opening another") rather than
+    /// silently discarding the mutation.
+    pub(crate) fn flush_previous_hub(&mut self) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let result = match (self.hub_object.clone(), self.hub_path.clone()) {
+            (Some(hub), Some(path)) => vha_core::hub::save(&path, &hub),
+            _ => Err("Cannot determine which hub to save before opening another".to_string()),
+        };
+        match result {
+            Ok(()) => {
+                self.dirty = false;
+                self.last_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.last_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Flush-before-switch gate for the shell's hub-switch paths
+/// (header open and wizard create), mirroring core
+/// `load_this_vha_file`: save the current dirty hub first and
+/// refuse the switch when that save fails. On failure exactly one
+/// error dialog is emitted through the sink (core's
+/// `load_this_vha_file` content string) and the caller must abort
+/// the switch without opening/creating or replacing any hub state;
+/// the snapshot keeps the dirty previous hub for a retry. On
+/// success (including the clean no-op) the caller proceeds as
+/// before and `record_hub_opened` then records the new hub clean.
+pub(crate) fn flush_previous_hub_before_open(
+    snapshot: &Arc<Mutex<CloseSnapshot>>,
+    state: &vha_core::state::VhaState,
+    sink: &Arc<dyn vha_core::EventSink>,
+) -> Result<(), String> {
+    let mut snap = match snapshot.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match snap.flush_previous_hub() {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            emit_error_dialog(
+                state,
+                sink,
+                "The current hub could not be saved. The other hub was not opened.",
+                &error,
+            );
+            Err(error)
+        }
+    }
 }
 
 /// The shared close save-check behind both close paths: the OS X
@@ -261,7 +330,12 @@ pub(crate) fn run_close_save(
                 true
             }
             Err(error) => {
-                emit_close_error_dialog(state, sink, &error);
+                emit_error_dialog(
+                    state,
+                    sink,
+                    "Changes could not be saved. The app will stay open.",
+                    &error,
+                );
                 snap.last_error = Some(error);
                 false
             }
@@ -463,12 +537,24 @@ mod tests {
         // Opening a hub replaces the snapshot hub with the
         // authoritative object: a previous hub's unsaved flag must
         // not carry over (the close save would otherwise write the
-        // new hub on a clean close).
+        // new hub on a clean close). Crucially the clear is honest
+        // only because the switch path flushed the previous hub
+        // first — assert the previous hub's mutation reached DISK
+        // (timesPlayed 2), not just that the flag cleared.
         let dir = temp_dir("reopen-clears-dirty");
+        let path_a = dir.join("a.vha2");
+        std::fs::write(&path_a, sample_hub().to_string()).unwrap();
         let snap = snapshot_with(json!({}), false);
-        record_hub_opened(&snap, Some(sample_hub()), dir.join("a.vha2").to_string_lossy().as_ref());
-        record_hub_mutation(&snap, &sample_hub());
+        record_hub_opened(&snap, Some(sample_hub()), path_a.to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &mutated_hub());
         assert!(snap.lock().unwrap().dirty);
+        snap.lock().unwrap().flush_previous_hub().expect("flush previous hub");
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&path_a).unwrap()).unwrap();
+        assert_eq!(
+            on_disk["images"][0]["timesPlayed"],
+            json!(2),
+            "previous hub mutation must be persisted before the switch"
+        );
         let mut other = sample_hub();
         other["hubName"] = json!("other");
         record_hub_opened(&snap, Some(other.clone()), dir.join("b.vha2").to_string_lossy().as_ref());
@@ -688,6 +774,102 @@ mod tests {
             Value::String("Changes could not be saved. The app will stay open.".to_string())
         );
         assert!(!state.ready_to_quit());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- flush_previous_hub_before_open (Task 7 fix round 1) ---
+    // Switching hubs must flush the previous dirty hub first
+    // (core load_this_vha_file semantics) instead of silently
+    // discarding its unsaved mutations.
+
+    #[test]
+    fn flush_before_switch_persists_previous_hub_mutation() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("flush-ok");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let hub_path = dir.join("demo.vha2");
+        std::fs::write(&hub_path, sample_hub().to_string()).unwrap();
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), hub_path.to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &mutated_hub());
+        assert!(snap.lock().unwrap().dirty);
+
+        flush_previous_hub_before_open(&snap, &state, &sink).expect("flush");
+
+        // (a) previous hub file on disk contains the mutation.
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(&hub_path).unwrap()).unwrap();
+        assert_eq!(on_disk["images"][0]["timesPlayed"], json!(2));
+        assert!(dialogs(&rec).is_empty());
+        assert!(!snap.lock().unwrap().dirty);
+
+        // Then the switch records the new hub clean.
+        let mut other = sample_hub();
+        other["hubName"] = json!("other");
+        record_hub_opened(&snap, Some(other.clone()), dir.join("other.vha2").to_string_lossy().as_ref());
+        let guard = snap.lock().unwrap();
+        assert!(!guard.dirty);
+        assert_eq!(guard.hub_object, Some(other));
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_before_switch_failure_keeps_dirty_hub_and_emits_one_dialog() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("flush-fails");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        // A regular file as a path component makes the hub write fail.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let hub_path = blocker.join("demo.vha2");
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), hub_path.to_string_lossy().as_ref());
+        record_hub_mutation(&snap, &mutated_hub());
+
+        let error = flush_previous_hub_before_open(&snap, &state, &sink).unwrap_err();
+
+        // (b) dirty stays, previous object/path intact in snapshot.
+        let guard = snap.lock().unwrap();
+        assert!(guard.dirty);
+        assert_eq!(guard.hub_object, Some(mutated_hub()));
+        assert_eq!(guard.hub_path, Some(hub_path.clone()));
+        assert_eq!(guard.last_error, Some(error.clone()));
+        drop(guard);
+        let dialogs = dialogs(&rec);
+        assert_eq!(dialogs.len(), 1, "exactly one dialog: {dialogs:?}");
+        assert_eq!(
+            dialogs[0][1],
+            Value::String(
+                "The current hub could not be saved. The other hub was not opened.".to_string()
+            )
+        );
+        assert_eq!(dialogs[0][2], Value::String(error));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_before_switch_clean_does_not_rewrite_previous_hub() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("flush-clean");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let hub_path = dir.join("demo.vha2");
+        // sample_hub lacks prepare_for_save's numOfFolders insert, so
+        // any rewrite would change the bytes — byte equality proves
+        // no write happened.
+        std::fs::write(&hub_path, sample_hub().to_string()).unwrap();
+        let before = std::fs::read(&hub_path).unwrap();
+        let snap = snapshot_with(json!({}), false);
+        record_hub_opened(&snap, Some(sample_hub()), hub_path.to_string_lossy().as_ref());
+        assert!(!snap.lock().unwrap().dirty);
+
+        flush_previous_hub_before_open(&snap, &state, &sink).expect("clean flush is a no-op");
+
+        // (c) previous hub file untouched.
+        assert_eq!(std::fs::read(&hub_path).unwrap(), before);
+        assert!(dialogs(&rec).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

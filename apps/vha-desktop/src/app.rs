@@ -603,7 +603,22 @@ pub fn App() -> Element {
     let state_for_create = state.clone();
     let sink_for_create = sink.clone();
     let assets_for_create = assets.clone();
+    let snapshot_for_create = snapshot.clone();
     let on_create = EventHandler::new(move |_: ()| {
+        // Flush-before-switch (same gate as header open): creating
+        // a new hub replaces the current one, so a dirty previous
+        // hub is saved first and the create is refused (one dialog
+        // via the sink from the helper) when that save fails.
+        if let Err(error) = crate::close_state::flush_previous_hub_before_open(
+            &snapshot_for_create,
+            &state_for_create,
+            &sink_for_create,
+        ) {
+            status_note.set(format!(
+                "create aborted: previous hub could not be saved: {error}"
+            ));
+            return;
+        }
         importing.set(true);
         let wizard_now = wizard_options.read().clone();
         if let Err(error) = crate::wizard::submit_import(
@@ -684,6 +699,7 @@ pub fn App() -> Element {
                         let state_for_open = state.clone();
                         let sink_for_open = sink.clone();
                         let assets_for_open = assets.clone();
+                        let snapshot_for_open = snapshot.clone();
                         spawn(async move {
                             let mut dialog = rfd::AsyncFileDialog::new()
                                 .add_filter("Video Hub", &["vha2"]);
@@ -696,16 +712,35 @@ pub fn App() -> Element {
                             if let Some(handle) = picked {
                                 let path_string =
                                     handle.path().to_string_lossy().to_string();
-                                // Core emits the error dialog itself on
-                                // failure (open_hub_with_feedback); the
-                                // shell only records the status note, so
-                                // no double dialog.
-                                if let Err(error) = vha_core::handlers::open_hub_with_feedback(
-                                    &state_for_open,
-                                    &sink_for_open,
-                                    assets_for_open.as_ref(),
-                                    vec![Value::String(path_string)],
-                                ) {
+                                // Flush-before-switch (core
+                                // load_this_vha_file semantics): a dirty
+                                // previous hub is saved first; on failure
+                                // the helper emits exactly one dialog via
+                                // the sink and the open is refused — the
+                                // previous hub, its path, and dirty=true
+                                // all stay intact for a retry.
+                                if let Err(error) =
+                                    crate::close_state::flush_previous_hub_before_open(
+                                        &snapshot_for_open,
+                                        &state_for_open,
+                                        &sink_for_open,
+                                    )
+                                {
+                                    status_note.set(format!(
+                                        "hub open aborted: previous hub could not be saved: {error}"
+                                    ));
+                                } else if let Err(error) =
+                                    vha_core::handlers::open_hub_with_feedback(
+                                        &state_for_open,
+                                        &sink_for_open,
+                                        assets_for_open.as_ref(),
+                                        vec![Value::String(path_string)],
+                                    )
+                                {
+                                    // Core emits the error dialog itself on
+                                    // failure (open_hub_with_feedback); the
+                                    // shell only records the status note, so
+                                    // no double dialog.
                                     status_note.set(format!("hub open failed: {error}"));
                                 }
                             }
