@@ -686,3 +686,73 @@ LoopDestroyed観測フックの副次利用可否。×の意味論（入口条�
 - **警告**: 既存の2件のみ（`crates/vha-core/src/face_infer.rs:352` の
   unused import `ort::ep::ExecutionProvider`、`crates/vha-core/src/sleep.rs:16` の
   dead_code variant `Child`/`None`）。新規警告なし。
+
+## Phase 3 スライス1完了記録（スキャン蓄積のdebounced save、2026-12-14）
+
+Phase 2完了記録の入口条件5で例外として受容した「スキャン蓄積
+（`new-video-meta`）は保存せず、close/flushまでディスクに残らない」
+状態を解消するスライスである。persons／顔UI（推奨順2）は本スライスの
+範囲外として明示済みであり、本記録はスキャン保存のみを対象とする。
+
+### 変更概要
+
+- `262fe6b6`（`apps/vha-desktop/src/close_state.rs`）: スナップショットに
+  世代カウンタ（`scan_generation` / `pending_scan_generation`）を追加し、
+  `record_hub_mutation` の戻り値を `u64`（世代トークン）に変更した。
+  `flush_pending_scan_save(snapshot, token) -> ScanSaveOutcome`
+  （`Saved` / `Stale` / `NotDirty` / `Failed(String)`）を新設し、スナップショット
+  ロックを保持したままcoreの `hub::save` で保存する。pendingは成功経路
+  （debounced flush、ハブ切替前flush、close保存の両成功分岐）でのみクリアされ、
+  ハブを開く際に世代を進めるため、切替前のトークンは再び一致しない
+  （`Stale`）。保存失敗時は `dirty` とpendingを維持し、ダイアログは出さない。
+- `30b217b4`（`apps/vha-desktop/src/app.rs`）: `SCAN_SAVE_DEBOUNCE`（2秒）を
+  新設し、`new-video-meta` の蓄積成功ごとにトークン付きタイマーを起動する。
+  蓄積が続く間は古いトークンが `Stale` となり、保存は最後の蓄積から約2秒
+  の静寂後に1回だけ行われる（burstの合体）。失敗時のみステータス行へ
+  `scan results not saved yet: {e}` を表示し、close/flush経路を権威のまま残す。
+
+### 残存窓の有界化（入口条件5の例外の解消）
+
+スキャン蓄積の未保存窓は、Phase 2の「close/flushまで無制限」から
+「最後の蓄積からdebounce幅（2秒）」に有界化された。保存が失敗した
+場合も `dirty`／pendingが維持されるため、未保存状態は握り潰されず、
+次回のflush／closeで再試行される（権威は従来どおりclose/flush）。
+faceインデックス保存、当面対象外の範囲、非Windows未検証はPhase 2記録の
+まま不変である。
+
+### 検証結果
+
+- **ユニットテスト**（Task 1・2報告）: `cargo test --manifest-path
+  apps/vha-desktop/Cargo.toml` 66 passed / 0 failed（新規4件を含む:
+  debounce flushの永続化とクリア、stale tokenの無効、失敗時の
+  dirty／pending維持、ハブ切替でのトークン無効化）、
+  `cargo test --workspace` 61 passed / 0 failed / 2 ignored。
+  警告は既存の2件のみで新規警告なし。
+- **GUI検証（Task 3）**: `apps/vha-desktop/gate-regression/
+  task9-scan-debounce.ps1` を実行し全ステップPASS（結果JSONLと
+  スクリーンショットは `apps/vha-desktop/gate-regression/task9-out/`）。
+  内容: 再ビルドした `vha-desktop.exe` でウィザード新規ハブを作成
+  （ソースは検証済みコピー2本のみ `dioxus-spike-videos`、出力は
+  freshなtempディレクトリ。`Downloads\aniota` 自体へのスキャン・
+  書込みは一切なし）→取り込み完了（グリッド2件、サムネイル2件）→
+  **×を押さず・追加の変異操作（Play／設定変更）も行わずに5秒待機**
+  （実測5.01秒。アプリのdebounce 2秒と要件の3秒を上回る）→
+  **アプリ生存中（生存＋可視を確認）にディスク上の `.vha2` を読み
+  images=2件が永続化済みであることを確認**（`inputDirs` は
+  `dioxus-spike-videos` のみ）→クリーンに×終了（exit code 0、
+  ディスク上も2件）→再起動して新規ハブをディスクから開き直し
+  グリッド2件を確認→クリーン終了。
+  初回実行は自動化側でフォルダ選択ダイアログの出現を待たずに
+  キーを送る `dialog-stuck` で失敗したため、スクリプトに
+  ダイアログ出現待ち＋前面化を追加して再実行しPASSした
+  （アプリ側の失敗ではない。初回・再実行の両レコードは
+  `task9-out/` のJSONLに残す）。
+- **原本の保護**: 検証前後とも原本ハブSHA-256は
+  `2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+  と一致し、原本の `portable/settings.json` も不変だった
+  （実行はtemp設定コピーに対してのみ）。なお本実行環境には
+  `C:\Users\match\Downloads\visual-check2\gerrardon.vha2` が存在せず
+  （`Test-Path` でFalse）、Task 8と同様に
+  `%TEMP%\opencode\visual-check2\gerrardon.vha2` を原本として
+  使用した（スクリプトはDownloads側が存在すればそちらを優先し、
+  実際に使用したパスをJSONLに記録する）。
