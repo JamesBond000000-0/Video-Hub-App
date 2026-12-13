@@ -10,7 +10,9 @@
 # chip clears -> Persons screen 2 cards -> rename p000001 (persisted)
 # -> hide+unhide p000001 (persisted) -> detected-faces viewer
 # (p000001 10 faces + p000004 11 faces = 21) -> pin representative via
-# plain click (persisted) -> exclude a face then restore (persisted
+# plain click (persisted) -> bulk exclude 2 faces via Ctrl-add
+# (pin leaves Selected: 1, so Ctrl-click expects Selected: 2),
+# disk-verified, then bulk restore (persisted both)
 # both) -> split one p000004 group to a new person (proper subset) ->
 # move a group to unassigned, then back to p000004 (persisted) ->
 # Settings: face enabled toggled (copy .vha2 persisted while running),
@@ -605,6 +607,34 @@ function Get-WatcherFaceButtons($root) {
     $sorted = @($out | Sort-Object { $_.Current.BoundingRectangle.Y }, { $_.Current.BoundingRectangle.X })
     return $sorted
 }
+function CtrlClick-ViewerFace([string]$timeLabel) {
+    # Scroll the viewer face button into view, re-find it (rects go
+    # stale after scroll/rerender), then Ctrl+mouse-click its center.
+    $btn = $null
+    foreach ($b in @(Get-WatcherFaceButtons (Get-Root))) {
+        if ("$($b.Current.Name)".Contains($timeLabel)) { $btn = $b; break }
+    }
+    if ($null -eq $btn) { return "notfound:$timeLabel" }
+    $sc = Scroll-IntoView $btn
+    Start-Sleep -Milliseconds 700
+    foreach ($b in @(Get-WatcherFaceButtons (Get-Root))) {
+        if ("$($b.Current.Name)".Contains($timeLabel)) { $btn = $b; break }
+    }
+    return "scroll=$sc " + (Click-ElementWithVk $btn 0x11)
+}
+function PlainInvoke-ViewerFace([string]$timeLabel) {
+    $btn = $null
+    foreach ($b in @(Get-WatcherFaceButtons (Get-Root))) {
+        if ("$($b.Current.Name)".Contains($timeLabel)) { $btn = $b; break }
+    }
+    if ($null -eq $btn) { return "notfound:$timeLabel" }
+    $null = Scroll-IntoView $btn
+    Start-Sleep -Milliseconds 500
+    foreach ($b in @(Get-WatcherFaceButtons (Get-Root))) {
+        if ("$($b.Current.Name)".Contains($timeLabel)) { $btn = $b; break }
+    }
+    try { Invoke-Element $btn; return 'invoke' } catch { return (Click-ElementCenter $btn) }
+}
 
 $pass = $false
 $corePass = $false
@@ -851,7 +881,15 @@ try {
     Save-FullScreenshot (Shot 'task10-07-pinned.png')
     Log-Step 'pin-representative' 'PASS' "face=$pinFace button=[$pinTime]"
 
-    # ---------- Exclude a face, then restore (persisted both) ----------
+    # ---------- Exclude faces (bulk), then restore (bulk) ----------
+    # Oracle (fix round 1, review ruling): the pin step above leaves
+    # viewer selection = {pinFace} (Selected: 1). Viewer semantics:
+    # Ctrl+click toggles a face INTO the selection (add), plain click
+    # replaces it. Ctrl-clicking a second face onto that 1-selection
+    # must therefore yield Selected: 2. The first definitive run
+    # waited for Selected: 1 here, rejected the correct state, and
+    # its plain-click fallback collapsed the selection before Mark;
+    # the disk-proven exclude in that run was single-face only.
     $root = Get-Root
     $vfaces = @(Get-WatcherFaceButtons $root)
     $exBtn = $vfaces[1]
@@ -862,77 +900,81 @@ try {
     foreach ($f in $p4Faces) {
         if ([Math]::Floor([double]$f.t) -eq $exSecs) { $exFace = "$($f.faceId)"; break }
     }
-    $note += "excludeTargetButton=[$exTime] secs=$exSecs faceId=$exFace"
+    $pinTimeLabel = '{0}:{1:00}' -f [Math]::Floor([double]$pinSecs / 60), ([int]$pinSecs % 60)
+    $note += "excludeTargetButton=[$exTime] secs=$exSecs faceId=$exFace pinFace=$pinFace pinTimeLabel=$pinTimeLabel"
     if ($null -eq $exFace) { throw "could not map exclude button time to a p000004 faceId" }
-    $ctrlViewerOk = $false
-    $sc = Scroll-IntoView $exBtn
-    Start-Sleep -Milliseconds 700
-    # Re-find after scroll: pre-scroll element rects are stale.
-    foreach ($b in @(Get-WatcherFaceButtons (Get-Root))) {
-        if ("$($b.Current.Name)".Contains($exTime)) { $exBtn = $b; break }
-    }
-    $ci = "scroll=$sc " + (Click-ElementWithVk $exBtn 0x11)
-    $sel1 = Wait-Text (Get-Root) 'Selected: 1' 8
-    if ($null -ne $sel1) { $ctrlViewerOk = $true }
-    $note += "viewerCtrlClick=$ci ctrlSelectOk=$ctrlViewerOk selectedText=[$sel1]"
-    if (-not $ctrlViewerOk) {
-        # Fallback: plain click selects alone (and pins; recorded).
-        $root = Get-Root
-        $vfaces2 = @(Get-WatcherFaceButtons $root)
-        $null = Scroll-IntoView $vfaces2[1]
-        try { Invoke-Element $vfaces2[1]; $ci2 = 'invoke' } catch { $ci2 = Click-ElementCenter $vfaces2[1] }
-        $sel1 = Wait-Text (Get-Root) 'Selected: 1' 8
-        $note += "viewerPlainSelectFallback=$ci2 selectedText=[$sel1] (ctrl-select DEAD in viewer)"
+    $selBeforeEx = Test-TextPresent (Get-Root) 'Selected:'
+    $expectedAfterCtrlEx = if ("$selBeforeEx" -like '*Selected: 1*') { 2 } else { 1 }
+    $ci = CtrlClick-ViewerFace $exTime
+    $selEx = Wait-Text (Get-Root) "Selected: $expectedAfterCtrlEx" 8
+    $ctrlBulkExOk = ($null -ne $selEx) -and ($expectedAfterCtrlEx -eq 2)
+    $bulkEx = $ctrlBulkExOk
+    $note += "viewerCtrlClick=$ci selBeforeEx=[$selBeforeEx] expectedAfter=$expectedAfterCtrlEx ctrlBulkExOk=$ctrlBulkExOk selectedText=[$selEx]"
+    if (-not $ctrlBulkExOk) {
+        # Fallback: plain click selects the target alone (and pins it;
+        # recorded). Bulk is then NOT claimed for this run.
+        $ci2 = PlainInvoke-ViewerFace $exTime
+        $selEx = Wait-Text (Get-Root) 'Selected: 1' 8
+        $note += "viewerPlainSelectFallback=$ci2 selectedText=[$selEx] (ctrl path not confirmed this attempt; single-face fallback)"
     }
     $root = Get-Root
     if (-not (Invoke-ButtonByName $root 'Mark false detection')) { throw "Mark false detection button not invoked" }
     $exRes = Poll-Index $Copy1Dir $hubFileName 20 {
         param($idx)
         $list = @($idx.excludedFaces | ForEach-Object { "$_" })
-        $list -contains $exFace
-    }
-    $note += "excludePersisted=$($exRes.Ok) excludedFaces=$(try { (@((Read-CopyIndex $Copy1Dir $hubFileName 5).Json.excludedFaces) -join '|') } catch { '?' })"
-    if (-not $exRes.Ok) { throw "exclude did not persist for $exFace" }
-    Save-FullScreenshot (Shot 'task10-08-excluded.png')
-    # Restore: select the same face again, then Restore.
-    $root = Get-Root
-    $vfaces = @(Get-WatcherFaceButtons $root)
-    $reBtn = $null
-    foreach ($b in $vfaces) { if ("$($b.Current.Name)".Contains($exTime)) { $reBtn = $b; break } }
-    if ($null -eq $reBtn) { $reBtn = $vfaces[1] }
-    $sc2 = Scroll-IntoView $reBtn
-    Start-Sleep -Milliseconds 700
-    foreach ($b in @(Get-WatcherFaceButtons (Get-Root))) {
-        if ("$($b.Current.Name)".Contains($exTime)) { $reBtn = $b; break }
-    }
-    $ci = "scroll=$sc2 " + (Click-ElementWithVk $reBtn 0x11)
-    $selR = Wait-Text (Get-Root) 'Selected: 1' 8
-    $restoreReady = $null -ne (Test-TextPresent (Get-Root) 'Restore (1)')
-    if ($null -eq $selR -or -not $restoreReady) {
-        $root = Get-Root
-        $vfaces2 = @(Get-WatcherFaceButtons $root)
-        foreach ($b in $vfaces2) { if ("$($b.Current.Name)".Contains($exTime)) { $reBtn = $b; break } }
-        $null = Scroll-IntoView $reBtn
-        Start-Sleep -Milliseconds 500
-        foreach ($b in @(Get-WatcherFaceButtons (Get-Root))) {
-            if ("$($b.Current.Name)".Contains($exTime)) { $reBtn = $b; break }
+        if ($bulkEx) {
+            ($list -contains $exFace) -and ($list -contains $pinFace)
+        } else {
+            $list -contains $exFace
         }
-        try { Invoke-Element $reBtn; $ci2 = 'invoke' } catch { $ci2 = Click-ElementCenter $reBtn }
-        $selR = Wait-Text (Get-Root) 'Selected: 1' 8
-        $restoreReady = $null -ne (Test-TextPresent (Get-Root) 'Restore (1)')
-        $note += "viewerRestorePlainSelectFallback=$ci2 (ctrl-select DEAD in viewer) restoreReady=$restoreReady"
     }
-    $note += "restoreSelect=$ci selectedText=[$selR] ctrlViewerOk=$ctrlViewerOk"
-    $root = Get-Root
-    if (-not (Invoke-ButtonByName $root 'Restore')) { throw "Restore button not invoked" }
-    $reRes = Poll-Index $Copy1Dir $hubFileName 20 {
-        param($idx)
-        $list = @($idx.excludedFaces | ForEach-Object { "$_" })
-        -not ($list -contains $exFace)
+    $note += "excludePersisted=$($exRes.Ok) bulkEx=$bulkEx excludedFaces=$(try { (@((Read-CopyIndex $Copy1Dir $hubFileName 5).Json.excludedFaces) -join '|') } catch { '?' })"
+    if (-not $exRes.Ok) { throw "exclude did not persist (bulk=$bulkEx faces=$pinFace,$exFace)" }
+    Save-FullScreenshot (Shot 'task10-08-excluded.png')
+    # Restore (bulk): the Mark handler cleared the viewer selection,
+    # so Ctrl-add pin face -> Selected: 1, Ctrl-add target -> Selected: 2.
+    $ciA = CtrlClick-ViewerFace $pinTimeLabel
+    $selRA = Wait-Text (Get-Root) 'Selected: 1' 8
+    $ciB = CtrlClick-ViewerFace $exTime
+    $selRB = Wait-Text (Get-Root) 'Selected: 2' 8
+    $ctrlBulkReOk = ($null -ne $selRA) -and ($null -ne $selRB)
+    $bulkRe = $ctrlBulkReOk
+    $restoreReady2 = $null -ne (Test-TextPresent (Get-Root) 'Restore (2)')
+    $note += "restoreCtrlA=$ciA selA=[$selRA] restoreCtrlB=$ciB selB=[$selRB] ctrlBulkReOk=$ctrlBulkReOk restoreReady2=$restoreReady2"
+    $reRes = $null
+    if ($bulkRe) {
+        $root = Get-Root
+        if (-not (Invoke-ButtonByName $root 'Restore')) { throw "Restore button not invoked (bulk)" }
+        $reRes = Poll-Index $Copy1Dir $hubFileName 20 {
+            param($idx)
+            $list = @($idx.excludedFaces | ForEach-Object { "$_" })
+            -not (($list -contains $exFace) -or ($list -contains $pinFace))
+        }
+        $note += "restorePersisted=$($reRes.Ok) bulkRe=true"
+        if (-not $reRes.Ok) { throw "bulk restore did not persist for both faces" }
+    } else {
+        # Fallback: restore each excluded face singly via plain select.
+        # (Only faces actually excluded in this run are in scope.)
+        $fallbackFaces = if ($bulkEx) { @(@($pinTimeLabel, $pinFace), @($exTime, $exFace)) } else { @(@($exTime, $exFace)) }
+        $allOk = $true
+        foreach ($pair in $fallbackFaces) {
+            $lbl = $pair[0]; $fid = $pair[1]
+            $how = PlainInvoke-ViewerFace $lbl
+            $selOne = Wait-Text (Get-Root) 'Selected: 1' 8
+            $root = Get-Root
+            if (-not (Invoke-ButtonByName $root 'Restore')) { throw "Restore button not invoked (fallback $fid)" }
+            $oneRes = Poll-Index $Copy1Dir $hubFileName 20 {
+                param($idx)
+                $list = @($idx.excludedFaces | ForEach-Object { "$_" })
+                -not ($list -contains $fid)
+            }
+            $note += "restoreFallback face=$fid how=$how sel=[$selOne] persisted=$($oneRes.Ok)"
+            if (-not $oneRes.Ok) { $allOk = $false }
+        }
+        if (-not $allOk) { throw "fallback restore did not persist for all excluded faces" }
+        $reRes = @{ Ok = $true }
     }
-    $note += "restorePersisted=$($reRes.Ok)"
-    if (-not $reRes.Ok) { throw "restore did not persist for $exFace" }
-    Log-Step 'exclude-restore' 'PASS' "face=$exFace ctrlViewerSelect=$ctrlViewerOk persistedBoth=true"
+    Log-Step 'exclude-restore' 'PASS' "faces=$pinFace,$exFace bulkExclude=$bulkEx bulkRestore=$bulkRe ctrlExOk=$ctrlBulkExOk ctrlReOk=$ctrlBulkReOk persistedBoth=true"
 
     # Close the viewer (groups panel next).
     $root = Get-Root

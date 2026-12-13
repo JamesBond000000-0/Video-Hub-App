@@ -800,13 +800,17 @@ Persons画面（rename／hide／groups／split／move／merge）、
   永続化）→検出顔ビューア（p000001=10顔＋p000004=11顔＝計21顔）
   →素クリックで代表顔pin（p000004の
   `representativeFaceId` が `gerrardon001-0001` へ永続化）→
-  顔1件のexclude→restore（`gerrardon001-0004` が
-  `excludedFaces` へ入り／戻ることを両方向で確認。なおビューア
-  内のCtrlクリック多重選択はexclude試行では合成入力で選択が
-  成立せず素クリック選択へフォールバックし、restore試行では
-  Ctrlクリックで選択できた——ビューア側のCtrl選択は合成入力下で
-  不安定として記録する。カード側のCtrl／Metaクリックは下記の
-  とおりPASSした）→p000004のグループ#2（8顔）を新人物
+  2顔のbulk exclude→bulk restore（pinで選択済みの
+  `gerrardon001-0001` にCtrl+クリックで `gerrardon001-0004` を
+  追加して `Selected: 2` とし、`Mark false detection (2)` で
+  両顔が `excludedFaces` へ入ることをディスクで確認。restoreも
+  Ctrl+クリックで2顔を選択し直し、両顔が戻ることをディスクで
+  確認。なお初回の確定runにはスクリプトのoracle誤りがあった
+  （選択1件の状態でCtrl追加後に `Selected: 1` を待ったため、
+  正しい `Selected: 2` を棄却して素クリックへフォールバックし、
+  ディスク実証は単顔だった）。fix roundでoracleを修正して
+  再runし、bulkを検証した。アプリ側の欠陥なし。カード側の
+  Ctrl／Metaクリックは下記のとおりPASSした）→p000004のグループ#2（8顔）を新人物
   p000005へsplit（11顔の真部分集合として永続化）→別グループを
   未割当へmove（2顔）→未割当パネルからp000004へ戻す（両方
   永続化）→最後に破壊的操作としてp000005をp000001へmerge
@@ -867,8 +871,10 @@ Persons画面（rename／hide／groups／split／move／merge）、
 - 顔インデックス保存コストの本番規模での実測は未実施
   （フィクスチャは4.4KBで自明に安価。大きなハブの指定が前提）。
 - i18n適用、非Windows動作は従来どおり未検証。
-- ビューア内Ctrl多重選択の合成入力での不安定さ（上記）は
-  実機手入力では未再現確認。必要ならフォローアップで再検証。
+- ビューア内Ctrl多重選択: 初回確定runでの失敗記録はスクリプト
+  のoracle誤りによるもので、修正後再runでbulk exclude／
+  bulk restore（各2顔）をディスクまで検証済み。アプリ側の
+  欠陥なし。
 
 ### 原本の保護
 
