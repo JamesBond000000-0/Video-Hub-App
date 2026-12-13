@@ -566,9 +566,9 @@ LoopDestroyed観測フックの副次利用可否。×の意味論（入口条�
 | 2. トレイ配線の規範 | **達成**。本番は `use_muda_event_handler`（`apps/vha-desktop/src/app.rs`）で、Quitは名前空間付きid `"vha.quit"` の通常 `MenuItem`（predefined Quitは不使用）。`use_tray_menu_event_handler` は不使用 | Task 7報告§2（`a23c57c4`） |
 | 3. トレイQuit (a)(b) 反復回帰10+10 | **達成**。TrayNormal 10/10、TrayBroken 10/10（計20 runすべて合格）。結果JSONLは `task7-out/task7-TrayNormal-results.jsonl` / `task7-TrayBroken-results.jsonl` | Task 7報告§3（`a23c57c4`） |
 | 4. tray左クリック再表示のisolated-proof | **不要（決定により）**。入口条件11でhide-to-trayを採用しなかったため、復旧経路はtray左クリックの既定動作ではなくトレイQuitメニュー（表示＋フォーカス→`close()`→vetoの単一経路）である。**tray左クリック再表示は実証しておらず、本記録で主張しない**。crate既定 `show_window_on_click` の存在は1Aでソース確認した範囲の話であり、試行による証明はない | Task 7報告§2（統一設計）、本章入口条件11 |
-| 5. OSシャットダウン確認とsave-on-change決定 | **確定**。crateソース確認は1B完了記録Step 1で完了し、save-on-change採用を決定済み（同Step 2）。実装はTask 6で完了した（hub/settingsの変更時保存、debounce窓内の残存損失は1B決定どおり受容）。faceインデックスは保存コスト実測が必要なため当面対象外のままである | 1B Step 1・2、Task 6（`5bf4a1df`） |
+| 5. OSシャットダウン確認とsave-on-change決定 | **確定（範囲を限定して記録）**。crateソース確認は1B完了記録Step 1で完了し、save-on-change採用を決定済み（同Step 2）。即時保存が実装済みのトリガーは、設定編集（Task 6）、Play増分（Task 4）、watchトグル（Task 6）の3系統であり、いずれも変更時にcoreの保存関数でディスクへ書く。**例外として、スキャン蓄積（`new-video-meta`）は保存しない**: シェルは発見要素をメモリ上のハブオブジェクトへ蓄積し、closeスナップショットへ保存せずミラーするのみである（`app.rs:246-250`「no save: core writes the .vha2 later」、`close_state.rs:135-137`「in the snapshot without saving」、core側も「the .vha2 on disk is only written later」`media.rs:1171-1173`）。したがって蓄積中のOSシャットダウンでは、未flushのスキャン結果はclose/flushまでディスクへ残らず、その損失はdebounce窓では有界化されない。Phase 2ではこの例外を受容する（ディスク上の `.vha2` は取り込み前の初期オブジェクトのままであり、蓄積結果は再スキャンで復旧可能）。スキャン蓄積へのdebounced-save導入はPhase 3候補として持越し、debounce窓の有界性は即時保存トリガー3系統にのみ適用する。faceインデックスは保存コスト実測が必要なため当面対象外のままである | 1B Step 1・2、Task 4（`9aeca3bc`）、Task 6（`5bf4a1df`）、`app.rs:236-250`、`close_state.rs:135-146`、`media.rs:1171-1173` |
 | 6. 単一リゾルバの本番配置 | **達成**。単一入口リゾルバは1Bでcore `media_resolver` に配置され、canonical containment（junction escape拒否を含む）を満たす。second-hubセマンティクスはcoreテスト（`current_hub_media_resolves_only_under_current_hub` 等、1B）で固定済み。シェル側の消費はTask 3のプロトコル（`vha-media`、Range対応）とTask 4のホームで実施した | 1B、Task 3（`2e32aab9`）、Task 4（`9aeca3bc`） |
-| 7. 保存箇所の寄せ先 | **達成**。3.4棚卸しの処置は1Bで完了（顔インデックスの `write_json_with_backup` 化、fsync追加、temp+rename化等。修正済みT2の限界を含む）。Phase 2ではTask 6のsave-on-changeがsettings/hubの保存契機を補完した | 1B完了記録、Task 6（`5bf4a1df`） |
+| 7. 保存箇所の寄せ先 | **達成**。3.4棚卸しの処置は1Bで完了（顔インデックスの `write_json_with_backup` 化、fsync追加、temp+rename化等。修正済みT2の限界を含む）。Phase 2ではTask 6のsave-on-changeがsettings/hubの保存契機を補完した（即時保存トリガーの範囲とスキャン蓄積の例外は入口条件5参照） | 1B完了記録、Task 6（`5bf4a1df`） |
 | 8. 失敗注入テストのシーム | **達成**。T1–T5とコミット時点シームは1Bで固定済み（「バックアップ成功→本体置換失敗」の合成経路を含む） | 3.5節、1B完了記録 |
 | 9. Tauri側の差分（許可の蓄積） | **設計どおりの差分として確定**。Tauriのasset-scope許可は蓄積され取り消されない一方、Dioxus側の単一リゾルバは「現在開いているハブのみをcanonical containmentで解決する」設計（`current_hub_media`）であり、この差分を前提とする | Task 3（`2e32aab9`） |
 | 10. 非Windows動作の未検証 | **未検証のまま持越し**。macOS/Linuxのtray・起床・プロトコルURL形式は引き続き未検証。Phase 3で非Windowsを対象にする場合は個別検証が必要である | 1B完了記録、Phase 3申し送り |
@@ -617,8 +617,16 @@ LoopDestroyed観測フックの副次利用可否。×の意味論（入口条�
   （同ログの `SUMMARY CRASHED` 表示はスクリプト側の分類アーティファクトで、
   AV再現の証拠ではない）。**AVが修正済みであることは主張しない**
   （「同形式Nジャーニーで未再現」の範囲まで）。
-- **debounce窓**: save-on-changeのdebounce窓内に未保存変更が残る損失は
-  1Bの決定どおり受容済みである（入口条件5）。
+- **debounce窓とスキャン蓄積の例外**: 受容する残存損失は2系統に分けて記録する。
+  (a) 即時保存トリガー（設定編集・Play増分・watchトグル。入口条件5参照）については、
+  debounce窓内に未保存変更が残る損失を1Bの決定どおり受容する。
+  (b) スキャン蓄積（`new-video-meta`）は保存なしでメモリ上＋closeスナップショットにのみ
+  蓄積される例外であり（`app.rs:246-250`、`close_state.rs:135-146`）、
+  OSシャットダウンによる未flush蓄積の損失はdebounce窓では有界化されず、
+  close/flushまで持続する。Phase 2では、ディスク上の `.vha2` が取り込み前の
+  初期オブジェクトのままで蓄積結果は再スキャンにより復旧可能であることを根拠に
+  受容し、スキャン蓄積へのdebounced-save導入をPhase 3候補として持越す
+  （入口条件5）。
 - **load-failed時のfail-open分岐**（Task 7レビューで記録されたminor）:
   dirtyかつhubが無い分岐は現行の本番変異経路からは到達不能であり、
   実害は確認されていないが、fail-closed化は後続課題として残る。
