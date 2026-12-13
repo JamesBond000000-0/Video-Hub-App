@@ -7,6 +7,7 @@ pub mod face_cluster;
 pub mod face_infer;
 pub mod hub;
 pub mod media;
+pub mod media_resolver;
 pub mod model_download;
 pub mod photo;
 pub mod settings;

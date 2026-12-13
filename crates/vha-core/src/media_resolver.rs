@@ -1,0 +1,316 @@
+use std::path::{Component, Path, PathBuf};
+
+use crate::state::VhaState;
+
+/// Split a hub-media request URI into media segments.
+///
+/// Accepts both URL shapes a webview surfaces:
+/// - Windows/WebView2: `http://spikemedia.<kind>/<file>` — the kind arrives
+///   in the host suffix (host is `spikemedia.<kind>`), so `spikemedia` is
+///   dropped and the remaining host parts become leading segments.
+/// - Normal: `spikemedia://<kind>/<file>` — the kind is the host itself.
+///
+/// Path parts follow, with empty parts (leading/trailing/duplicate `/`)
+/// dropped. Segments are kept verbatim: percent-escapes are never decoded
+/// here, so an encoded traversal (`%2e%2e%2f...`) reaches
+/// [`resolve_hub_media`] still encoded and is rejected by the hash charset
+/// check in `resolve_media`.
+pub fn parse_media_segments(host: Option<&str>, path: &str) -> Vec<String> {
+  let mut segments: Vec<String> = Vec::new();
+  if let Some(host) = host {
+    for part in host.split('.') {
+      if part != "spikemedia" && !part.is_empty() {
+        segments.push(part.to_string());
+      }
+    }
+  }
+  segments.extend(
+    path
+      .trim_matches('/')
+      .split('/')
+      .filter(|s| !s.is_empty())
+      .map(|s| s.to_string()),
+  );
+  segments
+}
+
+/// Resolve hub-media `segments` (`[<kind>, "<hash>.jpg"]`) under `asset_dir`
+/// to `<asset_dir>/<kind>/<hash>.jpg`.
+///
+/// Single entry point for the production hub-media path: requires exactly
+/// 2 segments, an allowlisted kind, and a `.jpg` extension, then delegates
+/// hash validation and lexical + canonical (junction/symlink) containment
+/// to `resolve_media`. Segments are not percent-decoded.
+///
+/// JPEG-only scope: serving clips/mp4 bytes needs HTTP Range handling,
+/// which is a Phase 2 shell design item. This resolver must not be ported
+/// verbatim for video bytes — a future video entry point must resolve the
+/// path the same way but serve the file through a Range-capable reader.
+pub fn resolve_hub_media(asset_dir: &Path, segments: &[String]) -> Result<PathBuf, String> {
+  if segments.len() != 2 {
+    return Err(format!("expected 2 media segments, got {}", segments.len()));
+  }
+  let kind = segments[0].as_str();
+  if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
+    return Err(format!("unknown media kind: {kind}"));
+  }
+  let Some(hash) = segments[1].strip_suffix(".jpg") else {
+    return Err("expected .jpg".to_string());
+  };
+  resolve_media(asset_dir, kind, hash)
+}
+
+/// Resolve hub-media `segments` under the currently open hub's
+/// `asset_folder`, read from `state` at call time. Errors when no hub is
+/// open. Only the single current hub is consulted: a hash that exists
+/// solely under another hub resolves lexically under the current hub
+/// (and the reader then reports not-found) instead of leaking across
+/// hubs — the deliberate contrast with accumulating asset grants in the
+/// Tauri shell.
+pub fn current_hub_media(state: &VhaState, segments: &[String]) -> Result<PathBuf, String> {
+  let hub = state
+    .current_hub()?
+    .ok_or_else(|| "No hub is currently open".to_string())?;
+  resolve_hub_media(&hub.asset_folder, segments)
+}
+
+/// Resolve `<asset_dir>/<kind>/<hash>.jpg`, rejecting any hash/kind that
+/// would escape `asset_dir`.
+fn resolve_media(asset_dir: &Path, kind: &str, hash: &str) -> Result<PathBuf, String> {
+  if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
+    return Err(format!("unknown media kind: {kind}"));
+  }
+  if hash.is_empty()
+    || hash.contains('/')
+    || hash.contains('\\')
+    || hash.contains("..")
+    || !hash.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+  {
+    return Err(format!("invalid media hash: {hash}"));
+  }
+  let base = normalize_lexically(asset_dir);
+  let candidate = normalize_lexically(&base.join(kind).join(format!("{hash}.jpg")));
+  if !candidate.starts_with(&base) {
+    return Err(format!("media path escapes asset dir: {}", candidate.display()));
+  }
+  // Lexical containment is not enough: a junction/symlink inside the
+  // asset dir can point outside it. When the candidate exists, require
+  // canonical containment — and fail closed: if the candidate exists but
+  // canonicalizing the base or the candidate fails, that is an Err, not
+  // an open pass (the spike failed open here). When the candidate does
+  // not exist, the lexical check above suffices and the reader reports
+  // not-found.
+  if candidate.exists() {
+    let base_canon = std::fs::canonicalize(&base).map_err(|error| {
+      format!("cannot canonicalize media base {}: {error}", base.display())
+    })?;
+    let cand_canon = std::fs::canonicalize(&candidate).map_err(|error| {
+      format!(
+        "cannot canonicalize media path {}: {error}",
+        candidate.display()
+      )
+    })?;
+    if !cand_canon.starts_with(&base_canon) {
+      return Err(format!(
+        "media path escapes asset dir via link: {}",
+        candidate.display()
+      ));
+    }
+  }
+  Ok(candidate)
+}
+
+fn normalize_lexically(path: &Path) -> PathBuf {
+  let mut out = PathBuf::new();
+  for comp in path.components() {
+    match comp {
+      Component::ParentDir => {
+        out.pop();
+      }
+      Component::CurDir => {}
+      other => out.push(other.as_os_str()),
+    }
+  }
+  out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::state::{CurrentHub, VhaState};
+  use serde_json::json;
+  use std::collections::HashSet;
+
+  #[test]
+  fn parse_media_segments_accepts_both_url_forms() {
+    // Windows/WebView2 form: http://spikemedia.thumbnails/<hash>.jpg
+    // surfaces as host="spikemedia.thumbnails", path="/<hash>.jpg".
+    let windows_form = parse_media_segments(Some("spikemedia.thumbnails"), "/abc123.jpg");
+    // Normal form: spikemedia://thumbnails/<hash>.jpg surfaces as
+    // host="thumbnails", path="/<hash>.jpg".
+    let normal_form = parse_media_segments(Some("thumbnails"), "/abc123.jpg");
+    let expected = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+    assert_eq!(windows_form, expected);
+    assert_eq!(normal_form, expected);
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_encoded_traversal() {
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    let segments = vec!["thumbnails".to_string(), "%2e%2e%2fsecret.jpg".to_string()];
+    let result = resolve_hub_media(&asset_dir, &segments);
+    assert!(
+      result.is_err(),
+      "encoded traversal must be rejected: {result:?}"
+    );
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_unknown_kind() {
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    let segments = vec!["settings".to_string(), "x.jpg".to_string()];
+    let result = resolve_hub_media(&asset_dir, &segments);
+    assert!(result.is_err(), "unknown kind must be rejected: {result:?}");
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_wrong_segment_count() {
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    let segments = vec![
+      "thumbnails".to_string(),
+      "abc123.jpg".to_string(),
+      "extra".to_string(),
+    ];
+    let result = resolve_hub_media(&asset_dir, &segments);
+    assert!(result.is_err(), "3 segments must be rejected: {result:?}");
+  }
+
+  #[test]
+  fn resolve_hub_media_resolves_jpg_under_kind_dir() {
+    // Hermetic: the asset dir does not exist, and the Ok path is purely
+    // lexical when the candidate does not exist. Pins the kind/hash order
+    // and `.jpg` stripping: a swap would fail the kind allowlist or the
+    // hash charset check.
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    let segments = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+    let result = resolve_hub_media(&asset_dir, &segments);
+    assert_eq!(
+      result,
+      Ok(asset_dir.join("thumbnails").join("abc123.jpg"))
+    );
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_traversal_hash() {
+    let asset_dir = PathBuf::from(r"C:\example\vha-test");
+    let segments = vec!["thumbnails".to_string(), "../settings.jpg".to_string()];
+    let result = resolve_hub_media(&asset_dir, &segments);
+    assert!(result.is_err(), "traversal hash must be rejected: {result:?}");
+  }
+
+  #[test]
+  fn resolve_hub_media_resolves_existing_jpg_under_kind_dir() {
+    // Existing-candidate happy path: canonical containment must pass and
+    // the returned path stays the lexical candidate.
+    let root: PathBuf = std::env::temp_dir().join(format!(
+      "vha-core-media-resolver-existing-test-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let base = root.join("vha-test");
+    let kind_dir = base.join("thumbnails");
+    std::fs::create_dir_all(&kind_dir).unwrap();
+    std::fs::write(kind_dir.join("abc123.jpg"), b"jpeg").unwrap();
+    let segments = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+    let result = resolve_hub_media(&base, &segments);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(result, Ok(kind_dir.join("abc123.jpg")));
+  }
+
+  #[test]
+  fn resolve_hub_media_rejects_junction_escape() {
+    // Build: base/thumbnails ->(junction) outside/, outside/abc123.jpg
+    // exists. Resolution must reject because the canonical target escapes
+    // the base.
+    let root: PathBuf = std::env::temp_dir().join(format!(
+      "vha-core-media-resolver-junction-test-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let base = root.join("vha-test");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("abc123.jpg"), b"secret").unwrap();
+    let link = base.join("thumbnails");
+    let link_ok = std::process::Command::new("cmd")
+      .args(["/c", "mklink", "/J", &link.to_string_lossy(), &outside.to_string_lossy()])
+      .output()
+      .map(|o| o.status.success())
+      .unwrap_or(false);
+    if !link_ok {
+      let _ = std::fs::remove_dir_all(&root);
+      return; // junctions unavailable on this host; nothing to prove here
+    }
+    let segments = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+    let result = resolve_hub_media(&base, &segments);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(result.is_err(), "junction escape must be rejected: {result:?}");
+  }
+
+  #[test]
+  fn current_hub_media_resolves_only_under_current_hub() {
+    // Second-hub semantics: the resolver is a pure path function over the
+    // CURRENT hub's asset_folder, so a hash that exists only under hub B
+    // still resolves (lexically) under hub A while A is current — the
+    // reader then reports not-found under A instead of leaking B's file.
+    let hub_a_asset = PathBuf::from(r"C:\example\hub-a\vha-a");
+    let hub_b_asset = PathBuf::from(r"C:\example\hub-b\vha-b");
+    let state = VhaState::new().expect("state");
+    let segments = vec!["thumbnails".to_string(), "bonlyhash123.jpg".to_string()];
+
+    state
+      .set_current_hub(CurrentHub {
+        path: PathBuf::from(r"C:\example\hub-a\a.vha2"),
+        asset_folder: hub_a_asset.clone(),
+        input_dirs: json!({}),
+        screenshot_settings: json!({}),
+        known_paths: HashSet::new(),
+      })
+      .expect("set hub A");
+
+    let under_a = current_hub_media(&state, &segments).expect("resolves under current hub A");
+    assert_eq!(under_a, hub_a_asset.join("thumbnails").join("bonlyhash123.jpg"));
+    assert!(
+      under_a.starts_with(&hub_a_asset),
+      "must resolve under current hub A: {under_a:?}"
+    );
+    assert!(
+      !under_a.starts_with(&hub_b_asset),
+      "must never resolve under the non-current hub B: {under_a:?}"
+    );
+
+    // Switching the current hub moves resolution to the new hub's folder.
+    state
+      .set_current_hub(CurrentHub {
+        path: PathBuf::from(r"C:\example\hub-b\b.vha2"),
+        asset_folder: hub_b_asset.clone(),
+        input_dirs: json!({}),
+        screenshot_settings: json!({}),
+        known_paths: HashSet::new(),
+      })
+      .expect("set hub B");
+    let under_b = current_hub_media(&state, &segments).expect("resolves under current hub B");
+    assert_eq!(under_b, hub_b_asset.join("thumbnails").join("bonlyhash123.jpg"));
+    assert!(under_b.starts_with(&hub_b_asset));
+    assert!(!under_b.starts_with(&hub_a_asset));
+  }
+
+  #[test]
+  fn current_hub_media_errors_without_open_hub() {
+    let state = VhaState::new().expect("state");
+    let segments = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+    let result = current_hub_media(&state, &segments);
+    assert!(result.is_err(), "no open hub must be Err: {result:?}");
+  }
+}
