@@ -3,8 +3,7 @@
 //! (`{index:{persons[],videos{hash:{groups[]}}}, modelMismatch, stats}`)
 //! into view models, orderings, labels, crop-kind selection, and
 //! face-settings defaults; plus the Persons screen view (Task 4)
-//! consuming them. The detected-faces viewer panel arrives in
-//! Task 5 (its button/slot are wired here).
+//! consuming them and the detected-faces viewer panel (Task 5).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -571,8 +570,108 @@ fn set_person_representative(
     );
 }
 
+/// `face-set-face-excluded(state, sink, [faceId, excluded])`:
+/// mark a face as a false detection (`true`) or restore it
+/// (`false`); the core worker refreshes both the index and the
+/// person-faces list afterwards.
+fn set_face_excluded(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    face_id: &str,
+    excluded: bool,
+) {
+    let _ = vha_core::handlers::face_set_face_excluded(
+        state,
+        sink,
+        vec![
+            Value::String(face_id.to_string()),
+            Value::Bool(excluded),
+        ],
+    );
+}
+
+/// View model for one detected face in the viewer panel, from a
+/// `face-get-person-faces` record (`{faceId, videoHash, t, groupId,
+/// excluded?}`). The two representative flags are derived from the
+/// CURRENT slim index payload (spec amendment: the viewer does not
+/// clear its faces cache on index receipt; only badges/rings
+/// refresh): `is_group_representative` is the ★ (the face's
+/// `videoHash`+`groupId` slim group names it as
+/// `representativeFaceId`); `is_person_representative` is the ring
+/// (the face is the viewed person's `representativeFaceId`).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PersonFaceVm {
+    pub face_id: String,
+    pub video_hash: String,
+    pub group_id: i64,
+    pub t: f64,
+    pub excluded: bool,
+    pub is_group_representative: bool,
+    pub is_person_representative: bool,
+}
+
+/// Viewer faces for `person_id` from the cached `face_faces` value
+/// (the `faces[]` array of `face-person-faces-returning`; anything
+/// non-array reads as no faces yet), with ★/ring flags recomputed
+/// from the slim `payload`. Records without a `faceId` are skipped.
+/// On a model-mismatch payload the slim helpers read empty, so both
+/// flags come out false while the face records themselves survive.
+pub(crate) fn person_faces_view(
+    payload: &Value,
+    person_id: &str,
+    faces: &Value,
+) -> Vec<PersonFaceVm> {
+    let Some(records) = faces.as_array() else {
+        return Vec::new();
+    };
+    let group_reps: HashMap<(String, i64), String> = all_groups(payload)
+        .into_iter()
+        .map(|group| {
+            (
+                (group.video_hash, group.group_id),
+                group.representative_face_id,
+            )
+        })
+        .collect();
+    let person_rep = persons_from_payload(payload)
+        .iter()
+        .find(|person| person.person_id == person_id)
+        .map(|person| person.representative_face_id.clone())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for record in records {
+        if record.as_object().is_none() {
+            continue;
+        }
+        let face_id = str_field(record, "faceId");
+        if face_id.is_empty() {
+            continue;
+        }
+        let video_hash = str_field(record, "videoHash");
+        let group_id = record.get("groupId").and_then(Value::as_i64).unwrap_or(-1);
+        let is_group_representative = group_reps
+            .get(&(video_hash.clone(), group_id))
+            .map(|rep| rep == &face_id)
+            .unwrap_or(false);
+        out.push(PersonFaceVm {
+            is_person_representative: !person_rep.is_empty() && person_rep == face_id,
+            face_id,
+            video_hash,
+            group_id,
+            t: record.get("t").and_then(Value::as_f64).unwrap_or(0.0),
+            excluded: record
+                .get("excluded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            is_group_representative,
+        });
+    }
+    out
+}
+
 /// `face-get-person-faces(state, sink, [personId])` for the
-/// detected-faces viewer (Task 5 panel slot); the reply lands on
+/// detected-faces viewer; the reply lands on
 /// `face-person-faces-returning` in app.rs.
 fn request_person_faces(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, id: &str) {
     let _ = vha_core::handlers::face_get_person_faces(
@@ -646,9 +745,18 @@ fn play_group_at(
 /// Persons screen (Phase 3 Slice 2, Task 4): person cards with
 /// inline rename / hide, per-person groups panel (time-chip seek
 /// playback, representative pinning, split/move with two-click
-/// arms), unassigned panel, and merge mode. The detected-faces
-/// button emits the person-faces request; its panel slot is filled
-/// by Task 5.
+/// arms), unassigned panel, and merge mode. Task 5 adds the
+/// detected-faces viewer panel (below the cards): the per-card
+/// button sets `face_faces_person`, clears the cached faces and
+/// the viewer selection, and requests the faces; the panel grids
+/// the aligned crops with badges/rings recomputed from the current
+/// slim index on every render (an index receipt never clears the
+/// faces cache — spec amendment). Plain click selects a face and
+/// pins it as the person's representative when non-excluded;
+/// Ctrl/Meta+click toggles multi-selection for the toolbar
+/// actions (Mark false detection / Restore / Use as thumbnail).
+/// Closing the panel or switching hub/person clears the local
+/// viewer selection (hub switch also unmounts this view).
 ///
 /// Two-click arms (merge / group split-move) reset on selection
 /// change (every toggle handler clears the arm), on panel close,
@@ -662,13 +770,19 @@ fn play_group_at(
 /// (mismatch-zeroed) helpers: while mismatched, the scan-family
 /// header/empty-state buttons are disabled with an explanatory
 /// note, because a core scan on mismatch would reset face data
-/// (the UI gate is the protection).
+/// (the UI gate is the protection); likewise the viewer's
+/// pin/exclude/restore actions are disabled (core writers no-op
+/// on mismatch internally, so selection still works).
 #[component]
 pub fn PersonsView(
     face_index: Signal<Value>,
     face_person_filter: Signal<String>,
     /// App-owned detected-faces target person id (Task 5 viewer).
     face_faces_person: Signal<String>,
+    /// App-owned detected-faces cache (`faces[]` of the last
+    /// `face-person-faces-returning`); NOT cleared on index
+    /// receipt (spec amendment) — only on viewer (re)open.
+    face_faces: Signal<Value>,
     /// Bumped by app.rs on every `face-index-returning` (and hub
     /// open); drives the arm/selection resets above.
     face_index_version: Signal<u64>,
@@ -680,6 +794,7 @@ pub fn PersonsView(
     on_apply_filter: EventHandler<String>,
 ) -> Element {
     let mut face_faces_person = face_faces_person;
+    let mut face_faces = face_faces;
     let mut visible_count = use_signal(|| 200usize);
     let mut editing_person_id = use_signal(String::new);
     let mut editing_name = use_signal(String::new);
@@ -693,6 +808,10 @@ pub fn PersonsView(
     let mut expanded_group_limit = use_signal(|| 100usize);
     let mut unassigned_move_target = use_signal(String::new);
     let mut unassigned_group_limit = use_signal(|| 100usize);
+    // Viewer multi-selection (face ids). Local state: resets when
+    // the panel closes, when another person's viewer opens, and
+    // on unmount (hub switch / screen leave).
+    let mut viewer_selection = use_signal(Vec::<String>::new);
     let last_seen_version = use_signal(|| *face_index_version.read());
 
     // Payload-change reset: a new face_index bumps the version in
@@ -812,6 +931,38 @@ pub fn PersonsView(
         .find(|p| p.person_id == faces_person_now)
         .map(|p| p.display_name.clone())
         .unwrap_or_else(|| faces_person_now.clone());
+    // Detected-faces viewer derivation: the faces list comes from
+    // the App-owned cache (survives index receipts untouched),
+    // while ★/ring flags are recomputed from the CURRENT slim
+    // index payload on every render (spec amendment).
+    let faces_now = face_faces.read().clone();
+    let viewer_faces: Vec<PersonFaceVm> = if faces_person_now.is_empty() {
+        Vec::new()
+    } else {
+        person_faces_view(&payload, &faces_person_now, &faces_now)
+    };
+    let viewer_selection_now = viewer_selection.read().clone();
+    let selected_viewer_faces: Vec<PersonFaceVm> = viewer_faces
+        .iter()
+        .filter(|face| viewer_selection_now.contains(&face.face_id))
+        .cloned()
+        .collect();
+    let excludable_count = selected_viewer_faces
+        .iter()
+        .filter(|face| !face.excluded)
+        .count();
+    let restorable_count = selected_viewer_faces
+        .iter()
+        .filter(|face| face.excluded)
+        .count();
+    // "Use as thumbnail" eligibility (Angular menu rule): exactly
+    // one selected face and it is not excluded.
+    let thumbnail_face_id: Option<String> =
+        if selected_viewer_faces.len() == 1 && !selected_viewer_faces[0].excluded {
+            Some(selected_viewer_faces[0].face_id.clone())
+        } else {
+            None
+        };
 
     let state_arc = state.0.clone();
     let sink_arc = sink.0.clone();
@@ -1142,7 +1293,15 @@ pub fn PersonsView(
                                                 let pid_faces = pid_for_faces.clone();
                                                 move |e: MouseEvent| {
                                                     e.stop_propagation();
+                                                    // (Re)opening the viewer for a person:
+                                                    // drop the previous person's cached
+                                                    // faces and any viewer selection, then
+                                                    // request this person's faces. (Index
+                                                    // receipts never clear the cache —
+                                                    // only this explicit reopen does.)
                                                     face_faces_person.set(pid_faces.clone());
+                                                    face_faces.set(Value::Null);
+                                                    viewer_selection.set(Vec::new());
                                                     request_person_faces(&s, &k, &pid_faces);
                                                 }
                                             },
@@ -1454,11 +1613,180 @@ pub fn PersonsView(
                 }
             }
             if !faces_person_now.is_empty() {
-                // Task 5 detected-faces viewer slot: the button above
-                // set `face_faces_person` and requested the faces;
-                // Task 5 renders the panel here.
-                div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
-                    div { style: "font-weight: bold;", "Detected faces: {faces_person_name}" }
+                // Detected-faces viewer (Task 5): aligned crops from
+                // the cached faces list; ★/ring recomputed from the
+                // current slim index above (`viewer_faces`).
+                {
+                    let viewer_pid = faces_person_now.clone();
+                    let state_viewer = state_arc.clone();
+                    let sink_viewer = sink_arc.clone();
+                    rsx! {
+                        div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
+                            div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
+                                span { style: "font-weight: bold;", "Detected faces: {faces_person_name}" }
+                                span { style: "color: #666; font-size: 12px;",
+                                    "Click a face to use it as the thumbnail; Ctrl+click to select multiple."
+                                }
+                                button {
+                                    "aria-label": "Close detected faces",
+                                    title: "Close",
+                                    onclick: move |_| {
+                                        face_faces_person.set(String::new());
+                                        viewer_selection.set(Vec::new());
+                                    },
+                                    "×"
+                                }
+                            }
+                            if mismatch {
+                                p { style: "color: #b00020; margin: 4px 0;",
+                                    "Model mismatch: pinning and exclude/restore are disabled."
+                                }
+                            }
+                            div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0;",
+                                span { style: "color: #666;",
+                                    "Selected: {selected_viewer_faces.len()}"
+                                }
+                                button {
+                                    disabled: mismatch || excludable_count == 0,
+                                    onclick: {
+                                        let s = state_viewer.clone();
+                                        let k = sink_viewer.clone();
+                                        let ids: Vec<String> = selected_viewer_faces
+                                            .iter()
+                                            .filter(|f| !f.excluded)
+                                            .map(|f| f.face_id.clone())
+                                            .collect();
+                                        move |_| {
+                                            // One core call per selected
+                                            // (non-excluded) face, like
+                                            // Angular's menu action.
+                                            for id in &ids {
+                                                set_face_excluded(&s, &k, id, true);
+                                            }
+                                            viewer_selection.set(Vec::new());
+                                        }
+                                    },
+                                    "Mark false detection ({excludable_count})"
+                                }
+                                button {
+                                    disabled: mismatch || restorable_count == 0,
+                                    onclick: {
+                                        let s = state_viewer.clone();
+                                        let k = sink_viewer.clone();
+                                        let ids: Vec<String> = selected_viewer_faces
+                                            .iter()
+                                            .filter(|f| f.excluded)
+                                            .map(|f| f.face_id.clone())
+                                            .collect();
+                                        move |_| {
+                                            for id in &ids {
+                                                set_face_excluded(&s, &k, id, false);
+                                            }
+                                            viewer_selection.set(Vec::new());
+                                        }
+                                    },
+                                    "Restore ({restorable_count})"
+                                }
+                                button {
+                                    disabled: mismatch || thumbnail_face_id.is_none(),
+                                    onclick: {
+                                        let s = state_viewer.clone();
+                                        let k = sink_viewer.clone();
+                                        let pid_thumb = viewer_pid.clone();
+                                        let fid_thumb = thumbnail_face_id.clone();
+                                        move |_| {
+                                            if let Some(fid) = fid_thumb.as_ref() {
+                                                set_person_representative(&s, &k, &pid_thumb, fid);
+                                            }
+                                        }
+                                    },
+                                    "Use as thumbnail"
+                                }
+                            }
+                            if faces_now.is_null() {
+                                p { style: "color: #666;", "Loading detected faces…" }
+                            } else if viewer_faces.is_empty() {
+                                p { style: "color: #666;", "No detected faces for this person." }
+                            } else {
+                                div { style: "display: flex; flex-wrap: wrap; gap: 8px;",
+                                    for face in viewer_faces {
+                                        {
+                                            let fid = face.face_id.clone();
+                                            let fid_for_pin = face.face_id.clone();
+                                            let pid_for_pin = viewer_pid.clone();
+                                            let face_excluded = face.excluded;
+                                            let face_mismatch = mismatch;
+                                            let is_selected = viewer_selection_now.contains(&face.face_id);
+                                            let crop_url = crate::protocol::face_crop_url(&face.face_id, true);
+                                            let time_label = format_time(face.t);
+                                            let is_group_rep = face.is_group_representative;
+                                            let mut face_style = String::from(
+                                                "padding: 4px; cursor: pointer; background: transparent; color: inherit;",
+                                            );
+                                            if face.is_person_representative {
+                                                face_style.push_str("border: 3px solid #06c; ");
+                                            } else {
+                                                face_style.push_str("border: 1px solid #999; ");
+                                            }
+                                            if is_selected {
+                                                face_style.push_str("box-shadow: inset 0 0 0 3px #e08a00; ");
+                                            }
+                                            if face.excluded {
+                                                face_style.push_str("opacity: 0.65;");
+                                            }
+                                            let state_face = state_viewer.clone();
+                                            let sink_face = sink_viewer.clone();
+                                            rsx! {
+                                                button {
+                                                    key: "{fid}",
+                                                    title: "Use as thumbnail",
+                                                    style: "{face_style}",
+                                                    onclick: {
+                                                        let s = state_face.clone();
+                                                        let k = sink_face.clone();
+                                                        move |e: MouseEvent| {
+                                                            if ctrl_or_meta(&e) {
+                                                                // Multi-select toggle (no pin).
+                                                                let mut selection = viewer_selection.write();
+                                                                if let Some(pos) = selection.iter().position(|id| *id == fid) {
+                                                                    selection.remove(pos);
+                                                                } else {
+                                                                    selection.push(fid.clone());
+                                                                }
+                                                            } else {
+                                                                // Plain click: select this face
+                                                                // alone and pin it as the person's
+                                                                // representative (non-excluded only).
+                                                                viewer_selection.set(vec![fid_for_pin.clone()]);
+                                                                if !face_excluded && !face_mismatch {
+                                                                    set_person_representative(&s, &k, &pid_for_pin, &fid_for_pin);
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    img {
+                                                        src: "{crop_url}",
+                                                        style: "width: 72px; height: 72px; object-fit: cover; display: block; background: #888;",
+                                                    }
+                                                    if face.excluded {
+                                                        span { style: "display: block; color: #b00020; font-weight: bold; font-size: 11px;",
+                                                            "False detection"
+                                                        }
+                                                    }
+                                                    span { style: "display: block; font-size: 12px;",
+                                                        "{time_label}"
+                                                        if is_group_rep {
+                                                            " ★"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1885,6 +2213,88 @@ mod tests {
         // No hours rollover in Angular's persons formatTime.
         assert_eq!(format_time(3661.0), "61:01");
         assert_eq!(format_time(-5.0), "0:00");
+    }
+
+    #[test]
+    fn person_faces_view_derives_group_star_and_person_ring() {
+        // Slim payload: p000001's representative is faceA1 (also the
+        // hashA#2 group representative); hashB#0's representative is
+        // faceB1 (= p000004's person representative).
+        let payload = sample_payload();
+        let faces = json!([
+            { "faceId": "faceA1", "videoHash": "hashA", "groupId": 2, "t": 12.0, "excluded": true },
+            { "faceId": "faceA9", "videoHash": "hashA", "groupId": 2, "t": 44.0 },
+            { "faceId": "faceB1", "videoHash": "hashB", "groupId": 0, "t": 10.5 },
+            { "faceId": "faceX", "videoHash": "hashZ", "groupId": 9, "t": 1.0 },
+            { "videoHash": "hashA", "groupId": 2, "t": 3.0 },
+            42,
+            "junk"
+        ]);
+        let view = person_faces_view(&payload, "p000001", &faces);
+        // FaceId-less / non-object records are skipped.
+        assert_eq!(view.len(), 4);
+        // faceA1: group representative (★) AND p000001's pinned
+        // representative (ring); excluded passes through.
+        assert_eq!(view[0].face_id, "faceA1");
+        assert_eq!(view[0].video_hash, "hashA");
+        assert_eq!(view[0].group_id, 2);
+        assert_eq!(view[0].t, 12.0);
+        assert!(view[0].excluded);
+        assert!(view[0].is_group_representative);
+        assert!(view[0].is_person_representative);
+        // faceA9: same group, not its representative; excluded
+        // defaults to false when absent.
+        assert!(!view[1].excluded);
+        assert!(!view[1].is_group_representative);
+        assert!(!view[1].is_person_representative);
+        // faceB1: its own group's representative (★ derivation is
+        // group-based regardless of owner) but not p000001's ring.
+        assert!(view[2].is_group_representative);
+        assert!(!view[2].is_person_representative);
+        // faceX: unknown group -> neither flag.
+        assert!(!view[3].is_group_representative);
+        assert!(!view[3].is_person_representative);
+        // Viewing p000004 instead: the ring moves to faceB1.
+        let bobs = person_faces_view(&payload, "p000004", &faces);
+        assert!(bobs[2].is_person_representative);
+        assert!(!bobs[0].is_person_representative);
+        // Unknown person: no ring anywhere.
+        let nobody = person_faces_view(&payload, "p999999", &faces);
+        assert!(nobody.iter().all(|f| !f.is_person_representative));
+    }
+
+    #[test]
+    fn person_faces_view_empty_shapes_and_mismatch_zeroed_flags() {
+        let payload = sample_payload();
+        assert!(person_faces_view(&payload, "p000001", &Value::Null).is_empty());
+        assert!(person_faces_view(&payload, "p000001", &json!({})).is_empty());
+        assert!(person_faces_view(&payload, "p000001", &json!([])).is_empty());
+        assert!(person_faces_view(&Value::Null, "p000001", &json!([
+            { "faceId": "faceA1", "videoHash": "hashA", "groupId": 2, "t": 12.0 }
+        ]))
+        .iter()
+        .all(|f| !f.is_group_representative && !f.is_person_representative));
+        // Model mismatch: slim helpers read empty, so flags clear,
+        // but the face records themselves (incl. excluded) survive.
+        let mismatch = json!({
+            "index": { "persons": [
+                { "personId": "p000001", "name": "", "representativeFaceId": "faceA1",
+                  "videoHashes": ["hashA"], "faceCount": 10, "hidden": false }
+            ], "videos": {
+                "hashA": { "status": "done", "groups": [
+                    { "groupId": 2, "personId": "p000001", "representativeFaceId": "faceA1",
+                      "faceCount": 4, "times": [12.0] }
+                ]}
+            }},
+            "modelMismatch": true
+        });
+        let view = person_faces_view(&mismatch, "p000001", &json!([
+            { "faceId": "faceA1", "videoHash": "hashA", "groupId": 2, "t": 12.0, "excluded": true }
+        ]));
+        assert_eq!(view.len(), 1);
+        assert!(view[0].excluded);
+        assert!(!view[0].is_group_representative);
+        assert!(!view[0].is_person_representative);
     }
 
     #[test]

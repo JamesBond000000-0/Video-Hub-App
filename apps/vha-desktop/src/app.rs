@@ -964,6 +964,7 @@ pub fn App() -> Element {
                             face_index,
                             face_person_filter,
                             face_faces_person,
+                            face_faces,
                             face_index_version,
                             hub_object: hub_now.clone(),
                             settings: settings_now.clone(),
