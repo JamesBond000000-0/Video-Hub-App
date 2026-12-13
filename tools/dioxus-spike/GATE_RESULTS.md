@@ -550,3 +550,131 @@ LoopDestroyed観測フックの副次利用可否。×の意味論（入口条�
   各経路を本番の主方式として依存する前に、Phase 2で実施することが前提となる。
 - 入口条件5: 本章Step 1・2により確定した（crateソースでの確認結果と
   save-on-change採用決定）。実装自体はPhase 2シェル設計に含まれる。
+
+## Phase 2 完了記録（2026-12-14）
+
+本章はフェーズ2（Dioxus MVPシェル）完了時点の確定記録である。検証の土台は
+コミット `ee8ae265`（Task 7 fix round 1 の最終状態）であり、Task 8 の最終検証
+（本章末尾「最終検証」）を加えて確定する。入口条件1〜11の最終状態を下表に
+記録し、各行はTask報告の節とコミットSHAを証跡ポインタとして引く。
+
+### 入口条件1〜11の最終状態
+
+| 条件 | 最終状態 | 証跡 |
+|---|---|---|
+| 1. ×経路の回帰手順と20/20閾値 | **達成**。本番×経路で20/20を満たした（Task 7）。手順は `apps/vha-desktop/gate-regression/task7-close-trials.ps1`（Xモード）に保全し、結果JSONLは `apps/vha-desktop/gate-regression/task7-out/task7-X-results.jsonl`。1Aの手順 `tools/dioxus-spike/gate-regression/task1-gui-trials.ps1` も併せて保全する。Task 8の強制失敗close1回は別途ラベルした単発確認であり、20試行の再実行ではない | Task 1（`5ef9a5f7`、フォークprototype 20/20）、Task 7報告§3（`a23c57c4`＋`ee8ae265`、本番配線20/20） |
+| 2. トレイ配線の規範 | **達成**。本番は `use_muda_event_handler`（`apps/vha-desktop/src/app.rs`）で、Quitは名前空間付きid `"vha.quit"` の通常 `MenuItem`（predefined Quitは不使用）。`use_tray_menu_event_handler` は不使用 | Task 7報告§2（`a23c57c4`） |
+| 3. トレイQuit (a)(b) 反復回帰10+10 | **達成**。TrayNormal 10/10、TrayBroken 10/10（計20 runすべて合格）。結果JSONLは `task7-out/task7-TrayNormal-results.jsonl` / `task7-TrayBroken-results.jsonl` | Task 7報告§3（`a23c57c4`） |
+| 4. tray左クリック再表示のisolated-proof | **不要（決定により）**。入口条件11でhide-to-trayを採用しなかったため、復旧経路はtray左クリックの既定動作ではなくトレイQuitメニュー（表示＋フォーカス→`close()`→vetoの単一経路）である。**tray左クリック再表示は実証しておらず、本記録で主張しない**。crate既定 `show_window_on_click` の存在は1Aでソース確認した範囲の話であり、試行による証明はない | Task 7報告§2（統一設計）、本章入口条件11 |
+| 5. OSシャットダウン確認とsave-on-change決定 | **確定**。crateソース確認は1B完了記録Step 1で完了し、save-on-change採用を決定済み（同Step 2）。実装はTask 6で完了した（hub/settingsの変更時保存、debounce窓内の残存損失は1B決定どおり受容）。faceインデックスは保存コスト実測が必要なため当面対象外のままである | 1B Step 1・2、Task 6（`5bf4a1df`） |
+| 6. 単一リゾルバの本番配置 | **達成**。単一入口リゾルバは1Bでcore `media_resolver` に配置され、canonical containment（junction escape拒否を含む）を満たす。second-hubセマンティクスはcoreテスト（`current_hub_media_resolves_only_under_current_hub` 等、1B）で固定済み。シェル側の消費はTask 3のプロトコル（`vha-media`、Range対応）とTask 4のホームで実施した | 1B、Task 3（`2e32aab9`）、Task 4（`9aeca3bc`） |
+| 7. 保存箇所の寄せ先 | **達成**。3.4棚卸しの処置は1Bで完了（顔インデックスの `write_json_with_backup` 化、fsync追加、temp+rename化等。修正済みT2の限界を含む）。Phase 2ではTask 6のsave-on-changeがsettings/hubの保存契機を補完した | 1B完了記録、Task 6（`5bf4a1df`） |
+| 8. 失敗注入テストのシーム | **達成**。T1–T5とコミット時点シームは1Bで固定済み（「バックアップ成功→本体置換失敗」の合成経路を含む） | 3.5節、1B完了記録 |
+| 9. Tauri側の差分（許可の蓄積） | **設計どおりの差分として確定**。Tauriのasset-scope許可は蓄積され取り消されない一方、Dioxus側の単一リゾルバは「現在開いているハブのみをcanonical containmentで解決する」設計（`current_hub_media`）であり、この差分を前提とする | Task 3（`2e32aab9`） |
+| 10. 非Windows動作の未検証 | **未検証のまま持越し**。macOS/Linuxのtray・起床・プロトコルURL形式は引き続き未検証。Phase 3で非Windowsを対象にする場合は個別検証が必要である | 1B完了記録、Phase 3申し送り |
+| 11. ×の意味論の決定 | **決定済み: フォークによるclose-vetoを採用し、hide-to-trayは不採用**。×は「保存して終了」（保存失敗時はvetoで留まりエラー表示）であり、トレイQuitも同一の保存チェック経路を通る。hide-to-trayを受容しないため入口条件4のisolated-proofは不要となった | Task 1（`5ef9a5f7`、決定の根拠となるprototype 20/20）、Task 7（`a23c57c4`、本番配線） |
+
+### Phase 2の達成範囲（コミット別）
+
+- `5ef9a5f7` — vendored dioxus-desktop 0.7.10とclose-vetoフォークprototype
+  （20/20）。vetoハンドラの `catch_unwind` 堅牢化（panic時もveto＋ハンドラ復元）は
+  Task 7で実施した。
+- `e6b8199d` — シェル骨格＋イベントブリッジ（coreハンドラへの接続、設定ロード）。
+- `2e32aab9` — スキーム非依存リゾルバとメディアプロトコル（Range対応）。
+- `9aeca3bc` — ハブを開く／ホームグリッド／詳細／Play（再生時の即時ハブ保存）。
+- `6df68952`＋`be274489` — 新規ハブウィザードと取り込み（Tauriラッパーの複製、
+  please-fix-hub-nameのルーティング、スキャン中要素の蓄積、キャンセル到達性）。
+- `69204044` — ファイル/フォルダピッカーのasync化（cancel→openのpanic修正、Task 5b）。
+- `5bf4a1df` — 設定画面とsave-on-change（マージ保存で未変更キーを保持、
+  ロード失敗時は一切上書きしないガード）。
+- `a23c57c4`＋`ee8ae265` — 終了経路の本番配線（vetoとトレイQuitの共有保存チェック、
+  ハブ切替前のflush-before-switchと失敗時拒否）。
+
+### フォーク維持義務（Phase 3への申し送り）
+
+- Phase 2の終了経路は vendored dioxus-desktop 0.7.10へのフォークパッチ
+  （`third_party/dioxus-desktop`、close-veto＋catch_unwind堅牢化）に依存する。
+  Dioxusを版上げする場合は、イベント順序（CloseRequestedハンドラとフレームワーク
+  処理の相互作用）、muda配線（`use_muda_event_handler` の単一OnceCell前提）、
+  およびgate-regression手順の再実行（入口条件1・3の閾値）を必須の再確認とする。
+- prototype由来の残骸は本番 `apps/vha-desktop/src` には残っていないことを
+  Task 8で確認した（200msステータスwatcher、`save_marker`、Make dirty/Break/Fix
+  ボタン、blocker生成はTask 7で撤去済み。残る「200」はHTTPステータス、
+  「blocker」はテストフィクスチャ名のみ）。ステータス行自体は残置する。
+
+### 残存リスク
+
+- **AV残存（未再現）**: Task 5で観測された元のAVシグネチャ
+  （muda `MenuTheme` borrowでの `0xc0000005`、オフセット `0x572754`）は、
+  原因確定したpanic形式（同期ピッカーのモーダル再入、`RefCell already borrowed`）
+  とは別マニフェステーションの可能性が残るため未確定である。panic形式は
+  Task 5bで修正・検証済み（esc 5/5・confirm 4/4生存、正常終了code 0）。
+  元のAVシグネチャは、5bの同形式9ジャーニー＋Task 7再確認の保管済みログ
+  4ジャーニー（confirm 2・esc 2、いずれも `hex=0x00000000` のクリーン終了）
+  では再現しなかった。なおTask 7報告は5ジャーニー（confirm 3・esc 2）と
+  記すが保管済みログ `task7-out/task5b-av-recheck3.log` に含まれるのは
+  4ジャーニーであり、本記録では保管済み証跡の4を保守的な数として扱う
+  （同ログの `SUMMARY CRASHED` 表示はスクリプト側の分類アーティファクトで、
+  AV再現の証拠ではない）。**AVが修正済みであることは主張しない**
+  （「同形式Nジャーニーで未再現」の範囲まで）。
+- **debounce窓**: save-on-changeのdebounce窓内に未保存変更が残る損失は
+  1Bの決定どおり受容済みである（入口条件5）。
+- **load-failed時のfail-open分岐**（Task 7レビューで記録されたminor）:
+  dirtyかつhubが無い分岐は現行の本番変異経路からは到達不能であり、
+  実害は確認されていないが、fail-closed化は後続課題として残る。
+- **ウィザード永続化のキー入力毎保存**（Task 6 minor）: ウィザードのフォーム
+  変更はキー入力毎にtinyな設定ファイルへ保存される（`.bak` ローテーションを
+  伴う）。MVPとして受容済みであり、スケール時の課題として残る。
+- **非Windows未検証**（入口条件10のとおり持越し）。
+
+### 後送り項目（Phase 3以降）
+
+- ビュー: Full／Files／Details2相当のビュー、フォルダ合成表示、ソートUI。
+- 編集機能: メタデータ編集、好みプレイヤーでのタイムスタンプseek、
+  フィルムストリップ行のスクラブ。
+- 設定編集の残り: face／photo／shortcuts設定の編集 UI、i18nの適用
+  （言語コードの選択はTask 6で保存済みだが翻訳は未適用）、およびTask 6で
+  Deferredとして記録したremote server設定・resetSettings・vhaFileHistory編集・
+  残りのbuttonSettingsトグル群。
+
+### Phase 3への入力条件（提案）
+
+- **Persons／顔UIを仕様§7に従い最初に実装する**（Phase 2で後送りとした
+  face設定編集UIを含む）。顔インデックス保存（1Bで `write_json_with_backup` 化済み）の
+  コスト実測は、大きなハブでの顔走査を伴う作業の前に実施すること
+  （3.4補足の申し送り）。
+- hide-to-trayを将来再検討する場合は入口条件4のisolated-proofを実施すること
+  （現行決定は入口条件11参照）。trayメニューの自動操作座標は本機固有の
+  証跡であり、レイアウト変更時は再実測が必要である。
+- cancel→openジャーニー周辺を変更する場合はAV残存（上記）の再確認を
+  併せて実施し、AVが再現した場合はダンプ駆動の修正タスクをPhase 3完了前に置くこと。
+- 非WindowsをPhase 3の対象に含める場合は、tray・プロトコルURL形式・
+  close経路についてOS毎の検証を入口条件として追加すること。
+
+### 最終検証（Task 8、2026-12-14実施）
+
+- **通し確認（fresh run）**: `apps/vha-desktop/gate-regression/task8-e2e-smoke.ps1`
+  を1回実施し、全ステップPASS（結果JSONLとスクリーンショットは
+  `apps/vha-desktop/gate-regression/task8-out/`）。内容: 起動→spikeハブコピー
+  （`dioxus-spike-hub`）を開きグリッド＋詳細を確認→ウィザードで新規ハブを
+  作成（ソースは検証済み2本のmp4のみ、出力はfreshなtempディレクトリ）→
+  取り込み完了しグリッド2件＋サムネイル2件→設定変更（ダークモード）が
+  temp設定コピーへ永続化→クリーン終了（ディスク上の `.vha2` に2件が
+  永続化済みを確認）→再起動して新規ハブをディスクから開き直しグリッド
+  2件を再確認→保存先を壊して強制失敗close1回（3秒アイドルでも生存・
+  可視・エラー文言表示を確認。入口条件1の20試行とは別に数える単発確認）
+  →直して×で終了し再生増分が永続化。原本ハブSHA-256は前後とも
+  `2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+  （spikeコピー・visual-check2原本の両方）、visual-check2の
+  `portable/settings.json` も不変（実行はtempコピーに対してのみ）。
+- **テスト**: `cargo test --workspace`（ルート）**61 passed / 0 failed /
+  2 ignored**。ignoredは従来どおり
+  `face_infer::tests::manual_probe_with_downloaded_sample` と
+  `model_download::tests::download_light_pack_end_to_end`。
+  `cargo test --manifest-path apps/vha-desktop/Cargo.toml`（desktop単独
+  ワークスペース）**57 passed / 0 failed**。
+- **ビルド**: `cargo build --manifest-path apps/vha-desktop/Cargo.toml` 成功。
+  `cargo build --manifest-path src-tauri/Cargo.toml` 成功。
+- **警告**: 既存の2件のみ（`crates/vha-core/src/face_infer.rs:352` の
+  unused import `ort::ep::ExecutionProvider`、`crates/vha-core/src/sleep.rs:16` の
+  dead_code variant `Child`/`None`）。新規警告なし。
