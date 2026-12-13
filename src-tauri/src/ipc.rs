@@ -10,9 +10,9 @@ use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::{
   face, hub, media, settings,
-  state::{CurrentHub, VhaState},
+  state::VhaState,
 };
-use vha_core::JobCtx;
+use vha_core::{AssetAccess, EventSink, JobCtx};
 
 /// Emit the same argument list shape as Electron's `event.sender.send(...)`.
 /// The TypeScript bridge spreads this array when it invokes Angular callbacks.
@@ -34,6 +34,29 @@ impl vha_core::EventSink for TauriEventSink {
   fn emit(&self, channel: &str, args: Vec<Value>) {
     let _ = self.0.emit(channel, Value::Array(args));
   }
+}
+
+/// Tauri adapter for `vha_core::AssetAccess`: the error keeps the
+/// "Cannot allow hub media access:" prefix the pre-extraction call
+/// sites produced, so dialog details are unchanged.
+struct TauriAssetAccess(AppHandle);
+
+impl AssetAccess for TauriAssetAccess {
+  fn allow_directory(&self, dir: &Path) -> Result<(), String> {
+    self
+      .0
+      .asset_protocol_scope()
+      .allow_directory(dir, true)
+      .map_err(|error| format!("Cannot allow hub media access: {error}"))
+  }
+}
+
+fn core_sink(window: &Window) -> Arc<dyn EventSink> {
+  Arc::new(TauriEventSink(window.app_handle().clone()))
+}
+
+fn tauri_asset_access(window: &Window) -> TauriAssetAccess {
+  TauriAssetAccess(window.app_handle().clone())
 }
 
 /// Build the `JobCtx` handed to core background jobs: the shared
@@ -110,43 +133,6 @@ fn source_index_arg(args: &[Value], index: usize) -> Result<u64, String> {
   }
 }
 
-fn default_screenshot_settings() -> Value {
-  json!({
-    "height": 288,
-    "fixed": false,
-    "n": 5,
-    "clipHeight": 144,
-    "clipSnippetLength": 1,
-    "clipSnippets": 0
-  })
-}
-
-fn screenshot_settings_from_wizard(wizard: &Value) -> Value {
-  let fixed = wizard
-    .get("isFixedNumberOfScreenshots")
-    .and_then(Value::as_bool)
-    .unwrap_or(false);
-  let number_of_screenshots = if fixed { "ssConstant" } else { "ssVariable" };
-  let clip_snippets = if wizard
-    .get("extractClips")
-    .and_then(Value::as_bool)
-    .unwrap_or(false)
-  {
-    wizard.get("clipSnippets").cloned().unwrap_or_else(|| Value::from(0))
-  } else {
-    Value::from(0)
-  };
-
-  json!({
-    "clipHeight": wizard.get("clipHeight").cloned().unwrap_or_else(|| Value::from(144)),
-    "clipSnippetLength": wizard.get("clipSnippetLength").cloned().unwrap_or_else(|| Value::from(1)),
-    "clipSnippets": clip_snippets,
-    "fixed": fixed,
-    "height": wizard.get("screenshotSizeForImport").cloned().unwrap_or_else(|| Value::from(288)),
-    "n": wizard.get(number_of_screenshots).cloned().unwrap_or_else(|| Value::from(5))
-  })
-}
-
 fn system_locale() -> String {
   sys_locale::get_locale().unwrap_or_else(|| "en".to_string())
 }
@@ -190,7 +176,10 @@ fn finish_import(window: &Window) {
 /// debouncer in `vha_core::state` only reports the changed source index,
 /// so the hub check, the generation bump and the scan dispatch — formerly
 /// the debouncer callback body in `state.rs` — live here, building the
-/// `JobCtx` the media pipeline runs under.
+/// `JobCtx` the media pipeline runs under. The hub-lifecycle handlers in
+/// `vha_core::handlers` build the same callback from their `Arc`
+/// parameters; this shell copy remains for `start_watching_folder`
+/// until that handler moves with the remaining Task 9 handlers.
 fn watch_change_callback(
   window: &Window,
   state: Arc<VhaState>,
@@ -202,126 +191,6 @@ fn watch_change_callback(
       media::spawn_scan(ctx.clone(), generation, Some(vec![source_index]));
     }
   })
-}
-
-fn open_hub(window: &Window, state: &Arc<VhaState>, path: PathBuf) -> Result<(), String> {
-  let loaded = hub::load(&path)?;
-
-  // Only expose this hub's generated media directory, not the whole filesystem
-  // or even unrelated siblings in the output directory.
-  window
-    .app_handle()
-    .asset_protocol_scope()
-    .allow_directory(&loaded.asset_folder, true)
-    .map_err(|error| format!("Cannot allow hub media access: {error}"))?;
-
-  state.stop_all_watching();
-  let generation = state.begin_background_work();
-  finish_import(window);
-
-  let path_string = path.to_string_lossy().to_string();
-  let output_folder = loaded.output_folder.to_string_lossy().to_string();
-  let final_object = loaded.final_object;
-  let connected_sources = hub::connected_sources(&final_object);
-  let images_empty = final_object
-    .get("images")
-    .and_then(Value::as_array)
-    .map(|images| images.is_empty())
-    .unwrap_or(true);
-  let screenshot_settings = final_object
-    .get("screenshotSettings")
-    .cloned()
-    .unwrap_or_else(default_screenshot_settings);
-  let input_dirs = final_object
-    .get("inputDirs")
-    .cloned()
-    .unwrap_or_else(|| json!({}));
-  let known_paths = hub::known_paths(&final_object);
-
-  let scan_sources: Vec<u64> = connected_sources
-    .iter()
-    .filter(|(source_index, _)| {
-      images_empty
-        || input_dirs
-          .get(source_index.to_string().as_str())
-          .and_then(|source| source.get("watch"))
-          .and_then(Value::as_bool)
-          .unwrap_or(false)
-    })
-    .map(|(source_index, _)| *source_index)
-    .collect();
-
-  let watch_sources: Vec<(u64, PathBuf)> = connected_sources
-    .iter()
-    .filter(|(source_index, _)| {
-      input_dirs
-        .get(source_index.to_string().as_str())
-        .and_then(|source| source.get("watch"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    })
-    .map(|(source_index, source_path)| (*source_index, PathBuf::from(source_path)))
-    .collect();
-
-  state.set_current_hub(CurrentHub {
-    path,
-    asset_folder: loaded.asset_folder,
-    input_dirs,
-    screenshot_settings,
-    known_paths,
-  })?;
-  state.set_face_settings_from_final_object(&final_object)?;
-  state.set_photo_settings_from_final_object(&final_object)?;
-  // Seed the backend element snapshot the face auto-scan works from.
-  let media_elements: Vec<Value> = final_object
-    .get("images")
-    .and_then(Value::as_array)
-    .cloned()
-    .unwrap_or_default();
-  state.set_media_elements(&media_elements)?;
-
-  emit_to_angular(
-    window,
-    "final-object-returning",
-    vec![
-      final_object,
-      Value::String(path_string),
-      Value::String(output_folder),
-    ],
-  )?;
-
-  for (source_index, source_path) in connected_sources {
-    emit_to_angular(
-      window,
-      "directory-now-connected",
-      vec![Value::from(source_index), Value::String(source_path)],
-    )?;
-  }
-
-  // watch=true sources get their initial scan above and continuous native
-  // watching from here on (debounced rescans, stoppable per source).
-  if !scan_sources.is_empty() {
-    media::spawn_scan(job_ctx(window, state), generation, Some(scan_sources));
-  }
-  for (source_index, source_path) in &watch_sources {
-    if let Err(error) = state.start_watching(watch_change_callback(window, state.clone()), *source_index, source_path.as_path()) {
-      eprintln!("Could not watch source {source_index} ({}): {error}", source_path.display());
-    }
-  }
-
-  Ok(())
-}
-
-fn open_hub_with_feedback(window: &Window, state: &Arc<VhaState>, path: PathBuf) -> Result<(), String> {
-  match open_hub(window, state, path.clone()) {
-    Ok(()) => Ok(()),
-    Err(error) => {
-      let content = state.system_message("noSuchFileFound", "Could not open the hub file");
-      show_error(window, state, &content, &error)?;
-      emit_to_angular(window, "please-open-wizard", Vec::new())?;
-      Err(error)
-    }
-  }
 }
 
 fn just_started(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
@@ -368,185 +237,6 @@ fn just_started(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
       emit_to_angular(window, "please-open-wizard", vec![Value::Bool(false)])
     }
   }
-}
-
-fn current_hub_from_settings(settings: &Value) -> Option<PathBuf> {
-  settings
-    .pointer("/appState/currentVhaFile")
-    .and_then(Value::as_str)
-    .filter(|path| !path.is_empty())
-    .map(PathBuf::from)
-}
-
-fn close_with_save(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
-  state.cancel_background_work();
-  finish_import(window);
-  let saved_settings = required_arg(args, 0)?;
-  let final_object = args.get(1);
-
-  let result = (|| {
-    settings::save(&state.settings_file(), saved_settings)?;
-
-    if let Some(final_object) = final_object.filter(|value| !value.is_null()) {
-      let current_path = state
-        .current_vha_file()?
-        .or_else(|| current_hub_from_settings(saved_settings))
-        .ok_or_else(|| "Cannot determine which hub file to save".to_string())?;
-      hub::save(&current_path, final_object)?;
-    }
-
-    Ok::<(), String>(())
-  })();
-
-  if let Err(error) = result {
-    show_error(
-      window,
-      state,
-      "Changes could not be saved. The app will stay open.",
-      &error,
-    )?;
-    return Err(error);
-  }
-
-  state.allow_quit();
-  window.close().map_err(|error| error.to_string())
-}
-
-fn load_this_vha_file(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
-  state.cancel_background_work();
-  finish_import(window);
-  let path = path_arg(args, 0)?;
-
-  if let Some(final_object) = args.get(1).filter(|value| !value.is_null()) {
-    let save_result = (|| {
-      let current_path = state
-        .current_vha_file()?
-        .ok_or_else(|| "Cannot determine which hub to save before opening another".to_string())?;
-      hub::save(&current_path, final_object)
-    })();
-
-    if let Err(error) = save_result {
-      show_error(
-        window,
-        state,
-        "The current hub could not be saved. The other hub was not opened.",
-        &error,
-      )?;
-      return Err(error);
-    }
-  }
-
-  open_hub_with_feedback(window, state, path)
-}
-
-fn start_import(window: &Window, state: &Arc<VhaState>, args: &[Value]) -> Result<(), String> {
-  let wizard = required_arg(args, 0)?;
-  let hub_name = wizard
-    .get("futureHubName")
-    .and_then(Value::as_str)
-    .ok_or_else(|| "The import wizard is missing futureHubName".to_string())?;
-  hub::validate_hub_name(hub_name)?;
-  let output_folder = wizard
-    .get("selectedOutputFolder")
-    .and_then(Value::as_str)
-    .filter(|path| !path.is_empty())
-    .map(PathBuf::from)
-    .ok_or_else(|| "The import wizard is missing selectedOutputFolder".to_string())?;
-  let hub_path = output_folder.join(format!("{hub_name}.vha2"));
-
-  if hub_path.exists() {
-    show_error(
-      window,
-      state,
-      &state.system_message("hubAlreadyExists", "A hub with this name already exists"),
-      &state.system_message("pleaseChangeName", "Please choose a different hub name"),
-    )?;
-    emit_to_angular(window, "please-fix-hub-name", Vec::new())?;
-    return Ok(());
-  }
-
-  let input_dirs = wizard
-    .get("selectedSourceFolder")
-    .cloned()
-    .filter(Value::is_object)
-    .ok_or_else(|| "The import wizard is missing selectedSourceFolder".to_string())?;
-  let screenshot_settings = screenshot_settings_from_wizard(wizard);
-  let final_object = json!({
-    "addTags": [],
-    "hubName": hub_name,
-    "images": [],
-    "inputDirs": input_dirs.clone(),
-    "numOfFolders": 0,
-    "removeTags": [],
-    "screenshotSettings": screenshot_settings.clone(),
-    "version": 3
-  });
-
-  let asset_folder = output_folder.join(format!("vha-{hub_name}"));
-  for folder in ["thumbnails", "filmstrips", "clips"] {
-    let path = asset_folder.join(folder);
-    fs::create_dir_all(&path)
-      .map_err(|error| format!("Cannot create {}: {error}", path.display()))?;
-  }
-  // Electron creates the initial VHA file before starting extraction. Keep the
-  // same recoverability guarantee, but use atomic persistence and backups.
-  hub::save(&hub_path, &final_object)?;
-
-  window
-    .app_handle()
-    .asset_protocol_scope()
-    .allow_directory(&asset_folder, true)
-    .map_err(|error| format!("Cannot allow hub media access: {error}"))?;
-
-  state.stop_all_watching();
-  let generation = state.begin_background_work();
-  finish_import(window);
-  state.set_current_hub(CurrentHub {
-    path: hub_path.clone(),
-    asset_folder,
-    input_dirs,
-    screenshot_settings,
-    known_paths: Default::default(),
-  })?;
-  state.set_face_settings_from_final_object(&final_object)?;
-  state.set_photo_settings_from_final_object(&final_object)?;
-  state.set_media_elements(&[])?;
-
-  emit_to_angular(
-    window,
-    "final-object-returning",
-    vec![
-      final_object,
-      Value::String(hub_path.to_string_lossy().to_string()),
-      Value::String(output_folder.to_string_lossy().to_string()),
-    ],
-  )?;
-  media::spawn_scan(job_ctx(window, state), generation, None);
-  if let Ok(Some(current)) = state.current_hub() {
-    let watch_sources: Vec<(u64, PathBuf)> = current
-      .input_dirs
-      .as_object()
-      .map(|sources| {
-        sources
-          .iter()
-          .filter_map(|(key, source)| {
-            if !source.get("watch").and_then(Value::as_bool).unwrap_or(false) {
-              return None;
-            }
-            let path = source.get("path").and_then(Value::as_str)?;
-            let index = key.parse::<u64>().ok()?;
-            Some((index, PathBuf::from(path)))
-          })
-          .collect()
-      })
-      .unwrap_or_default();
-    for (source_index, source_path) in &watch_sources {
-      if let Err(error) = state.start_watching(watch_change_callback(window, state.clone()), *source_index, source_path.as_path()) {
-        eprintln!("Could not watch source {source_index} ({}): {error}", source_path.display());
-      }
-    }
-  }
-  Ok(())
 }
 
 fn start_watching_folder(
@@ -1325,15 +1015,52 @@ pub fn ipc_send(
     "minimize-window" => window.minimize().map_err(|error| error.to_string()),
     "maximize-window" => window.maximize().map_err(|error| error.to_string()),
     "un-maximize-window" => window.unmaximize().map_err(|error| error.to_string()),
-    "close-window" => close_with_save(&window, &state, &args),
+    // The core close handler saves and emits any error dialog itself;
+    // only on Ok (saved, allow_quit set) may the shell close the window.
+    "close-window" => {
+      let state_arc = state.inner().clone();
+      match vha_core::handlers::close_with_save(
+        &state_arc,
+        &core_sink(&window),
+        &tauri_asset_access(&window),
+        args,
+      ) {
+        Ok(()) => window.close().map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+      }
+    }
     "just-started" => just_started(&window, &state),
-    "load-this-vha-file" => load_this_vha_file(&window, &state, &args),
-    "open-file" => open_hub_with_feedback(&window, &state, path_arg(&args, 0)?),
+    "load-this-vha-file" => {
+      let state_arc = state.inner().clone();
+      vha_core::handlers::load_this_vha_file(
+        &state_arc,
+        &core_sink(&window),
+        &tauri_asset_access(&window),
+        args,
+      )
+    }
+    "open-file" => {
+      let state_arc = state.inner().clone();
+      vha_core::handlers::open_hub_with_feedback(
+        &state_arc,
+        &core_sink(&window),
+        &tauri_asset_access(&window),
+        args,
+      )
+    }
     "start-the-import" => with_error_dialog(
       &window,
       &state,
       "Could not create and import the new hub",
-      start_import(&window, &state, &args),
+      {
+        let state_arc = state.inner().clone();
+        vha_core::handlers::start_import(
+          &state_arc,
+          &core_sink(&window),
+          &tauri_asset_access(&window),
+          args,
+        )
+      },
     ),
     "start-watching-folder" => with_error_dialog(
       &window,
@@ -1420,36 +1147,3 @@ pub fn ipc_send(
   }
 }
 
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn wizard_settings_match_the_existing_final_object_contract() {
-    let fixed = screenshot_settings_from_wizard(&json!({
-      "clipHeight": 216,
-      "clipSnippetLength": 2,
-      "clipSnippets": 8,
-      "extractClips": false,
-      "isFixedNumberOfScreenshots": true,
-      "screenshotSizeForImport": 288,
-      "ssConstant": 12,
-      "ssVariable": 5
-    }));
-    assert_eq!(fixed["fixed"], Value::Bool(true));
-    assert_eq!(fixed["n"], Value::from(12));
-    assert_eq!(fixed["clipSnippets"], Value::from(0));
-    assert_eq!(fixed["clipHeight"], Value::from(216));
-
-    let variable = screenshot_settings_from_wizard(&json!({
-      "clipSnippets": 8,
-      "extractClips": true,
-      "isFixedNumberOfScreenshots": false,
-      "ssConstant": 12,
-      "ssVariable": 5
-    }));
-    assert_eq!(variable["fixed"], Value::Bool(false));
-    assert_eq!(variable["n"], Value::from(5));
-    assert_eq!(variable["clipSnippets"], Value::from(8));
-  }
-}

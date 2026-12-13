@@ -5,6 +5,7 @@
 pub mod face;
 pub mod face_cluster;
 pub mod face_infer;
+pub mod handlers;
 pub mod hub;
 pub mod media;
 pub mod media_resolver;
@@ -20,6 +21,13 @@ pub mod storage;
 /// (`Value::Array(args)` at the Tauri edge).
 pub trait EventSink: Send + Sync {
   fn emit(&self, channel: &str, args: Vec<serde_json::Value>);
+}
+
+/// Grants the shell's asset protocol access to one hub media
+/// directory. The Tauri shell maps this to its asset scope; other
+/// shells (and tests) can implement a no-op.
+pub trait AssetAccess: Send + Sync {
+  fn allow_directory(&self, dir: &std::path::Path) -> Result<(), String>;
 }
 
 /// The shell-provided context handed to background jobs: the shared
