@@ -377,6 +377,9 @@ pub fn App() -> Element {
     // on final-object-returning / please-fix-hub-name, by the submit
     // closure on Err, and by the cancel closure.
     let mut importing = use_signal(|| false);
+    // True while the header open-hub file dialog is up (the dialog
+    // runs async off the UI thread; see the onclick below).
+    let mut hub_dialog_open = use_signal(|| false);
     // Bumped when a scan reports "done"; HomeView keys its media
     // elements by this so post-import thumbnails re-request.
     let media_epoch = use_signal(|| 0u64);
@@ -536,20 +539,39 @@ pub fn App() -> Element {
             header { style: "display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #888; padding-bottom: 8px;",
                 span { style: "font-size: 20px; font-weight: bold;", "Video Hub App 3" }
                 button {
-                    onclick: {
+                    onclick: move |_| {
+                        // The picker MUST run async (rfd spawns its own
+                        // thread for AsyncFileDialog): the synchronous
+                        // rfd dialog pumps a modal message loop on this
+                        // UI thread while Dioxus holds its arena borrow
+                        // for this click, so any queued tao thread-event
+                        // (e.g. the render wake from screen.set below
+                        // when switching Wizard -> Home) dispatches
+                        // reentrantly and panics/crashes inside
+                        // poll_vdom. Awaiting instead returns from the
+                        // handler immediately; the dialog's modal loop
+                        // lives on rfd's thread and the main loop keeps
+                        // dispatching normally.
+                        if *hub_dialog_open.read() {
+                            return;
+                        }
+                        hub_dialog_open.set(true);
+                        screen.set(Screen::Home);
                         let state_for_open = state.clone();
                         let sink_for_open = sink.clone();
                         let assets_for_open = assets.clone();
-                        move |_| {
-                            screen.set(Screen::Home);
-                            let mut dialog = rfd::FileDialog::new()
+                        spawn(async move {
+                            let mut dialog = rfd::AsyncFileDialog::new()
                                 .add_filter("Video Hub", &["vha2"]);
                             let hub_dir = std::env::temp_dir().join("dioxus-spike-hub");
                             if hub_dir.is_dir() {
                                 dialog = dialog.set_directory(hub_dir);
                             }
-                            if let Some(path) = dialog.pick_file() {
-                                let path_string = path.to_string_lossy().to_string();
+                            let picked = dialog.pick_file().await;
+                            hub_dialog_open.set(false);
+                            if let Some(handle) = picked {
+                                let path_string =
+                                    handle.path().to_string_lossy().to_string();
                                 // Core emits the error dialog itself on
                                 // failure (open_hub_with_feedback); the
                                 // shell only records the status note, so
@@ -563,7 +585,7 @@ pub fn App() -> Element {
                                     status_note.set(format!("hub open failed: {error}"));
                                 }
                             }
-                        }
+                        });
                     },
                     "ハブを開く"
                 }

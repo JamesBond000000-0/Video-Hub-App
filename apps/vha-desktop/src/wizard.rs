@@ -337,7 +337,8 @@ fn parse_count(text: &str, current: u64) -> u64 {
 
 /// Wizard screen. Edits go straight into the `wizard` Signal owned
 /// by the App (Task 6 persists them into settings on change).
-/// Folder selection uses `rfd::pick_folder`; choosing a source also
+/// Folder selection uses the async rfd folder picker (its own
+/// thread; see `folder_dialog_open` above); choosing a source also
 /// fills the output folder (see `apply_source_chosen`).
 #[component]
 pub fn WizardView(
@@ -348,6 +349,11 @@ pub fn WizardView(
     on_cancel: EventHandler<()>,
 ) -> Element {
     let opts = wizard.read().clone();
+    // True while a folder picker is up (pickers run async off the UI
+    // thread, like the header open-hub dialog in app.rs: a sync rfd
+    // dialog's modal loop would dispatch queued tao events
+    // reentrantly into Dioxus while this click holds the arena borrow).
+    let mut folder_dialog_open = use_signal(|| false);
     let is_importing = *importing.read();
     let source_path = opts.source_path().to_string();
     let name_empty = opts.future_hub_name.is_empty();
@@ -378,9 +384,19 @@ pub fn WizardView(
                 disabled: name_empty,
                 style: "padding: 6px 12px;",
                 onclick: move |_| {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        wizard.write().apply_source_chosen(path.to_string_lossy().to_string());
+                    if *folder_dialog_open.read() {
+                        return;
                     }
+                    folder_dialog_open.set(true);
+                    spawn(async move {
+                        let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+                        folder_dialog_open.set(false);
+                        if let Some(handle) = picked {
+                            wizard.write().apply_source_chosen(
+                                handle.path().to_string_lossy().to_string(),
+                            );
+                        }
+                    });
                 },
                 if source_empty { "フォルダを選択" } else { "フォルダを変更" }
             }
@@ -391,9 +407,18 @@ pub fn WizardView(
                 disabled: name_empty || source_empty,
                 style: "padding: 6px 12px;",
                 onclick: move |_| {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        wizard.write().selected_output_folder = path.to_string_lossy().to_string();
+                    if *folder_dialog_open.read() {
+                        return;
                     }
+                    folder_dialog_open.set(true);
+                    spawn(async move {
+                        let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+                        folder_dialog_open.set(false);
+                        if let Some(handle) = picked {
+                            wizard.write().selected_output_folder =
+                                handle.path().to_string_lossy().to_string();
+                        }
+                    });
                 },
                 if output_empty { "フォルダを選択" } else { "フォルダを変更" }
             }
