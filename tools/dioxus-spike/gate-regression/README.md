@@ -7,11 +7,22 @@ behavior on the X path, and (b) muda tray-menu routing (`use_muda_event_handler`
 on the tray-Quit path. Re-run them on any Dioxus version change or close/tray-path
 change before relying on those assumptions in production.
 
-Provenance: copied verbatim from the Phase 1A SDD workspace
-(`task1-gui-trials.ps1`, `task2-gui-trials.ps1`) during Task 5 fix round 1. Only the
+Provenance: copied verbatim from the Phase 1A SDD workspace (historical, uncommitted;
+not part of the committed record) (`task1-gui-trials.ps1`, `task2-gui-trials.ps1`)
+during Task 5 fix round 1. Only the
 path references at the top of each script were adjusted (exe resolved relative to
 this directory, outputs written to `task1-out\` / `task2-out\` next to the scripts
 instead of the SDD workspace). Trial logic is unchanged.
+
+## Evidence (committed summaries)
+
+- Phase 1A trial-result summaries are committed under `evidence/`:
+  `evidence/task1-trial-results.jsonl` (Task 1 GUI trials) and
+  `evidence/task2-trial-results.jsonl` (Task 2 tray-Quit scenarios (a)–(c)).
+- The trial screenshots (`task1-shots\`, `task2-shots\`) remain historical workspace
+  artifacts in the uncommitted SDD workspace and are not copied here. The durable
+  summary is the JSONL under `evidence/` together with the committed representative
+  PNGs `../results/06-reshow-idle.png` and `../results/07-tray-quit.png`.
 
 ## Prerequisites
 

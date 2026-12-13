@@ -4,15 +4,23 @@
 （本番保存方式の流用範囲の確定）で作成し、閉じる時保存方式などの最終判定は
 Task 5 で確定した（本ファイル末尾「Phase 1A ゲート判定」参照）。
 
+- 最終検証（Task 5 Step 3）: コミット `afb753a4` / `490b7481` 時点で検証済み —
+  `cargo test` 16/16 PASS、`cargo build` OK、元ハブの SHA-256 は記録値
+  `2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B` と一致。
+
 ## 項目1: 決定的再表示プロトタイプ（Task 1）— 主方式として不採用（best-effort に留める）
 
 - 結果の要約（Task 1 報告より）: ステータスは DONE_WITH_CONCERNS。GUI 試行20回のうち
   合格17回・失敗3回であり、brief の合格条件（20回すべて合格）には該当しない。
 - 方式: wry イベントハンドラ入口での `pending_reshow` による再表示＋別スレッドからの
   起床（詳細は Task 1 報告）。
-- 証跡・詳細: `.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-1-report.md`、
-  `task1-trial-results.jsonl`、`task1-shots\`、代表証跡
-  `tools/dioxus-spike/results/06-reshow-idle.png`。コミット `30e9791c`。
+- 証跡・詳細: Task 1 報告とスクリーンショット（`task1-shots\`）は historical /
+  uncommitted な SDD ワークスペース側の記録
+  （`.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-1-report.md`）であり、
+  コミット対象外である。試行結果の要約（JSONL）はコミット済みの
+  `tools/dioxus-spike/gate-regression/evidence/task1-trial-results.jsonl` に複写し、
+  代表証跡 `tools/dioxus-spike/results/06-reshow-idle.png` と合わせて永続記録とする。
+  コミット `30e9791c`。
 - **判定（Task 5）: 主方式として採用しない**。brief の合格条件（20回すべて合格）を
   満たさなかった（17/20）。失敗3件の内訳と切り分けの程度は次のとおりであり、
   いずれも自動化側の都合として棄却できるものではない:
@@ -41,9 +49,13 @@ Task 5 で確定した（本ファイル末尾「Phase 1A ゲート判定」参�
 - 方式上の注記: brief 指定の `use_tray_menu_event_handler` は dioxus-desktop 0.7.10 では
   発火しないため（menubar 先行登録と muda の単一 OnceCell の衝突を crate ソースで確認）、
   `use_muda_event_handler` で代用した（詳細は Task 2 報告）。
-- 証跡・詳細: `.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-2-report.md`、
-  `task2-trial-results.jsonl`、`task2-shots\`、証跡
-  `tools/dioxus-spike/results/07-tray-quit.png`。コミット `7ae6d1e8`。
+- 証跡・詳細: Task 2 報告とスクリーンショット（`task2-shots\`）は historical /
+  uncommitted な SDD ワークスペース側の記録
+  （`.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-2-report.md`）であり、
+  コミット対象外である。試行結果の要約（JSONL）はコミット済みの
+  `tools/dioxus-spike/gate-regression/evidence/task2-trial-results.jsonl` に複写し、
+  代表証跡 `tools/dioxus-spike/results/07-tray-quit.png` と合わせて永続記録とする。
+  コミット `7ae6d1e8`。
 - **判定（Task 5）: トレイ Quit 経路を本番の主方式（primary exit design）として採用する**。
   根拠は試行結果 (a)(b) である: (a) 正常時の tray Quit で保存→終了が PASS、(b) 保存失敗時に
   留まってエラー表示し、保存先を修正後に終了できることが PASS。ただし各シナリオの証跡は
@@ -65,9 +77,10 @@ Task 5 で確定した（本ファイル末尾「Phase 1A ゲート判定」参�
 
 ## 参考: ハブメディア解決の単一化（Task 3）
 
-- spike 側でメディア解決を単一リゾルバに集約しテストを追加した記録:
-  `.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-3-report.md`、
-  コミット `6d04721b` および `7ac95b36`。spike では単一リゾルバ
+- spike 側でメディア解決を単一リゾルバに集約しテストを追加した記録: Task 3 報告は
+  historical / uncommitted な SDD ワークスペース側の記録
+  （`.superpowers\sdd\2026-12-13-dioxus-phase1a-entry-gates\task-3-report.md`）であり、
+  コミット対象外である。コミット `6d04721b` および `7ac95b36`。spike では単一リゾルバ
   （`parse_media_segments` / `resolve_hub_media`）が実装・テスト済みであり、
   本番（vha-core）への配置は下記「フェーズ1B 入口条件」に記録する。
 
@@ -144,7 +157,7 @@ Rust 側に自動保存はない。`settings` / `hub` の保存は次の3契機�
 | 1 | `settings.rs:19-26`（`save` → `storage::write_json_with_backup`、`settings.rs:26`） | 設定 JSON | `tagged_maps_to_objects` 後に `write_json_with_backup`（`storage.rs:32-42`） | atomicwrites による同期付き置換＋`.bak` 単一世代 | **そのまま流用（storage 経由）** — 既に同期・置換・バックアップを満たしており、寄せる先が現行実装そのものである |
 | 2 | `hub.rs:374-382`（`save` → `prepare_for_save` 後に `write_json_with_backup`、`hub.rs:380-381`） | ハブ `.vha2` | `prepare_for_save`（`hub.rs:283-372`）で削除済み画像の除外・一時フィールド除去・ソート/重複除去・`numOfFolders` 再計算をしてから `write_json_with_backup` | 同上 | **そのまま流用（storage 経由）** — 保存方式は変更せず、`prepare_for_save` はドメイン整形として hub 側に残す |
 | 3 | `face.rs:535-547`（`save_index`） | 顔インデックス `index.json` | 固定名 `index.json.tmp` へ `fs::write`（`face.rs:539-543`）した後 `fs::rename`（`face.rs:544-545`） | fsync なし、`.bak` なし。固定名一時ファイルのため同時書き込みで衝突しうる。rename 後の電源断耐久性は保証されない | **`write_json_with_backup` へ寄せる** — `self.index` は `Value` のためそのまま渡せ、一意な一時ファイル＋同期＋置換＋`.bak` を一挙に得られる（手動編集・クラスタリング確定結果を含むため`.bak` の価値がある） |
-| 4 | `face.rs:880-904`（`set_video_inner` 内の追記） | 埋め込みベクトル `embeddings.bin` | `OpenOptions::create+append`（`face.rs:880-884`）で各顔分を `write_all`（`face.rs:900-902`）し、件数を進めてから（`face.rs:904`）必要なら `save_index`（`face.rs:946-947`） | fsync なし。追記とインデックス保存の間が空くため、異常終了時は未参照の末尾レコードが残りうる（読み込み側はファイル長の切り捨てで件数を数える、 `face.rs:458-460`） | **方式維持＋ fsync 追加** — バイナリ全体の原子置換は巨大ファイルには不向きなため追記のまま、append 後に `sync_all` してからインデックスを保存する順序を保証する |
+| 4 | `face.rs:880-904`（`set_video_inner` 内の追記） | 埋め込みベクトル `embeddings.bin` | `OpenOptions::create+append`（`face.rs:880-884`）で各顔分を `write_all`（`face.rs:900-902`）し、件数を進めてから（`face.rs:904`）必要なら `save_index`（`face.rs:946-947`） | fsync なし。追記とインデックス保存の間が空くため、異常終了時は未参照の末尾レコードが残りうる（読み込み側はファイル長の切り捨てで件数を数える、 `face.rs:458-460`） | **方式維持＋ fsync 追加** — バイナリ全体の原子置換は巨大ファイルには不向きなため追記のまま、不変条件として「埋め込みを参照するインデックスが保存される前に、その埋め込みが耐久（durable）であること」を保証する。同期時点は無条件に append 時でも、遅延経路（`set_video_inner(…, persist=false)` → 後の `flush_index()`、`face.rs:847,861-863`）での flush-before-save 時でもよいが、いずれにしてもインデックス保存より前に `sync_all` を済ませること（即時保存経路だけに結び付けない） |
 
 #### ダウンロードして配置するモデル（検証付きで既存動作モデルを壊さない設計が既にある）
 
@@ -152,7 +165,7 @@ Rust 側に自動保存はない。`settings` / `hub` の保存は次の3契機�
 |---|---|---|---|---|---|
 | 5 | `model_download.rs:103-161`（`download_file`） | ダウンロードファイル（buffalo zip 一時ファイル、LVFace 本体等） | `.part` 拡張子の一時ファイル（`model_download.rs:103-104`）へストリーミング書き込み（`model_download.rs:131-134`）、サイズと期待 SHA-256 を検証してから（`model_download.rs:144-158`）`drop(file)` の後に `fs::rename`（`model_download.rs:159-161`）。失敗・キャンセル時は `.part` を除去（`model_download.rs:107-110,118-134`） | ハッシュ検証で内容の完全性は担保されるが、rename 前に fsync しないため「検証成功後に rename し、電源断で中身が消える」余地が残る。`.bak` はない | **方式維持＋ fsync 追加** — `.part`→検証→rename の形は正しく、大きなファイルのストリーム書き込みにも合っているため、`drop` 前に `sync_all`（必要なら親ディレクトリ同期）だけ足す |
 | 6 | `model_download.rs:201-210`（`extract_zip_entries`） | zip から展開したモデルファイル群 | `.tmp-<name>` へコピーし（`model_download.rs:202-207`）、ブロックを抜けてファイルを閉じた後に `fs::rename`（`model_download.rs:209-210`） | fsync なし、`.bak` なし。ただし zip 自体は検証済み（#5）で、失敗時に既存モデルを切り捨てない意図はコメント（`model_download.rs:166-170`）に明記 | **方式維持＋ fsync 追加** — #5 と同じく、rename 前に書き込みハンドルの `sync_all` を足すだけで既存の「壊さない」性質を保てる |
-| 7 | `model_download.rs:271-272`（`ensure_lvface_detector` の `fs::copy`） | lvface フォルダの検出器 `det_10g.onnx` のコピー | `fs::copy` で直接書き（`model_download.rs:269-272`）。ただし呼び出しは宛先ファイルが存在しない場合のみ（`model_download.rs:259-262` の早期 return） | 一時ファイル・fsync・`.bak` なし。ただし通常経路では上書き対象の既存ファイルがない | **そのまま流用** — 既存の正常ファイルを上書きする経路がないため、壊すリスクは形式的には小さい（コピー元も再入手可能） |
+| 7 | `model_download.rs:271-272`（`ensure_lvface_detector` の `fs::copy`） | lvface フォルダの検出器 `det_10g.onnx` のコピー | `fs::copy` で直接書き（`model_download.rs:269-272`）。ただし呼び出しは宛先ファイルが存在しない場合のみ（`model_download.rs:259-262` の早期 return） | 一時ファイル・fsync・`.bak` なし。コピーが中断されると部分的な `det_10g.onnx` が残り、次回以降 `is_file()`（`model_download.rs:260-262`）がそれを有効な検出器として扱って早期 return するため、再コピーされず壊れたモデルが固定される（#8 の部分ファイル汚染と同種のリスク）。既存ファイルがない経路であっても、部分コピーによる汚染は残る | **一時ファイル経由＋ rename へ寄せる** — #5/#6 と同型に一時ファイルへコピーし（必要なら rename 前に `sync_all`）、完了後に rename することで、部分コピーが宛先に残らず、中断後に再コピーできるようにする |
 
 #### 派生キャッシュ・一時成果物（再生成可能、またはその場限りの受け渡し）
 
@@ -292,9 +305,12 @@ OS シャットダウン時の `window_destroyed` バイパス（下記。コン
 - **採用しなかった: フォークなし再表示を主方式にすること**。理由は 17/20 という
   実測であり、失敗署名が単一原因で説明できない（描画なし／終了しない／即終了）。
 - **保留（前提条件として記録）: フォークによる close-veto**。vendored
-  dioxus-desktop 0.7.10 への変更（見込み ~2ファイル・25〜35行）で、ネイティブの
-  「× = 終了」意味論を厳密に実装できる。本ゲートでは採用しないが、フェーズ1B の
-  デザインレビューで × = 終了の意味論が必須と判断された場合は、これが前提作業となる。
+  dioxus-desktop 0.7.10 への変更（見込み ~2ファイル・25〜35行）によってネイティブの
+  「× = 終了」意味論を実装できる見込みである、と見積もられている。ただしフォーク
+  パッチ自体は試行しておらず、この実現可能性は未検証（expected / unvalidated）である。
+  フェーズ1B のデザインレビューで crate ソースと照らして確認すること。本ゲートでは
+  採用しないが、フェーズ1B のデザインレビューで × = 終了の意味論が必須と判断された
+  場合は、これが前提作業となる。
 - **採用しなかった: `use_tray_menu_event_handler`**。0.7.10 では発火しない
   （menubar 先行登録が muda の単一 OnceCell を占有）。アップグレード時に再確認する。
 - **未実証として記録: tray 左クリックによる再表示**。試行ではウィンドウが既に
@@ -359,10 +375,13 @@ OS シャットダウン時の `window_destroyed` バイパス（下記。コン
    （ハブを切り替えた後に前ハブのメディアが解決されないこと）。詳細は Task 3 報告参照。
 7. **保存箇所の寄せ先**: 3.4 の棚卸し表に従い、hub / settings は現行の
    `write_json_with_backup` 経路をそのまま流用し、残存ギャップ
-   （顔インデックスを `write_json_with_backup` へ寄せる、embeddings の append 後に
-   `sync_all`、`.part` / `.tmp` 系への fsync、低優先度の派生系）をフェーズ1B で
-   処置すること。顔インデックスの `.bak` 書き込みコストは、大きなハブで保存コストを
-   実測してから判断すること（保存呼び出しは走査中に頻繁）。
+   （顔インデックスを `write_json_with_backup` へ寄せること（#3）、埋め込みについては
+   「埋め込みを参照するインデックス保存より前に耐久である」ことを無条件に保証する
+   こと（#4、append 時または flush-before-save 時の `sync_all`）、`.part` / `.tmp` 系への
+   fsync（#5・#6）、lvface 検出器コピーへの temp+rename 化（#7、部分ファイル汚染対策）、
+   低優先度の派生系）をフェーズ1B で処置すること。顔インデックスの `.bak` 書き込み
+   コストは、大きなハブで保存コストを実測してから判断すること（保存呼び出しは
+   走査中に頻繁）。
 8. **失敗注入テストのシーム**: 3.5 のとおり、T1–T5 は vha-core への storage 移行時に
    同居させること。「バックアップ成功→本体置換失敗」の合成経路はファイルシステム
    注入だけでは未固定（unpinned）であるため、コミット時点の差し替えシーム
