@@ -298,6 +298,17 @@ pub fn HomeView(
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "(inputDirs にソースが見つかりません)".to_string());
+    // Toolbar filter label (clear affordance below): the filtered
+    // person's display name, falling back to the raw id.
+    let person_filter_label = if person_filter_now.is_empty() {
+        String::new()
+    } else {
+        persons
+            .iter()
+            .find(|person| person.person_id == person_filter_now)
+            .map(|person| person.display_name.clone())
+            .unwrap_or_else(|| person_filter_now.clone())
+    };
     let selected_stars_text = selected
         .as_ref()
         .map(|item| {
@@ -329,6 +340,17 @@ pub fn HomeView(
                     value: "{query_now}",
                     oninput: move |e: FormEvent| query.set(e.value()),
                     style: "flex: 1; max-width: 420px; padding: 6px;",
+                }
+                if !person_filter_now.is_empty() {
+                    // Clear affordance in the toolbar, shown whenever
+                    // a filter is active REGARDLESS of the sidebar
+                    // gate (the sidebar may be hidden while a filter
+                    // set elsewhere is still narrowing the grid).
+                    button {
+                        title: "人物フィルターをクリア",
+                        onclick: move |_| person_filter.set(String::new()),
+                        "人物フィルターをクリア: {person_filter_label} ✕"
+                    }
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Thumbnail),

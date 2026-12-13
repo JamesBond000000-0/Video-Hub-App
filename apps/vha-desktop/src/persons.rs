@@ -2,12 +2,16 @@
 //! pure conversions from the core slim face-index payload
 //! (`{index:{persons[],videos{hash:{groups[]}}}, modelMismatch, stats}`)
 //! into view models, orderings, labels, crop-kind selection, and
-//! face-settings defaults. Views consuming these arrive in Tasks 3–5;
-//! this module is intentionally helpers + tests only for now.
+//! face-settings defaults; plus the Persons screen view (Task 4)
+//! consuming them. The detected-faces viewer panel arrives in
+//! Task 5 (its button/slot are wired here).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
+use dioxus::prelude::*;
 use serde_json::{json, Value};
+use vha_core::state::VhaState;
 
 /// View model for one person card / sidebar row, derived from a
 /// `index.persons[]` record of the slim `face-index-returning`
@@ -311,6 +315,1154 @@ pub(crate) fn with_face_defaults(settings: &Value) -> Value {
         }
     }
     filled
+}
+
+/// `Arc<dyn EventSink>` prop wrapper: Dioxus component props must
+/// implement `PartialEq` (memoization compare), which the trait
+/// object does not. Equality is pointer identity — the same shared
+/// instance across renders compares equal (mirrors
+/// `settings::SharedState`).
+#[derive(Clone)]
+pub(crate) struct SharedSink(pub Arc<dyn vha_core::EventSink>);
+
+impl PartialEq for SharedSink {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for SharedSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedSink")
+    }
+}
+
+/// JS `Number#toString`-style spelling for seek values: integral
+/// values print without a fraction (`42`, `42000`), others trim to
+/// six decimal places (`42.5`).
+fn seek_number(value: f64) -> String {
+    if value.is_finite() && value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        let text = format!("{value:.6}");
+        let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+        if trimmed.is_empty() || trimmed == "-" {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+/// Split a free-form player-args template on whitespace, honoring
+/// single/double quotes (mirrors core `split_player_args`, which
+/// re-splits the joined string at launch time).
+fn split_template_args(template: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for character in template.chars() {
+        if escaped {
+            current.push(character);
+            escaped = false;
+        } else if character == '\\' && quote == Some('"') {
+            escaped = true;
+        } else if let Some(active) = quote {
+            if character == active {
+                quote = None;
+            } else {
+                current.push(character);
+            }
+        } else if character == '"' || character == '\'' {
+            quote = Some(character);
+        } else if character.is_whitespace() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(character);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Seek arguments for `player` at `t_secs`, plus the user's args
+/// template — a pure port of Angular `FaceService.playVideoAt`
+/// (face.service.ts:412-430): VLC `--start-time=` (seconds), MPC
+/// `/start ` (milliseconds, two tokens), PotPlayer `/seek=`
+/// (seconds, matched by the `pot` substring), mpv `--start=`
+/// (seconds). Unrecognised and empty players get no seek token
+/// (Angular leaves `timestampArgs` empty; for an empty player the
+/// caller uses the OS-default open path instead). The returned
+/// tokens feed [`join_player_args`] for core
+/// `open_media_at_timestamp`, whose single string arg is re-split
+/// quote-aware by core.
+pub(crate) fn seek_args_for_player(player: &str, args_template: &str, t_secs: f64) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let lowered = player.to_lowercase();
+    if lowered.contains("vlc") {
+        out.push(format!("--start-time={}", seek_number(t_secs)));
+    } else if lowered.contains("mpc") {
+        out.push("/start".to_string());
+        out.push(seek_number(1000.0 * t_secs));
+    } else if lowered.contains("pot") {
+        out.push(format!("/seek={}", seek_number(t_secs)));
+    } else if lowered.contains("mpv") {
+        out.push(format!("--start={}", seek_number(t_secs)));
+    }
+    out.extend(split_template_args(args_template));
+    out
+}
+
+/// Join argv tokens into the single args string core
+/// `open_media_at_timestamp` expects (it re-splits quote-aware):
+/// tokens containing whitespace or quotes are double-quoted with
+/// backslash escapes so they survive the round trip as one token.
+pub(crate) fn join_player_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty()
+                || arg
+                    .chars()
+                    .any(|c| c.is_whitespace() || c == '"' || c == '\'')
+            {
+                let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// Angular persons `formatTime`: floored seconds as `m:ss` with no
+/// hours rollover (3661s -> `"61:01"`), negatives clamped to 0.
+pub(crate) fn format_time(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "0:00".to_string();
+    }
+    let total = seconds.floor() as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// Core group-edit key for a slim group: `"<videoHash>#<groupId>"`
+/// (the unit `face_split_person` / `face_move_groups` accept).
+pub(crate) fn group_key(group: &GroupVm) -> String {
+    format!("{}#{}", group.video_hash, group.group_id)
+}
+
+/// Earliest sampled second per person (from that person's groups'
+/// times), for the card "first at" line. Unassigned groups and
+/// persons without times are absent from the map.
+fn earliest_time_by_person(payload: &Value) -> HashMap<String, f64> {
+    let mut earliest: HashMap<String, f64> = HashMap::new();
+    for group in all_groups(payload) {
+        if group.person_id.is_empty() {
+            continue;
+        }
+        if let Some(first) = group.times.first() {
+            let entry = earliest.entry(group.person_id).or_insert(*first);
+            if *first < *entry {
+                *entry = *first;
+            }
+        }
+    }
+    earliest
+}
+
+/// Whether a click carries Ctrl or Meta (Angular merge-select):
+/// Dioxus 0.7.10 desktop events serialize `ctrl_key`/`meta_key`
+/// through `SerializedPointInteraction` and `ModifiersInteraction`
+/// exposes them here (compile-probed; explicit merge checkboxes
+/// also exist in merge mode as the fallback path).
+fn ctrl_or_meta(event: &MouseEvent) -> bool {
+    let modifiers = event.modifiers();
+    modifiers.contains(Modifiers::CONTROL) || modifiers.contains(Modifiers::META)
+}
+
+/// `face-rename-person(state, sink, [personId, name])` (handlers.rs).
+fn rename_person(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, id: &str, name: &str) {
+    let _ = vha_core::handlers::face_rename_person(
+        state,
+        sink,
+        vec![Value::String(id.to_string()), Value::String(name.to_string())],
+    );
+}
+
+/// `face-set-person-hidden(state, sink, [personId, flag])`.
+fn set_person_hidden(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    id: &str,
+    hidden: bool,
+) {
+    let _ = vha_core::handlers::face_set_person_hidden(
+        state,
+        sink,
+        vec![Value::String(id.to_string()), Value::Bool(hidden)],
+    );
+}
+
+/// `face-merge-persons(state, sink, [ids])`.
+fn merge_persons(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, ids: &[String]) {
+    let _ = vha_core::handlers::face_merge_persons(
+        state,
+        sink,
+        vec![Value::Array(
+            ids.iter().cloned().map(Value::String).collect(),
+        )],
+    );
+}
+
+/// `face-split-person(state, sink, [personId, groupKeys])`.
+fn split_person(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    id: &str,
+    group_keys: &[String],
+) {
+    let _ = vha_core::handlers::face_split_person(
+        state,
+        sink,
+        vec![
+            Value::String(id.to_string()),
+            Value::Array(group_keys.iter().cloned().map(Value::String).collect()),
+        ],
+    );
+}
+
+/// `face-move-groups(state, sink, [groupKeys, targetId|null])`:
+/// `None` target is the unassigned move (null arg).
+fn move_groups(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    group_keys: &[String],
+    target: Option<&str>,
+) {
+    let _ = vha_core::handlers::face_move_groups(
+        state,
+        sink,
+        vec![
+            Value::Array(group_keys.iter().cloned().map(Value::String).collect()),
+            target.map(|t| Value::String(t.to_string())).unwrap_or(Value::Null),
+        ],
+    );
+}
+
+/// `face-set-person-representative(state, sink, [personId, faceId])`.
+fn set_person_representative(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    id: &str,
+    face_id: &str,
+) {
+    let _ = vha_core::handlers::face_set_person_representative(
+        state,
+        sink,
+        vec![
+            Value::String(id.to_string()),
+            Value::String(face_id.to_string()),
+        ],
+    );
+}
+
+/// `face-get-person-faces(state, sink, [personId])` for the
+/// detected-faces viewer (Task 5 panel slot); the reply lands on
+/// `face-person-faces-returning` in app.rs.
+fn request_person_faces(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, id: &str) {
+    let _ = vha_core::handlers::face_get_person_faces(
+        state,
+        sink,
+        vec![Value::String(id.to_string())],
+    );
+}
+
+/// Scan-family calls all pass `hub_object["images"]` verbatim
+/// (spec amendment; the caller supplies that cloned value).
+fn scan_now(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, images: &Value) {
+    let _ = vha_core::handlers::face_scan_request(state, sink, vec![images.clone()]);
+}
+
+fn recluster(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, images: &Value) {
+    let _ = vha_core::handlers::face_recluster(state, sink, vec![images.clone()]);
+}
+
+fn recalculate_attributes(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    images: &Value,
+) {
+    let _ = vha_core::handlers::face_attributes_request(state, sink, vec![images.clone()]);
+}
+
+/// Time-chip playback: find the element by hash in the hub images,
+/// resolve its full path, and launch through the existing core open
+/// paths carrying the seek args — `open_media_at_timestamp(sink,
+/// [player, fullPath, argsString])` for a preferred player (core
+/// re-splits the string quote-aware), else `open_media_file(sink,
+/// [fullPath])` (the OS default, no seek possible). This is
+/// navigation, not a Play: `timesPlayed` is deliberately NOT
+/// incremented and the hub object is not saved.
+fn play_group_at(
+    hub_object: &Value,
+    video_hash: &str,
+    t_secs: f64,
+    preferred_player: &str,
+    player_args_template: &str,
+    sink: &Arc<dyn vha_core::EventSink>,
+) {
+    let items = crate::home::map_images(hub_object);
+    let Some(item) = items.iter().find(|item| item.hash == video_hash) else {
+        return;
+    };
+    let Some(full_path) = crate::home::full_path_for(hub_object, item) else {
+        return;
+    };
+    let full_path = full_path.to_string_lossy().to_string();
+    if preferred_player.is_empty() {
+        let _ = vha_core::handlers::open_media_file(sink, vec![Value::String(full_path)]);
+    } else {
+        let args = join_player_args(&seek_args_for_player(
+            preferred_player,
+            player_args_template,
+            t_secs,
+        ));
+        let _ = vha_core::handlers::open_media_at_timestamp(
+            sink,
+            vec![
+                Value::String(preferred_player.to_string()),
+                Value::String(full_path),
+                Value::String(args),
+            ],
+        );
+    }
+}
+
+/// Persons screen (Phase 3 Slice 2, Task 4): person cards with
+/// inline rename / hide, per-person groups panel (time-chip seek
+/// playback, representative pinning, split/move with two-click
+/// arms), unassigned panel, and merge mode. The detected-faces
+/// button emits the person-faces request; its panel slot is filled
+/// by Task 5.
+///
+/// Two-click arms (merge / group split-move) reset on selection
+/// change (every toggle handler clears the arm), on panel close,
+/// on screen leave (this component unmounts, dropping its local
+/// Signals), and on any new `face_index` payload (the
+/// `face_index_version` effect below, bumped by app.rs in the
+/// `face-index-returning` arm — merge selection resets there too).
+///
+/// Model mismatch is read from the RAW payload
+/// (`face_index["modelMismatch"] == true`), never inferred from the
+/// (mismatch-zeroed) helpers: while mismatched, the scan-family
+/// header/empty-state buttons are disabled with an explanatory
+/// note, because a core scan on mismatch would reset face data
+/// (the UI gate is the protection).
+#[component]
+pub fn PersonsView(
+    face_index: Signal<Value>,
+    face_person_filter: Signal<String>,
+    /// App-owned detected-faces target person id (Task 5 viewer).
+    face_faces_person: Signal<String>,
+    /// Bumped by app.rs on every `face-index-returning` (and hub
+    /// open); drives the arm/selection resets above.
+    face_index_version: Signal<u64>,
+    hub_object: Option<Value>,
+    settings: Value,
+    state: crate::settings::SharedState,
+    sink: SharedSink,
+    on_navigate_home: EventHandler<()>,
+    on_apply_filter: EventHandler<String>,
+) -> Element {
+    let mut face_faces_person = face_faces_person;
+    let mut visible_count = use_signal(|| 200usize);
+    let mut editing_person_id = use_signal(String::new);
+    let mut editing_name = use_signal(String::new);
+    let mut merge_mode = use_signal(|| false);
+    let mut merge_selection = use_signal(Vec::<String>::new);
+    let mut merge_armed = use_signal(|| false);
+    let mut expanded_person_id = use_signal(String::new);
+    let mut group_selection = use_signal(Vec::<String>::new);
+    let mut move_target = use_signal(String::new);
+    let mut group_armed = use_signal(|| false);
+    let mut expanded_group_limit = use_signal(|| 100usize);
+    let mut unassigned_move_target = use_signal(String::new);
+    let mut unassigned_group_limit = use_signal(|| 100usize);
+    let last_seen_version = use_signal(|| *face_index_version.read());
+
+    // Payload-change reset: a new face_index bumps the version in
+    // app.rs; clear both arms and the merge selection so a stale
+    // arm can never execute against a different selection.
+    let mut last_for_effect = last_seen_version;
+    let mut merge_selection_for_effect = merge_selection;
+    let mut merge_armed_for_effect = merge_armed;
+    let mut group_armed_for_effect = group_armed;
+    use_effect(move || {
+        let version = *face_index_version.read();
+        if version != *last_for_effect.read() {
+            last_for_effect.set(version);
+            merge_selection_for_effect.set(Vec::new());
+            merge_armed_for_effect.set(false);
+            group_armed_for_effect.set(false);
+        }
+    });
+
+    let payload = face_index.read().clone();
+    // RAW mismatch flag (binding carry-forward): the helpers below
+    // read a mismatch payload as empty, so this must come straight
+    // from the payload, never from their emptiness.
+    let mismatch = payload.get("modelMismatch").and_then(Value::as_bool) == Some(true);
+    let persons_all = persons_from_payload(&payload);
+    let ordered_ids = screen_person_ids(&persons_all);
+    let ordered_persons: Vec<PersonVm> = ordered_ids
+        .iter()
+        .filter_map(|id| persons_all.iter().find(|p| &p.person_id == id).cloned())
+        .collect();
+    let total_persons = ordered_persons.len();
+    let display_crops = display_crop_face_ids(&payload);
+    let earliest = earliest_time_by_person(&payload);
+    let filter_now = face_person_filter.read().clone();
+    let faces_person_now = face_faces_person.read().clone();
+
+    let hub_present = hub_object.is_some();
+    // Scan-family arg: hub images verbatim ([] when no hub).
+    let images_verbatim: Value = hub_object
+        .as_ref()
+        .and_then(|hub| hub.get("images"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let face_settings = with_face_defaults(
+        hub_object
+            .as_ref()
+            .and_then(|hub| hub.get("faceSettings"))
+            .unwrap_or(&Value::Null),
+    );
+    let attributes_enabled = face_settings
+        .get("attributesEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // Same settings pointers app.rs uses for the preferred player.
+    let preferred_player = settings
+        .pointer("/appState/preferredVideoPlayer")
+        .or_else(|| settings.get("preferredVideoPlayer"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let player_args_template = settings
+        .pointer("/appState/videoPlayerArgs")
+        .or_else(|| settings.get("videoPlayerArgs"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    // Scan/Recluster (and attributes recalculation) are gated on
+    // mismatch in addition to the Angular rules; with no hub open
+    // there is nothing to scan either.
+    let scan_family_disabled = mismatch || !hub_present;
+
+    let merge_mode_now = *merge_mode.read();
+    let merge_armed_now = *merge_armed.read();
+    let merge_selection_now = merge_selection.read().clone();
+    let group_selection_now = group_selection.read().clone();
+    let move_target_now = move_target.read().clone();
+    let group_armed_now = *group_armed.read();
+    let unassigned_target_now = unassigned_move_target.read().clone();
+    let editing_now = editing_person_id.read().clone();
+    let editing_name_now = editing_name.read().clone();
+    let visible_now = *visible_count.read();
+    let expanded_limit_now = *expanded_group_limit.read();
+    let unassigned_limit_now = *unassigned_group_limit.read();
+
+    let visible_persons: Vec<PersonVm> =
+        ordered_persons.iter().take(visible_now).cloned().collect();
+    let expanded_id_now = expanded_person_id.read().clone();
+    let expanded_person: Option<PersonVm> = if expanded_id_now.is_empty() {
+        None
+    } else {
+        ordered_persons
+            .iter()
+            .find(|p| p.person_id == expanded_id_now)
+            .cloned()
+    };
+    let expanded_groups: Vec<GroupVm> = match &expanded_person {
+        Some(person) => groups_for_person(&payload, &person.person_id),
+        None => Vec::new(),
+    };
+    let expanded_groups_total = expanded_groups.len();
+    let visible_expanded_groups: Vec<GroupVm> = expanded_groups
+        .iter()
+        .take(expanded_limit_now)
+        .cloned()
+        .collect();
+    let can_split_selected =
+        !group_selection_now.is_empty() && group_selection_now.len() < expanded_groups_total;
+    let group_action_possible = !group_selection_now.is_empty()
+        && !move_target_now.is_empty()
+        && (move_target_now != "__new__" || can_split_selected);
+    let unassigned = unassigned_groups(&payload);
+    let unassigned_total = unassigned.len();
+    let visible_unassigned: Vec<GroupVm> =
+        unassigned.iter().take(unassigned_limit_now).cloned().collect();
+    let faces_person_name = persons_all
+        .iter()
+        .find(|p| p.person_id == faces_person_now)
+        .map(|p| p.display_name.clone())
+        .unwrap_or_else(|| faces_person_now.clone());
+
+    let state_arc = state.0.clone();
+    let sink_arc = sink.0.clone();
+
+    rsx! {
+        div {
+            style: "width: 100%; height: calc(100vh - 170px); overflow-y: auto; text-align: left; box-sizing: border-box;",
+            onkeydown: move |e: KeyboardEvent| {
+                if e.key() == Key::Escape && editing_person_id.read().is_empty() {
+                    on_navigate_home.call(());
+                }
+            },
+            onscroll: move |e: ScrollEvent| {
+                let remaining = e.scroll_height() as f64 - e.scroll_top() - e.client_height() as f64;
+                if remaining < 600.0 && visible_count.read().clone() < total_persons {
+                    let mut count = visible_count.write();
+                    *count += 200;
+                }
+            },
+            div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;",
+                span { style: "font-size: 18px; font-weight: bold;", "Persons" }
+                button {
+                    onclick: move |_| on_navigate_home.call(()),
+                    "Back to Home"
+                }
+                button {
+                    disabled: scan_family_disabled,
+                    onclick: {
+                        let s = state_arc.clone();
+                        let k = sink_arc.clone();
+                        let images = images_verbatim.clone();
+                        move |_| recluster(&s, &k, &images)
+                    },
+                    "Recluster"
+                }
+                if attributes_enabled {
+                    button {
+                        disabled: scan_family_disabled,
+                        onclick: {
+                            let s = state_arc.clone();
+                            let k = sink_arc.clone();
+                            let images = images_verbatim.clone();
+                            move |_| recalculate_attributes(&s, &k, &images)
+                        },
+                        "Recalculate attributes"
+                    }
+                }
+                if total_persons > 1 {
+                    button {
+                        style: if merge_mode_now { "font-weight: bold;" } else { "" },
+                        onclick: move |_| {
+                            merge_mode.set(!merge_mode_now);
+                            merge_selection.set(Vec::new());
+                            merge_armed.set(false);
+                        },
+                        "Merge people"
+                    }
+                }
+            }
+            if mismatch {
+                p { style: "color: #b00020; margin: 4px 0;",
+                    "Model mismatch: this face index was built with a different model. \
+                     Scan and Recluster are disabled — scanning now would reset the face data."
+                }
+            }
+            if merge_mode_now {
+                div { style: "display: flex; align-items: center; gap: 8px; margin-bottom: 8px; border: 1px solid #999; padding: 8px;",
+                    span { "Select at least 2 people, then merge." }
+                    button {
+                        disabled: merge_selection_now.len() < 2,
+                        style: if merge_armed_now { "font-weight: bold; color: #b00020;" } else { "" },
+                        onclick: {
+                            let s = state_arc.clone();
+                            let k = sink_arc.clone();
+                            let ids = merge_selection_now.clone();
+                            move |_| {
+                                if !merge_armed_now {
+                                    merge_armed.set(true);
+                                    return;
+                                }
+                                merge_persons(&s, &k, &ids);
+                                merge_mode.set(false);
+                                merge_selection.set(Vec::new());
+                                merge_armed.set(false);
+                            }
+                        },
+                        if merge_armed_now { "Confirm merge" } else { "Merge" }
+                        " ({merge_selection_now.len()})"
+                    }
+                    button {
+                        onclick: move |_| {
+                            merge_mode.set(false);
+                            merge_selection.set(Vec::new());
+                            merge_armed.set(false);
+                        },
+                        "Cancel"
+                    }
+                }
+            }
+            if ordered_persons.is_empty() {
+                div { style: "border: 1px solid #999; padding: 24px; text-align: center;",
+                    if !hub_present {
+                        p { "No hub loaded yet — use 「ハブを開く」 to open a .vha2 hub." }
+                    } else if mismatch {
+                        p { "No persons found (model mismatch — see the note above)." }
+                    } else {
+                        p { "No persons found." }
+                    }
+                    button {
+                        disabled: scan_family_disabled,
+                        onclick: {
+                            let s = state_arc.clone();
+                            let k = sink_arc.clone();
+                            let images = images_verbatim.clone();
+                            move |_| scan_now(&s, &k, &images)
+                        },
+                        "Scan now"
+                    }
+                    if mismatch {
+                        p { style: "color: #b00020;",
+                            "Scan now is disabled while the model mismatches."
+                        }
+                    }
+                }
+            } else {
+                div { style: "display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px;",
+                    for person in visible_persons {
+                        {
+                            let pid_for_card = person.person_id.clone();
+                            let pid_for_checkbox = person.person_id.clone();
+                            let pid_for_name = person.person_id.clone();
+                            let pid_for_rename_input = person.person_id.clone();
+                            let pid_for_rename_blur = person.person_id.clone();
+                            let pid_for_hide = person.person_id.clone();
+                            let pid_for_groups = person.person_id.clone();
+                            let pid_for_faces = person.person_id.clone();
+                            // Per-iteration clones: handlers inside
+                            // this loop closure must clone from these
+                            // locals, never capture the outer Arcs.
+                            let state_card = state_arc.clone();
+                            let sink_card = sink_arc.clone();
+                            let person_name = person.name.clone();
+                            let person_name_for_blur = person.name.clone();
+                            let display_name = person.display_name.clone();
+                            let is_editing = editing_now == person.person_id;
+                            let is_expanded = expanded_id_now == person.person_id;
+                            let is_merge_selected = merge_selection_now.contains(&person.person_id);
+                            let is_filter_active = filter_now == person.person_id;
+                            let thumb_url = if person.representative_face_id.is_empty() {
+                                None
+                            } else {
+                                Some(crate::protocol::face_crop_url(
+                                    &person.representative_face_id,
+                                    crop_kind_for(&person.representative_face_id, &display_crops),
+                                ))
+                            };
+                            let card_style = format!(
+                                "border: {}; padding: 8px; box-sizing: border-box; cursor: pointer; {}",
+                                if is_merge_selected || is_filter_active {
+                                    "2px solid #06c"
+                                } else {
+                                    "1px solid #999"
+                                },
+                                if person.hidden { "opacity: 0.55;" } else { "" }
+                            );
+                            let earliest_label = earliest
+                                .get(&person.person_id)
+                                .map(|t| format_time(*t));
+                            let videos_count = person.video_hashes.len();
+                            let faces_count = person.face_count;
+                            let attributes_text = person.attributes_label.clone();
+                            let hidden_now = person.hidden;
+                            rsx! {
+                                div {
+                                    key: "{person.person_id}",
+                                    title: "Click: filter Home by this person. Ctrl/Meta+click: merge selection.",
+                                    style: "{card_style}",
+                                    onclick: move |e: MouseEvent| {
+                                        if ctrl_or_meta(&e) {
+                                            merge_mode.set(true);
+                                            let mut selection = merge_selection.write();
+                                            if let Some(pos) = selection.iter().position(|id| *id == pid_for_card) {
+                                                selection.remove(pos);
+                                            } else {
+                                                selection.push(pid_for_card.clone());
+                                            }
+                                            merge_armed.set(false);
+                                        } else {
+                                            on_apply_filter.call(pid_for_card.clone());
+                                        }
+                                    },
+                                    if merge_mode_now {
+                                        label { style: "display: block; margin-bottom: 4px;",
+                                            input {
+                                                r#type: "checkbox",
+                                                checked: is_merge_selected,
+                                                onclick: move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    let mut selection = merge_selection.write();
+                                                    if let Some(pos) = selection.iter().position(|id| *id == pid_for_checkbox) {
+                                                        selection.remove(pos);
+                                                    } else {
+                                                        selection.push(pid_for_checkbox.clone());
+                                                    }
+                                                    merge_armed.set(false);
+                                                },
+                                            }
+                                            " Merge select"
+                                        }
+                                    }
+                                    match thumb_url {
+                                        Some(url) => rsx! {
+                                            img {
+                                                src: "{url}",
+                                                style: "width: 100%; height: 140px; object-fit: cover; display: block; background: #888;",
+                                            }
+                                        },
+                                        None => rsx! {
+                                            div { style: "width: 100%; height: 140px; background: #888;" }
+                                        },
+                                    }
+                                    if is_editing {
+                                        input {
+                                            r#type: "text",
+                                            value: "{editing_name_now}",
+                                            placeholder: "{display_name}",
+                                            style: "width: 100%; box-sizing: border-box; margin-top: 6px; padding: 4px;",
+                                            onclick: move |e: MouseEvent| e.stop_propagation(),
+                                            oninput: move |e: FormEvent| editing_name.set(e.value()),
+                                            onkeydown: {
+                                                let s = state_card.clone();
+                                                let k = sink_card.clone();
+                                                move |e: KeyboardEvent| {
+                                                    match e.key() {
+                                                        Key::Enter => {
+                                                            e.stop_propagation();
+                                                            if *editing_person_id.read() == pid_for_rename_input {
+                                                                editing_person_id.set(String::new());
+                                                                let typed = editing_name.read().clone();
+                                                                let trimmed = typed.trim();
+                                                                if !trimmed.is_empty() && trimmed != person_name {
+                                                                    rename_person(&s, &k, &pid_for_rename_input, trimmed);
+                                                                }
+                                                                editing_name.set(String::new());
+                                                            }
+                                                        }
+                                                        Key::Escape => {
+                                                            e.stop_propagation();
+                                                            editing_person_id.set(String::new());
+                                                            editing_name.set(String::new());
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                }
+                                            },
+                                            onblur: {
+                                                let s = state_card.clone();
+                                                let k = sink_card.clone();
+                                                move |_| {
+                                                    if *editing_person_id.read() == pid_for_rename_blur {
+                                                        editing_person_id.set(String::new());
+                                                        let typed = editing_name.read().clone();
+                                                        let trimmed = typed.trim().to_string();
+                                                        if !trimmed.is_empty() && trimmed != person_name_for_blur {
+                                                            rename_person(&s, &k, &pid_for_rename_blur, &trimmed);
+                                                        }
+                                                        editing_name.set(String::new());
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    } else {
+                                        div {
+                                            style: "font-weight: bold; margin-top: 6px; word-break: break-all;",
+                                            title: "Click to rename",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                editing_person_id.set(pid_for_name.clone());
+                                                editing_name.set(String::new());
+                                            },
+                                            "{display_name}"
+                                        }
+                                    }
+                                    div { style: "color: #666; font-size: 12px; margin-top: 2px;",
+                                        "{videos_count} videos · {faces_count} faces"
+                                    }
+                                    if let Some(label) = earliest_label.as_ref() {
+                                        div { style: "color: #666; font-size: 12px;",
+                                            "first at {label}"
+                                        }
+                                    }
+                                    if let Some(label) = attributes_text.as_ref() {
+                                        div { style: "font-size: 12px; margin-top: 2px;", "{label}" }
+                                    }
+                                    div { style: "display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;",
+                                        button {
+                                            onclick: {
+                                                let s = state_card.clone();
+                                                let k = sink_card.clone();
+                                                let pid_hide = pid_for_hide.clone();
+                                                move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    set_person_hidden(&s, &k, &pid_hide, !hidden_now);
+                                                }
+                                            },
+                                            if hidden_now { "Unhide" } else { "Hide" }
+                                        }
+                                        button {
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                if expanded_person_id.read().clone() == pid_for_groups {
+                                                    expanded_person_id.set(String::new());
+                                                } else {
+                                                    expanded_person_id.set(pid_for_groups.clone());
+                                                }
+                                                // Panel open/close resets the group action.
+                                                group_selection.set(Vec::new());
+                                                move_target.set(String::new());
+                                                group_armed.set(false);
+                                                expanded_group_limit.set(100);
+                                            },
+                                            if is_expanded { "Hide groups" } else { "Groups" }
+                                        }
+                                        button {
+                                            onclick: {
+                                                let s = state_card.clone();
+                                                let k = sink_card.clone();
+                                                let pid_faces = pid_for_faces.clone();
+                                                move |e: MouseEvent| {
+                                                    e.stop_propagation();
+                                                    face_faces_person.set(pid_faces.clone());
+                                                    request_person_faces(&s, &k, &pid_faces);
+                                                }
+                                            },
+                                            "Detected faces"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if visible_now < total_persons {
+                    p { style: "text-align: center; color: #666;", "…" }
+                }
+                if let Some(expanded) = expanded_person.as_ref() {
+                    {
+                        let expanded_id = expanded.person_id.clone();
+                        let expanded_label = expanded.display_name.clone();
+                        let expanded_rep = expanded.representative_face_id.clone();
+                        let state_panel = state_arc.clone();
+                        let sink_panel = sink_arc.clone();
+                        rsx! {
+                            div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
+                                div { style: "font-weight: bold; margin-bottom: 8px;",
+                                    "Groups: {expanded_label}"
+                                }
+                                for group in visible_expanded_groups {
+                                    {
+                                        let key = group_key(&group);
+                                        let key_for_check = key.clone();
+                                        let checked = group_selection_now.contains(&key);
+                                        let is_rep = !group.representative_face_id.is_empty()
+                                            && group.representative_face_id == expanded_rep;
+                                        let thumb_url = if group.representative_face_id.is_empty() {
+                                            None
+                                        } else {
+                                            Some(crate::protocol::face_crop_url(
+                                                &group.representative_face_id,
+                                                crop_kind_for(&group.representative_face_id, &display_crops),
+                                            ))
+                                        };
+                                        let hash8: String = group.video_hash.chars().take(8).collect();
+                                        let first_time = group.times.first().copied().map(format_time);
+                                        let chips: Vec<f64> = group.times.iter().take(20).copied().collect();
+                                        let overflow = group.times.len().saturating_sub(20);
+                                        let group_hash = group.video_hash.clone();
+                                        let group_rep = group.representative_face_id.clone();
+                                        let faces_n = group.face_count;
+                                        rsx! {
+                                            div {
+                                                key: "{key}",
+                                                style: "display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #ddd; flex-wrap: wrap;",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    checked: checked,
+                                                    onclick: move |_| {
+                                                        let mut selection = group_selection.write();
+                                                        if let Some(pos) = selection.iter().position(|k| *k == key_for_check) {
+                                                            selection.remove(pos);
+                                                        } else {
+                                                            selection.push(key_for_check.clone());
+                                                        }
+                                                        group_armed.set(false);
+                                                    },
+                                                }
+                                                match thumb_url {
+                                                    Some(url) => rsx! {
+                                                        img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                                    },
+                                                    None => rsx! {
+                                                        span { style: "display: inline-block; width: 36px; height: 36px; flex: none; background: #888;" }
+                                                    },
+                                                }
+                                                span {
+                                                    "{hash8}… · faces {faces_n}"
+                                                    if let Some(t) = first_time.as_ref() {
+                                                        ", {t}"
+                                                    }
+                                                }
+                                                span { style: "display: flex; gap: 4px; flex-wrap: wrap;",
+                                                    for t in chips {
+                                                        {
+                                                            let chip_t = t;
+                                                            let chip_hash = group_hash.clone();
+                                                            let chip_hub = hub_object.clone();
+                                                            let chip_pref = preferred_player.clone();
+                                                            let chip_template = player_args_template.clone();
+                                                            let chip_sink = sink_arc.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    title: "Play from here",
+                                                                    onclick: move |_| {
+                                                                        if let Some(hub) = chip_hub.as_ref() {
+                                                                            play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
+                                                                        }
+                                                                    },
+                                                                    "{format_time(chip_t)}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if overflow > 0 {
+                                                        span { "+{overflow}" }
+                                                    }
+                                                }
+                                                if is_rep {
+                                                    span { style: "font-weight: bold;", "Representative" }
+                                                } else {
+                                                    button {
+                                                        disabled: group_rep.is_empty(),
+                                                        onclick: {
+                                                            let s = state_panel.clone();
+                                                            let k = sink_panel.clone();
+                                                            let eid = expanded_id.clone();
+                                                            let rep = group_rep.clone();
+                                                            move |_| set_person_representative(&s, &k, &eid, &rep)
+                                                        },
+                                                        "Set representative"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if expanded_groups_total > expanded_limit_now {
+                                    button {
+                                        onclick: move |_| {
+                                            let mut limit = expanded_group_limit.write();
+                                            *limit += 100;
+                                        },
+                                        "Show more groups"
+                                    }
+                                }
+                                if !group_selection_now.is_empty() {
+                                    div { style: "display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap;",
+                                        label {
+                                            "Move to "
+                                            select {
+                                                "aria-label": "move groups to",
+                                                onchange: move |e: FormEvent| {
+                                                    move_target.set(e.value());
+                                                    group_armed.set(false);
+                                                },
+                                                option { value: "", selected: move_target_now.is_empty(), "" }
+                                                option { value: "__new__", selected: move_target_now == "__new__", "New person (split)" }
+                                                option { value: "__none__", selected: move_target_now == "__none__", "Unassigned" }
+                                                for target in persons_all.iter().filter(|p| p.person_id != expanded_id) {
+                                                    option {
+                                                        value: "{target.person_id}",
+                                                        selected: move_target_now == target.person_id,
+                                                        "{target.display_name}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            disabled: !group_action_possible,
+                                            style: if group_armed_now { "font-weight: bold; color: #b00020;" } else { "" },
+                                            onclick: {
+                                                let s = state_panel.clone();
+                                                let k = sink_panel.clone();
+                                                let eid = expanded_id.clone();
+                                                let keys = group_selection_now.clone();
+                                                let target = move_target_now.clone();
+                                                move |_| {
+                                                    if !group_armed_now {
+                                                        group_armed.set(true);
+                                                        return;
+                                                    }
+                                                    if target == "__new__" {
+                                                        split_person(&s, &k, &eid, &keys);
+                                                    } else if target == "__none__" {
+                                                        move_groups(&s, &k, &keys, None);
+                                                    } else {
+                                                        move_groups(&s, &k, &keys, Some(&target));
+                                                    }
+                                                    group_selection.set(Vec::new());
+                                                    move_target.set(String::new());
+                                                    group_armed.set(false);
+                                                }
+                                            },
+                                            if group_armed_now {
+                                                "Confirm"
+                                            } else if move_target_now == "__new__" {
+                                                "Split"
+                                            } else {
+                                                "Move"
+                                            }
+                                        }
+                                        if move_target_now == "__new__" && !can_split_selected {
+                                            span { style: "color: #666;",
+                                                "Split needs a proper subset of this person's groups."
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !unassigned.is_empty() {
+                    div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
+                        div { style: "font-weight: bold; margin-bottom: 8px;",
+                            "Unassigned groups"
+                        }
+                        div { style: "margin-bottom: 8px;",
+                            label {
+                                "Move to "
+                                select {
+                                    "aria-label": "move unassigned groups to",
+                                    onchange: move |e: FormEvent| unassigned_move_target.set(e.value()),
+                                    option { value: "", selected: unassigned_target_now.is_empty(), "" }
+                                    for target in persons_all.iter() {
+                                        option {
+                                            value: "{target.person_id}",
+                                            selected: unassigned_target_now == target.person_id,
+                                            "{target.display_name}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for group in visible_unassigned {
+                            {
+                                let key = group_key(&group);
+                                let thumb_url = if group.representative_face_id.is_empty() {
+                                    None
+                                } else {
+                                    Some(crate::protocol::face_crop_url(
+                                        &group.representative_face_id,
+                                        crop_kind_for(&group.representative_face_id, &display_crops),
+                                    ))
+                                };
+                                let hash8: String = group.video_hash.chars().take(8).collect();
+                                let first_time = group.times.first().copied().map(format_time);
+                                let chips: Vec<f64> = group.times.iter().take(20).copied().collect();
+                                let overflow = group.times.len().saturating_sub(20);
+                                let group_hash = group.video_hash.clone();
+                                let faces_n = group.face_count;
+                                rsx! {
+                                    div {
+                                        key: "unassigned-{key}",
+                                        style: "display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #ddd; flex-wrap: wrap;",
+                                        match thumb_url {
+                                            Some(url) => rsx! {
+                                                img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                            },
+                                            None => rsx! {
+                                                span { style: "display: inline-block; width: 36px; height: 36px; flex: none; background: #888;" }
+                                            },
+                                        }
+                                        span {
+                                            "{hash8}… · faces {faces_n}"
+                                            if let Some(t) = first_time.as_ref() {
+                                                ", {t}"
+                                            }
+                                        }
+                                        span { style: "display: flex; gap: 4px; flex-wrap: wrap;",
+                                            for t in chips {
+                                                {
+                                                    let chip_t = t;
+                                                    let chip_hash = group_hash.clone();
+                                                    let chip_hub = hub_object.clone();
+                                                    let chip_pref = preferred_player.clone();
+                                                    let chip_template = player_args_template.clone();
+                                                    let chip_sink = sink_arc.clone();
+                                                    rsx! {
+                                                        button {
+                                                            title: "Play from here",
+                                                            onclick: move |_| {
+                                                                if let Some(hub) = chip_hub.as_ref() {
+                                                                    play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
+                                                                }
+                                                            },
+                                                            "{format_time(chip_t)}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if overflow > 0 {
+                                                span { "+{overflow}" }
+                                            }
+                                        }
+                                        button {
+                                            disabled: unassigned_target_now.is_empty(),
+                                            onclick: {
+                                                let s = state_arc.clone();
+                                                let k = sink_arc.clone();
+                                                let gkey = key.clone();
+                                                let target = unassigned_target_now.clone();
+                                                move |_| move_groups(&s, &k, std::slice::from_ref(&gkey), Some(&target))
+                                            },
+                                            "Move"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if unassigned_total > unassigned_limit_now {
+                            button {
+                                onclick: move |_| {
+                                    let mut limit = unassigned_group_limit.write();
+                                    *limit += 100;
+                                },
+                                "Show more groups"
+                            }
+                        }
+                    }
+                }
+            }
+            if !faces_person_now.is_empty() {
+                // Task 5 detected-faces viewer slot: the button above
+                // set `face_faces_person` and requested the faces;
+                // Task 5 renders the panel here.
+                div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
+                    div { style: "font-weight: bold;", "Detected faces: {faces_person_name}" }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -641,5 +1793,110 @@ mod tests {
         // Explicit false autoScanNew is preserved, not re-defaulted.
         let off = with_face_defaults(&json!({ "autoScanNew": false }));
         assert_eq!(off["autoScanNew"], Value::Bool(false));
+    }
+
+    #[test]
+    fn seek_args_for_player_vlc_seconds_form() {
+        assert_eq!(
+            seek_args_for_player("C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", "", 42.0),
+            vec!["--start-time=42".to_string()]
+        );
+        // Case-insensitive player match; template tokens follow the
+        // seek token (Angular finalArgs order).
+        assert_eq!(
+            seek_args_for_player("VLC.EXE", "--fullscreen", 42.5),
+            vec!["--start-time=42.5".to_string(), "--fullscreen".to_string()]
+        );
+    }
+
+    #[test]
+    fn seek_args_for_player_mpc_milliseconds_form() {
+        assert_eq!(
+            seek_args_for_player("mpc-hc64.exe", "", 42.0),
+            vec!["/start".to_string(), "42000".to_string()]
+        );
+        assert_eq!(
+            seek_args_for_player("MPC", "/play", 1.5),
+            vec![
+                "/start".to_string(),
+                "1500".to_string(),
+                "/play".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn seek_args_for_player_potplayer_and_mpv_forms() {
+        assert_eq!(
+            seek_args_for_player("PotPlayerMini64.exe", "", 3.0),
+            vec!["/seek=3".to_string()]
+        );
+        assert_eq!(
+            seek_args_for_player("mpv.exe", "--keep-open", 90.0),
+            vec!["--start=90".to_string(), "--keep-open".to_string()]
+        );
+    }
+
+    #[test]
+    fn seek_args_for_player_unknown_and_empty_have_no_seek_token() {
+        // Angular leaves timestampArgs empty for unrecognised players;
+        // the caller falls back to the default app for an empty player.
+        assert_eq!(
+            seek_args_for_player("wmplayer.exe", "--x", 10.0),
+            vec!["--x".to_string()]
+        );
+        assert_eq!(
+            seek_args_for_player("", "--x", 10.0),
+            vec!["--x".to_string()]
+        );
+        assert!(seek_args_for_player("", "", 10.0).is_empty());
+    }
+
+    #[test]
+    fn seek_args_template_splitting_honours_quotes() {
+        assert_eq!(
+            seek_args_for_player("vlc", "--sub-file=\"a b.srt\" --fullscreen", 1.0),
+            vec![
+                "--start-time=1".to_string(),
+                "--sub-file=a b.srt".to_string(),
+                "--fullscreen".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn join_player_args_requotes_tokens_with_spaces() {
+        // Core `open_media_at_timestamp` takes one args string and
+        // re-splits it (quote-aware), so a token containing a space
+        // must be re-quoted here to survive the round trip.
+        let joined = join_player_args(&[
+            "--start-time=1".to_string(),
+            "--sub-file=a b.srt".to_string(),
+        ]);
+        assert_eq!(joined, "--start-time=1 \"--sub-file=a b.srt\"");
+        assert_eq!(join_player_args(&[]), "");
+    }
+
+    #[test]
+    fn format_time_is_angular_m_ss_floored() {
+        assert_eq!(format_time(0.0), "0:00");
+        assert_eq!(format_time(44.9), "0:44");
+        assert_eq!(format_time(65.0), "1:05");
+        // No hours rollover in Angular's persons formatTime.
+        assert_eq!(format_time(3661.0), "61:01");
+        assert_eq!(format_time(-5.0), "0:00");
+    }
+
+    #[test]
+    fn group_key_is_hash_sharp_group_id() {
+        let group = GroupVm {
+            video_hash: "hashA".to_string(),
+            group_id: 2,
+            person_id: "p000001".to_string(),
+            representative_face_id: "faceA1".to_string(),
+            face_count: 4,
+            times: vec![3.0],
+        };
+        assert_eq!(group_key(&group), "hashA#2");
     }
 }

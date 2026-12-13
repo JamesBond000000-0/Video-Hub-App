@@ -131,6 +131,7 @@ fn handle_event(
     mut face_faces: Signal<Value>,
     mut face_faces_person: Signal<String>,
     mut face_download: Signal<Value>,
+    mut face_index_version: Signal<u64>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -242,6 +243,10 @@ fn handle_event(
             face_faces_person.set(String::new());
             face_download.set(Value::Null);
             face_person_filter.set(String::new());
+            // Bump the payload version so any mounted Persons view
+            // resets its two-click arms against the cleared index.
+            let mut version = face_index_version.write();
+            *version += 1;
             sink.emit("face-get-index", vec![]);
             sink.emit("face-get-model-status", vec![]);
             screen.set(Screen::Home);
@@ -328,6 +333,10 @@ fn handle_event(
         // emits after the index (e.g. face-set-face-excluded).
         "face-index-returning" => {
             face_index.set(args.into_iter().next().unwrap_or(Value::Null));
+            // Payload-version bump (Persons two-click arm resets key
+            // off this; see persons.rs PersonsView).
+            let mut version = face_index_version.write();
+            *version += 1;
         }
         // args: [status]
         "face-model-status-returning" => {
@@ -566,6 +575,9 @@ pub fn App() -> Element {
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
     let face_download = use_signal(|| Value::Null);
+    // Bumped on every face-index-returning receipt (and hub open);
+    // PersonsView keys its two-click-arm resets off this version.
+    let face_index_version = use_signal(|| 0u64);
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
 
     // Event bridge recv loop: drains the channel in emission order and
@@ -605,6 +617,7 @@ pub fn App() -> Element {
                         face_faces,
                         face_faces_person,
                         face_download,
+                        face_index_version,
                     );
                 }
             }
@@ -778,6 +791,17 @@ pub fn App() -> Element {
         screen.set(Screen::Persons);
     });
 
+    // Persons screen callbacks: Esc/back navigates Home; a plain
+    // card click applies the person filter and navigates Home.
+    let on_navigate_home = EventHandler::new(move |_: ()| {
+        screen.set(Screen::Home);
+    });
+    let mut face_person_filter_for_apply = face_person_filter;
+    let on_apply_filter = EventHandler::new(move |person_id: String| {
+        face_person_filter_for_apply.set(person_id);
+        screen.set(Screen::Home);
+    });
+
     let screen_now = *screen.read();
     let error_now = error_dialog.read().clone();
     let progress_now = progress_text.read().clone();
@@ -936,9 +960,17 @@ pub fn App() -> Element {
                         }
                     },
                     Screen::Persons => rsx! {
-                        div { style: "width: 100%;",
-                            h2 { "人物" }
-                            p { "人物一覧は準備中です" }
+                        crate::persons::PersonsView {
+                            face_index,
+                            face_person_filter,
+                            face_faces_person,
+                            face_index_version,
+                            hub_object: hub_now.clone(),
+                            settings: settings_now.clone(),
+                            state: crate::settings::SharedState(state.clone()),
+                            sink: crate::persons::SharedSink(sink.clone()),
+                            on_navigate_home,
+                            on_apply_filter,
                         }
                     },
                     Screen::Settings => rsx! {
