@@ -25,7 +25,10 @@ use std::path::{Path, PathBuf};
 use dioxus::prelude::*;
 use serde_json::Value;
 
-use crate::protocol::media_url;
+use crate::persons::{
+    PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
+};
+use crate::protocol::{face_crop_url, media_url};
 
 /// One hub image mapped for display. `index` is the position in the
 /// hub object's `images` array (used for open/increment mapping).
@@ -139,6 +142,25 @@ pub fn matches_search(item: &GridItem, query: &str) -> bool {
         || item.partial_path.to_lowercase().contains(&needle)
 }
 
+/// Person-filter predicate: with no filter (`person_filter` empty)
+/// every item matches; otherwise the item's hash must be in the
+/// filtered person's `video_hashes`. An unknown person id (stale
+/// filter, since the hub switch cleared it) matches nothing.
+pub fn matches_person_filter(
+    item_hash: &str,
+    person_filter: &str,
+    persons: &[PersonVm],
+) -> bool {
+    if person_filter.is_empty() {
+        return true;
+    }
+    persons
+        .iter()
+        .find(|person| person.person_id == person_filter)
+        .map(|person| person.video_hashes.iter().any(|hash| hash == item_hash))
+        .unwrap_or(false)
+}
+
 /// Full media path for an item: inputDirs[inputSource].path +
 /// partialPath + fileName, joined through core `hub::video_path`
 /// (traversal-safe). `None` when the source is unknown.
@@ -213,7 +235,19 @@ pub fn HomeView(
     /// are keyed by it so thumbnails extracted after the tile
     /// first rendered (whose initial request 404'd) re-request.
     media_epoch: u64,
+    /// Last slim face-index payload (App-owned Signal); persons are
+    /// derived from it each render (no memo required).
+    face_index: Signal<Value>,
+    /// App-owned home person filter (empty = no filter); sidebar
+    /// clicks toggle it here.
+    person_filter: Signal<String>,
+    /// `buttonSettings.showPersonsSidebar.toggled` gate (App-computed,
+    /// default true when absent).
+    show_persons_sidebar: bool,
+    /// Sidebar "view all" (すべて表示): navigate to the Persons screen.
+    on_view_persons: EventHandler<()>,
 ) -> Element {
+    let mut person_filter = person_filter;
     let mut query = use_signal(String::new);
     let mut view_mode = use_signal(|| ViewMode::Thumbnail);
     let mut selected_hash = use_signal(|| None::<String>);
@@ -230,10 +264,26 @@ pub fn HomeView(
     };
 
     let items = map_images(&hub_object);
+    // Persons derived from the slim payload each render (model
+    // mismatch / missing index simply yields no persons, so the
+    // sidebar stays hidden). The per-render `map_images` cost on
+    // mousemove (HANDOVER residual) is out of scope here.
+    let face_payload = face_index.read().clone();
+    let persons = persons_from_payload(&face_payload);
+    let person_filter_now = person_filter.read().clone();
+    let show_sidebar = show_persons_sidebar && !persons.is_empty();
+    let sidebar_persons: Vec<PersonVm> = sidebar_person_ids(&persons)
+        .iter()
+        .filter_map(|id| persons.iter().find(|person| &person.person_id == id).cloned())
+        .collect();
+    let display_crops = display_crop_face_ids(&face_payload);
     let query_now = query.read().clone();
     let filtered: Vec<GridItem> = items
         .iter()
-        .filter(|item| matches_search(item, &query_now))
+        .filter(|item| {
+            matches_search(item, &query_now)
+                && matches_person_filter(&item.hash, &person_filter_now, &persons)
+        })
         .cloned()
         .collect();
     let mode = *view_mode.read();
@@ -297,6 +347,69 @@ pub fn HomeView(
                 }
             }
             div { style: "display: flex; gap: 12px; align-items: flex-start;",
+                if show_sidebar {
+                    div {
+                        style: "width: 220px; flex: none; border: 1px solid #999; padding: 10px; box-sizing: border-box; text-align: left;",
+                        div { style: "display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;",
+                            span { style: "font-weight: bold;", "人物" }
+                            button {
+                                onclick: move |_| on_view_persons.call(()),
+                                "すべて表示"
+                            }
+                        }
+                        for person in sidebar_persons {
+                            {
+                                let is_active = person_filter_now == person.person_id;
+                                let row_style = if is_active {
+                                    "display: flex; align-items: center; gap: 8px; padding: 4px; cursor: pointer; background: #cfe3f5; border: 1px solid #06c;"
+                                } else {
+                                    "display: flex; align-items: center; gap: 8px; padding: 4px; cursor: pointer; border: 1px solid transparent;"
+                                };
+                                let thumb_url = if person.representative_face_id.is_empty() {
+                                    None
+                                } else {
+                                    Some(face_crop_url(
+                                        &person.representative_face_id,
+                                        crop_kind_for(&person.representative_face_id, &display_crops),
+                                    ))
+                                };
+                                let row_id = person.person_id.clone();
+                                let filter_now = person_filter_now.clone();
+                                rsx! {
+                                    div {
+                                        key: "{person.person_id}",
+                                        title: "この人物が映るビデオだけを表示",
+                                        onclick: move |_| {
+                                            if filter_now == row_id {
+                                                person_filter.set(String::new());
+                                            } else {
+                                                person_filter.set(row_id.clone());
+                                            }
+                                        },
+                                        style: "{row_style}",
+                                        match thumb_url {
+                                            Some(url) => rsx! {
+                                                img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                            },
+                                            None => rsx! {
+                                                span { style: "display: inline-block; width: 36px; height: 36px; flex: none;" }
+                                            },
+                                        }
+                                        span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{person.display_name}" }
+                                        span { "{person.video_hashes.len()}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !person_filter_now.is_empty() {
+                            div {
+                                onclick: move |_| person_filter.set(String::new()),
+                                style: "margin-top: 8px; cursor: pointer; color: #06c;",
+                                "人物フィルターをクリア"
+                            }
+                        }
+                    }
+                }
                 div { style: "flex: 1; min-width: 0;",
                     p { "rendering {start}..{end} of {total} (first row {first})" }
                     div {
@@ -553,6 +666,31 @@ mod tests {
         assert!(matches_search(first, "/MUSIC/"));
         assert!(!matches_search(first, "second"));
         assert!(matches_search(&items[1], "second video"));
+    }
+
+    #[test]
+    fn person_filter_predicate_true_false_cases() {
+        let persons = persons_from_payload(&json!({
+            "index": { "persons": [
+                { "personId": "p000001", "name": "Alice", "videoHashes": ["abc123"] },
+                { "personId": "p000002", "name": "", "videoHashes": ["def456", "ghi789"] }
+            ]},
+            "modelMismatch": false
+        }));
+        assert_eq!(persons.len(), 2);
+        // No filter -> everything matches.
+        assert!(matches_person_filter("abc123", "", &persons));
+        assert!(matches_person_filter("anything", "", &persons));
+        // Filtered: only hashes of the selected person match.
+        assert!(matches_person_filter("abc123", "p000001", &persons));
+        assert!(!matches_person_filter("def456", "p000001", &persons));
+        assert!(matches_person_filter("ghi789", "p000002", &persons));
+        assert!(!matches_person_filter("abc123", "p000002", &persons));
+        // Unknown person id -> nothing matches.
+        assert!(!matches_person_filter("abc123", "p999999", &persons));
+        // No persons at all: empty filter matches, active filter doesn't.
+        assert!(matches_person_filter("abc123", "", &[]));
+        assert!(!matches_person_filter("abc123", "p000001", &[]));
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub enum Screen {
     Home,
     Wizard,
     Settings,
+    Persons,
 }
 
 /// Payload of a `show-msg-dialog` core emission: `[title, content, details]`.
@@ -771,6 +772,12 @@ pub fn App() -> Element {
         );
     });
 
+    // Home sidebar "view all" callback: navigate to the Persons
+    // screen (Task 3 placeholder; Task 4 fills the real screen).
+    let on_view_persons = EventHandler::new(move |_: ()| {
+        screen.set(Screen::Persons);
+    });
+
     let screen_now = *screen.read();
     let error_now = error_dialog.read().clone();
     let progress_now = progress_text.read().clone();
@@ -781,6 +788,13 @@ pub fn App() -> Element {
     // Shell theme from buttonSettings.darkMode.toggled: flips the
     // whole window immediately when the settings toggle saves.
     let dark_now = crate::settings::is_dark_mode(&settings_now);
+    // Home persons-sidebar gate
+    // (`buttonSettings.showPersonsSidebar.toggled`, default true
+    // when absent — same pointer shape as `is_dark_mode`).
+    let show_persons_sidebar = settings_now
+        .pointer("/buttonSettings/showPersonsSidebar/toggled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let root_style = if dark_now {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
     } else {
@@ -866,6 +880,10 @@ pub fn App() -> Element {
                     onclick: move |_| screen.set(Screen::Settings),
                     "設定"
                 }
+                button {
+                    onclick: move |_| screen.set(Screen::Persons),
+                    "人物"
+                }
             }
             if !progress_now.is_empty() || importing_now {
                 div { style: "display: flex; align-items: center; gap: 8px;",
@@ -896,7 +914,15 @@ pub fn App() -> Element {
                 match screen_now {
                     Screen::Home => rsx! {
                         div { style: "width: 100%;",
-                            crate::home::HomeView { hub_object: hub_now.clone(), on_open: on_open_item, media_epoch: *media_epoch.read() }
+                            crate::home::HomeView {
+                                hub_object: hub_now.clone(),
+                                on_open: on_open_item,
+                                media_epoch: *media_epoch.read(),
+                                face_index,
+                                person_filter: face_person_filter,
+                                show_persons_sidebar,
+                                on_view_persons,
+                            }
                             p { "status: {status_now}" }
                         }
                     },
@@ -907,6 +933,12 @@ pub fn App() -> Element {
                             progress_text: progress_now.clone(),
                             on_create,
                             on_cancel,
+                        }
+                    },
+                    Screen::Persons => rsx! {
+                        div { style: "width: 100%;",
+                            h2 { "人物" }
+                            p { "人物一覧は準備中です" }
                         }
                     },
                     Screen::Settings => rsx! {
