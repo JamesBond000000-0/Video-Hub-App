@@ -10,8 +10,10 @@
 //! Defaults mirror the Angular wizard (`home.component.ts:263-276`);
 //! when `settings.json` carries `wizardOptions`, those values seed
 //! the wizard instead (per-field, with the Angular defaults filling
-//! any missing field). Persisting edits back into settings is Task
-//! 6's save-on-change: this task only updates the wizard Signal.
+//! any missing field). Persisting edits back into
+//! `settings.wizardOptions` is Task 6's save-on-change effect in
+//! `app.rs` (any change to the wizard Signal is merged and saved);
+//! this module only updates the wizard Signal.
 //!
 //! Submit replicates the Tauri shell wrapper (`src-tauri/src/ipc.rs`
 //! `start-the-import` arm + `with_error_dialog`/`show_error`):
@@ -336,7 +338,8 @@ fn parse_count(text: &str, current: u64) -> u64 {
 }
 
 /// Wizard screen. Edits go straight into the `wizard` Signal owned
-/// by the App (Task 6 persists them into settings on change).
+/// by the App (Task 6's effect in `app.rs` persists them into
+/// settings on change).
 /// Folder selection uses the async rfd folder picker (its own
 /// thread; see `folder_dialog_open` above); choosing a source also
 /// fills the output folder (see `apply_source_chosen`).

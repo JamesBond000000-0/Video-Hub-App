@@ -1,86 +1,29 @@
-//! Phase 2 Task 2 desktop shell: startup wiring (`VhaState` + event
-//! bridge channel supplied as LaunchBuilder contexts), the `vha-media`
+//! Phase 2 desktop shell: startup wiring (`VhaState` + event bridge
+//! channel supplied as LaunchBuilder contexts), the `vha-media`
 //! protocol registration (real handler in `protocol.rs`, Task 3), and
 //! the App frame in `app.rs`.
 //!
-//! The Task 1 close-veto prototype is preserved here/in `app.rs`:
-//! `CloseSnapshot` + `save_marker` below are the snapshot/helpers the
-//! veto handler registered in `app.rs` uses. Task 6/7 replaces them
-//! with real close-state plumbing (`close_state.rs`).
+//! The close-veto snapshot lives in `close_state.rs` (Task 6 pulled
+//! the Task 1 prototype out of this file): `CloseSnapshot` +
+//! `save_marker` there are the snapshot/helpers the veto handler
+//! registered in `app.rs` uses. Task 7 replaces `save_marker` with
+//! core `close_with_save`, driven from the same snapshot.
 
 mod app;
+mod close_state;
 mod home;
 mod protocol;
+mod settings;
 mod sink;
 mod wizard;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use dioxus::prelude::*;
 use vha_core::state::VhaState;
 
-/// Shared close state read by the veto handler. The handler only ever
-/// touches this snapshot, never Dioxus Signals.
-pub(crate) struct CloseSnapshot {
-    pub(crate) dirty: bool,
-    pub(crate) save_dir: PathBuf,
-    pub(crate) last_error: Option<String>,
-}
-
-pub(crate) fn out_root() -> PathBuf {
-    std::env::temp_dir().join("opencode").join("fork-gate-out")
-}
-
-pub(crate) fn good_save_dir() -> PathBuf {
-    out_root()
-}
-
-/// Regular file whose presence makes `broken_save_dir()` uncreatable:
-/// `create_dir_all` fails when a parent component is an existing file.
-fn blocker_file() -> PathBuf {
-    out_root().join("fork-gate-blocker")
-}
-
-pub(crate) fn broken_save_dir() -> PathBuf {
-    blocker_file().join("sub")
-}
-
-pub(crate) fn ensure_blocker_file() {
-    let root = out_root();
-    let _ = std::fs::create_dir_all(&root);
-    let blocker = blocker_file();
-    if !blocker.exists() {
-        let _ = std::fs::write(&blocker, b"fork gate blocker\n");
-    }
-}
-
-/// Minimal prototype save (Task 7 replaces this with the core save path):
-/// create the directory and write the marker the gate trials check for.
-pub(crate) fn save_marker(dir: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let dest = dir.join("spike-state.json");
-    std::fs::write(&dest, "fork-gate-close-save")
-        .map_err(|e| format!("write {}: {e}", dest.display()))
-}
-
-pub(crate) fn snapshot_status(snap: &CloseSnapshot) -> String {
-    match &snap.last_error {
-        Some(e) => format!(
-            "dirty={} save_dir={} close error: {e}",
-            snap.dirty,
-            snap.save_dir.display()
-        ),
-        None => format!(
-            "dirty={} save_dir={}",
-            snap.dirty,
-            snap.save_dir.display()
-        ),
-    }
-}
-
 fn main() {
-    ensure_blocker_file();
+    close_state::ensure_blocker_file();
 
     // Shared core state. Failure before launch is fatal: log and exit
     // nonzero instead of panicking into a blank window.

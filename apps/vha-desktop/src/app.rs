@@ -5,10 +5,12 @@
 //! `use_future` tasks, click handlers) — never from core threads or the
 //! close-veto handler.
 //!
-//! The Task 1 close-veto prototype (snapshot + `set_on_close_handler` +
-//! 200 ms status watcher + dirty/break/fix buttons) is preserved in this
-//! file for now; Task 6/7 replaces it with real close-state plumbing
-//! (`close_state.rs`) and the watcher with event-driven updates.
+//! The close-veto snapshot lives in `close_state.rs` (Task 6 pulled
+//! the Task 1 prototype out of `main.rs` into production shape:
+//! settings + hub snapshot with guarded save-on-change helpers).
+//! The prototype veto save (`save_marker`), the 200 ms status
+//! watcher, and the dirty/break/fix buttons are preserved until
+//! Task 7 swaps the veto save for core `close_with_save`.
 
 use dioxus::desktop::use_window;
 use dioxus::prelude::*;
@@ -16,11 +18,11 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use vha_core::state::VhaState;
 
-use crate::sink::EventReceiverSlot;
-use crate::{
-    CloseSnapshot, broken_save_dir, ensure_blocker_file, good_save_dir, save_marker,
-    snapshot_status,
+use crate::close_state::{
+    CloseSnapshot, broken_save_dir, ensure_blocker_file, good_save_dir, record_hub_mutation,
+    record_hub_opened, save_hub_object, save_marker, save_settings_edit, snapshot_status,
 };
+use crate::sink::EventReceiverSlot;
 
 /// Top-level screens switched by the header nav buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +101,7 @@ fn importing_after_progress(stage: &str, current: bool) -> bool {
 /// Route one core emission into the shell Signals. Called only from the
 /// `use_future` recv loop in the App (Dioxus runtime). Unknown channels
 /// are logged and dropped (later tasks extend this routing).
+#[allow(clippy::too_many_arguments)]
 fn handle_event(
     channel: &str,
     args: Vec<Value>,
@@ -111,6 +114,8 @@ fn handle_event(
     mut importing: Signal<bool>,
     mut screen: Signal<Screen>,
     mut media_epoch: Signal<u64>,
+    state: &Arc<VhaState>,
+    snapshot: &Arc<Mutex<CloseSnapshot>>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -169,10 +174,43 @@ fn handle_event(
         // header button) for the whole extraction.
         "final-object-returning" => {
             let path = arg_text(&args, 1);
-            hub_object.set(args.into_iter().next());
+            let hub_value = args.into_iter().next();
+            let hub_name = hub_value
+                .as_ref()
+                .and_then(|hub| hub.get("hubName"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            record_hub_opened(snapshot, hub_value.clone(), &path);
+            hub_object.set(hub_value);
             if !path.is_empty() {
                 hub_path.set(path.clone());
                 status_note.set(format!("hub opened: {path}"));
+                // appState hub-pointer upkeep (save-on-change):
+                // record currentVhaFile/hubName in settings.json the
+                // moment a hub opens/creates, exactly like Angular
+                // (home.component.ts:779-783). Core's close-save
+                // falls back to currentVhaFile when its in-memory
+                // current hub is unset. Idempotent: the guarded
+                // helper skips the write when nothing changed, and
+                // a blocked/failed save only notes the status —
+                // opening the hub itself already succeeded. This is
+                // local routing only; core never emits a
+                // settings-returning for this write, so no loop.
+                match save_settings_edit(snapshot, &state.settings_file(), |s| {
+                    crate::settings::merge_hub_pointer(s, &path, &hub_name)
+                }) {
+                    Ok(merged) => {
+                        if *settings.read() != merged {
+                            settings.set(merged);
+                        }
+                    }
+                    Err(error) => {
+                        status_note.set(format!(
+                            "hub opened: {path} (settings hub pointer not saved: {error})"
+                        ));
+                    }
+                }
             }
             screen.set(Screen::Home);
         }
@@ -202,7 +240,13 @@ fn handle_event(
             if let Some(element) = args.into_iter().next() {
                 let mut hub_guard = hub_object.write();
                 if let Some(hub) = hub_guard.as_mut() {
-                    append_media_element(hub, element);
+                    if append_media_element(hub, element) {
+                        // Mirror the accumulation into the close
+                        // snapshot (no save: core writes the .vha2
+                        // later) so Task 7's close-save sees every
+                        // scanned element.
+                        record_hub_mutation(snapshot, hub);
+                    }
                 }
             }
         }
@@ -216,9 +260,14 @@ fn handle_event(
             }));
         }
         // args: [settingsObject, locale]; the settings object replaces
-        // the startup-loaded settings Signal.
+        // the startup-loaded settings Signal (and its snapshot mirror).
+        // Nothing in core emits this for the shell's own local saves,
+        // so there is no save loop.
         "settings-returning" => {
             if let Some(value) = args.into_iter().next() {
+                if let Ok(mut snap) = snapshot.lock() {
+                    snap.settings = value.clone();
+                }
                 settings.set(value);
             }
         }
@@ -239,6 +288,7 @@ fn handle_event(
 /// for the shell and keeps the visible-but-unsaved increment noted
 /// in the status line (no revert, to stay faithful to Angular's
 /// dirty-marking visibility).
+#[allow(clippy::too_many_arguments)]
 fn open_hub_item(
     image_index: usize,
     mut hub_object: Signal<Option<Value>>,
@@ -247,6 +297,7 @@ fn open_hub_item(
     mut error_dialog: Signal<Option<ErrorDialog>>,
     mut status_note: Signal<String>,
     sink: &Arc<dyn vha_core::EventSink>,
+    snapshot: &Arc<Mutex<CloseSnapshot>>,
 ) {
     let Some(hub) = hub_object.read().clone() else {
         return;
@@ -280,10 +331,12 @@ fn open_hub_item(
 
     let path_now = hub_path.read().clone();
     if path_now.is_empty() {
+        record_hub_mutation(snapshot, &updated);
         status_note.set("open: no hub path recorded; increment not saved".to_string());
-    } else if let Err(error) =
-        vha_core::hub::save(std::path::Path::new(&path_now), &updated)
-    {
+    } else if let Err(error) = save_hub_object(snapshot, &updated) {
+        // The helper already recorded the mutated hub in the
+        // snapshot with dirty=true, so the visible-but-unsaved
+        // increment stays retryable at close (Task 7).
         error_dialog.set(Some(ErrorDialog {
             title: "Error".to_string(),
             content: "ハブへの変更を保存できませんでした".to_string(),
@@ -345,21 +398,25 @@ pub fn App() -> Element {
 
     // Startup settings load (once): core `settings::load` of the file
     // `VhaState` resolved. Missing file => default empty object; load
-    // error => empty object + status note. Task 5 (wizard defaults) and
-    // Task 6 (settings editing) consume this Signal.
+    // error => empty object + status note + the load-failed flag that
+    // blocks every later settings save (the fallback must never
+    // overwrite a malformed-but-real settings.json).
     let state_for_load = state.clone();
     let initial = use_hook(move || {
         state_for_load.mark_frontend_ready();
         match vha_core::settings::load(&state_for_load.settings_file()) {
-            Ok(Some(value)) => (value, None),
-            Ok(None) => (serde_json::json!({}), None),
+            Ok(Some(value)) => (value, None, false, None),
+            Ok(None) => (serde_json::json!({}), None, false, None),
             Err(error) => (
                 serde_json::json!({}),
                 Some(format!("settings load failed: {error}")),
+                true,
+                Some(error),
             ),
         }
     });
-    let (initial_settings, initial_note) = initial.clone();
+    let (initial_settings, initial_note, initial_load_failed, initial_load_error) =
+        initial.clone();
 
     let mut screen = use_signal(|| Screen::Home);
     let mut error_dialog = use_signal(|| None::<ErrorDialog>);
@@ -367,12 +424,30 @@ pub fn App() -> Element {
     let hub_object = use_signal(|| None::<Value>);
     let hub_path = use_signal(String::new);
     let wizard_seed = initial_settings.clone();
-    let settings = use_signal(|| initial_settings);
+    let settings = use_signal(|| initial_settings.clone());
+    let settings_load_failed = use_signal(|| initial_load_failed);
+    let settings_load_error =
+        use_signal(|| initial_load_error.clone().unwrap_or_default());
+    // Close snapshot, created before the event loop so bridge
+    // routing can mirror hub/settings changes into it. Seeded with
+    // the startup-loaded settings + load-failed flag.
+    let snapshot = use_hook(|| {
+        Arc::new(Mutex::new(CloseSnapshot::new(
+            initial_settings.clone(),
+            initial_load_failed,
+        )))
+    });
     // Wizard form state, seeded from the restored settings'
     // wizardOptions when present (Angular defaults otherwise).
-    // Edits update this Signal here; Task 6 persists them into
-    // settings on change (seam: write wizardOptions back here).
-    let wizard_options = use_signal(|| crate::wizard::WizardOptions::from_settings(&wizard_seed));
+    // Edits update this Signal; the persistence effect below writes
+    // them back into settings.wizardOptions on change.
+    let initial_wizard = crate::wizard::WizardOptions::from_settings(&wizard_seed);
+    let wizard_options = use_signal(|| initial_wizard.clone());
+    // Last wizard value known to be reflected in settings; the
+    // persistence effect compares against it so startup (seeded ==
+    // persisted) performs no write and settings-screen edits (which
+    // persist first, then mirror into this Signal) do not double-save.
+    let last_wizard_persisted = use_signal(|| initial_wizard.clone());
     // True while a wizard submit is in flight. Reset by the bridge
     // on final-object-returning / please-fix-hub-name, by the submit
     // closure on Err, and by the cancel closure.
@@ -389,8 +464,12 @@ pub fn App() -> Element {
     // routes each event into Signals. This runs in the Dioxus runtime
     // (use_future), so Signal writes here are safe.
     let event_rx_slot = rx_slot.clone();
+    let state_for_events = state.clone();
+    let snapshot_for_events = snapshot.clone();
     use_future(move || {
         let event_rx_slot = event_rx_slot.clone();
+        let state_for_events = state_for_events.clone();
+        let snapshot_for_events = snapshot_for_events.clone();
         async move {
             let receiver = event_rx_slot.lock().unwrap().take();
             if let Some(mut rx) = receiver {
@@ -407,20 +486,50 @@ pub fn App() -> Element {
                         importing,
                         screen,
                         media_epoch,
+                        &state_for_events,
+                        &snapshot_for_events,
                     );
                 }
             }
         }
     });
 
-    // --- Task 1 close-veto prototype (preserved; see module doc) ---
-    let snapshot = use_hook(|| {
-        Arc::new(Mutex::new(CloseSnapshot {
-            dirty: false,
-            save_dir: good_save_dir(),
-            last_error: None,
-        }))
+    // Wizard -> settings persistence (Task 6 seam): any change to
+    // the wizard form Signal is merged into settings.wizardOptions
+    // and saved immediately, even before a hub is created (Angular
+    // persists wizardOptions in settings.json). The equality guards
+    // (vs `last_wizard_persisted` and inside `save_settings_edit`)
+    // make startup and settings-screen-originated wizard writes
+    // no-ops, so there is exactly one save per change and no loop.
+    let state_for_wizard_save = state.clone();
+    let snapshot_for_wizard_save = snapshot.clone();
+    let wizard_for_effect = wizard_options;
+    let mut last_for_effect = last_wizard_persisted;
+    let mut settings_for_effect = settings;
+    let mut status_for_effect = status_note;
+    use_effect(move || {
+        let wizard_now = wizard_for_effect.read().clone();
+        if wizard_now == *last_for_effect.read() {
+            return;
+        }
+        match save_settings_edit(
+            &snapshot_for_wizard_save,
+            &state_for_wizard_save.settings_file(),
+            |s| crate::settings::merge_wizard_options(s, &wizard_now),
+        ) {
+            Ok(merged) => {
+                last_for_effect.set(wizard_now);
+                if *settings_for_effect.read() != merged {
+                    settings_for_effect.set(merged);
+                }
+            }
+            Err(error) => {
+                status_for_effect.set(format!("wizard settings not saved: {error}"));
+            }
+        }
     });
+
+    // --- Task 1 close-veto prototype (preserved; see module doc) ---
     let desktop = use_window();
 
     // Register the close-veto handler once. It captures an Arc clone of
@@ -505,6 +614,7 @@ pub fn App() -> Element {
 
     // Open-item callback for the Home grid/details Play button.
     let open_sink = sink.clone();
+    let open_snapshot = snapshot.clone();
     let on_open_item = EventHandler::new(move |image_index: usize| {
         open_hub_item(
             image_index,
@@ -514,6 +624,7 @@ pub fn App() -> Element {
             error_dialog,
             status_note,
             &open_sink,
+            &open_snapshot,
         );
     });
 
@@ -528,14 +639,17 @@ pub fn App() -> Element {
     let hub_now = hub_object.read().clone();
     let importing_now = *importing.read();
     let settings_now = settings.read().clone();
-    let settings_keys = settings_now.as_object().map(|map| map.len());
-    let settings_label = match settings_keys {
-        Some(count) => format!("settings loaded: {count} keys"),
-        None => "settings loaded: (non-object)".to_string(),
+    // Shell theme from buttonSettings.darkMode.toggled: flips the
+    // whole window immediately when the settings toggle saves.
+    let dark_now = crate::settings::is_dark_mode(&settings_now);
+    let root_style = if dark_now {
+        "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
+    } else {
+        "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #ffffff; color: #111111;"
     };
 
     rsx! {
-        div { style: "font-family: sans-serif; padding: 12px;",
+        div { style: "{root_style}",
             header { style: "display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #888; padding-bottom: 8px;",
                 span { style: "font-size: 20px; font-weight: bold;", "Video Hub App 3" }
                 button {
@@ -670,9 +784,16 @@ pub fn App() -> Element {
                         }
                     },
                     Screen::Settings => rsx! {
-                        div {
-                            p { "設定画面（プレースホルダー）" }
-                            p { "{settings_label}" }
+                        crate::settings::SettingsView {
+                            settings,
+                            wizard: wizard_options,
+                            hub_object,
+                            load_failed: *settings_load_failed.read(),
+                            load_error: settings_load_error.read().clone(),
+                            state: crate::settings::SharedState(state.clone()),
+                            snapshot: crate::settings::SharedSnapshot(snapshot.clone()),
+                            error_dialog,
+                            status_note,
                         }
                     },
                 }
