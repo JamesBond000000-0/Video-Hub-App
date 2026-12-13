@@ -287,6 +287,15 @@ pub(crate) fn flush_previous_hub_before_open(
 ///   its single error dialog emission, and sets `allow_quit` on
 ///   success. The `{}` fallback settings are never written.
 ///
+/// In both branches, `dirty` without a recorded hub object or hub
+/// path fails closed (veto): delegating would save settings only
+/// and clear `dirty` over unsaved changes (core skips the hub save
+/// for a null arg1, and the load-failed path has no object to
+/// write). The normal branch vetoes before delegating — settings
+/// are not rewritten — emitting exactly one dialog in core's
+/// failure shape; the load-failed branch reaches the same shape
+/// through its failure arm below.
+///
 /// On success `dirty` clears (and `last_error`); on failure
 /// `dirty` stays set and `last_error` records the error so a later
 /// close attempt retries the same snapshot contents. The snapshot
@@ -318,9 +327,15 @@ pub(crate) fn run_close_save(
         let result: Result<(), String> = match (snap.hub_object.clone(), snap.hub_path.clone()) {
             (Some(hub), Some(path)) => vha_core::hub::save(&path, &hub),
             (Some(_), None) => Err("Cannot determine which hub file to save".to_string()),
-            // Dirty without a hub object cannot arise from the
-            // production mutation paths; there is nothing to save.
-            (None, _) => Ok(()),
+            // Fail closed while dirty: with no recorded hub object
+            // there is nothing identifiable to save, so veto via the
+            // same single-dialog failure below rather than reporting
+            // success and clearing `dirty` over unsaved changes.
+            (None, _) => Err(
+                "Cannot determine which hub object to save: unsaved changes have no recorded \
+                 hub object"
+                    .to_string(),
+            ),
         };
         return match result {
             Ok(()) => {
@@ -342,7 +357,44 @@ pub(crate) fn run_close_save(
         };
     }
 
-    let hub_arg = snap.hub_object.clone().unwrap_or(Value::Null);
+    // Fail closed while dirty: core's `close_with_save` skips the
+    // hub save entirely when arg1 is null, so delegating a dirty
+    // snapshot with no recorded hub object (or no recorded hub
+    // path) would save settings only, report success, and clear
+    // `dirty` below — quitting with unsaved changes. Veto before
+    // delegating instead, mirroring core's pre-save steps and its
+    // single-dialog failure shape, without rewriting settings.
+    // `dirty` stays set so a later close attempt retries once a
+    // hub object/path is recorded.
+    let hub_missing_error: Option<String> = match (&snap.hub_object, &snap.hub_path) {
+        (Some(_), Some(_)) => None,
+        (None, _) => Some(
+            "Cannot determine which hub object to save: unsaved changes have no recorded hub \
+             object"
+                .to_string(),
+        ),
+        (Some(_), None) => Some("Cannot determine which hub file to save".to_string()),
+    };
+    if let Some(error) = hub_missing_error {
+        state.cancel_background_work();
+        sink.emit(
+            "import-progress-update",
+            vec![Value::from(1), Value::from(1), Value::String("done".to_string())],
+        );
+        emit_error_dialog(
+            state,
+            sink,
+            "Changes could not be saved. The app will stay open.",
+            &error,
+        );
+        snap.last_error = Some(error);
+        return false;
+    }
+
+    let hub_arg = snap
+        .hub_object
+        .clone()
+        .expect("hub object presence checked above");
     let args = vec![snap.settings.clone(), hub_arg];
     match vha_core::handlers::close_with_save(state, sink, assets.as_ref(), args) {
         Ok(()) => {
@@ -773,6 +825,159 @@ mod tests {
             dialogs[0][1],
             Value::String("Changes could not be saved. The app will stay open.".to_string())
         );
+        assert!(!state.ready_to_quit());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- close_save fail-closed while dirty without hub ---
+    // Dirty with no recorded hub object/path must veto in BOTH
+    // branches: never a settings-only save that clears `dirty`
+    // over unsaved changes, and never a rewritten settings file.
+
+    #[test]
+    fn close_save_dirty_without_hub_object_vetoes_without_rewriting_settings() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-no-hub-object");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        // Distinctive spacing: any core rewrite would normalize
+        // these bytes, so byte equality proves no write happened.
+        let original = b"{ \"appState\" : { \"language\" : \"ja\" } }".to_vec();
+        std::fs::write(state.settings_file(), &original).unwrap();
+        let hub_path = dir.join("demo.vha2");
+        let snap = snapshot_with(json!({ "appState": { "language": "ja" } }), false);
+        {
+            let mut guard = snap.lock().unwrap();
+            guard.dirty = true;
+            guard.hub_path = Some(hub_path.clone());
+        }
+
+        assert!(!run_close_save(&snap, &state, &sink, &assets));
+
+        assert_eq!(std::fs::read(state.settings_file()).unwrap(), original);
+        assert!(
+            !hub_path.exists(),
+            "no hub file may be written without a hub object"
+        );
+        let guard = snap.lock().unwrap();
+        assert!(guard.dirty, "dirty must be retained on veto");
+        assert!(guard.hub_object.is_none());
+        let error = guard.last_error.clone().expect("last_error recorded");
+        drop(guard);
+        let dialogs = dialogs(&rec);
+        assert_eq!(dialogs.len(), 1, "exactly one dialog: {dialogs:?}");
+        assert_eq!(
+            dialogs[0][1],
+            Value::String("Changes could not be saved. The app will stay open.".to_string())
+        );
+        assert_eq!(dialogs[0][2], Value::String(error));
+        assert!(!state.ready_to_quit());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_save_dirty_without_hub_path_vetoes_without_rewriting_settings() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-no-hub-path");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        let original = b"{ \"appState\" : { \"language\" : \"ja\" } }".to_vec();
+        std::fs::write(state.settings_file(), &original).unwrap();
+        let snap = snapshot_with(json!({ "appState": { "language": "ja" } }), false);
+        // Object recorded + dirty, but no path ever recorded.
+        record_hub_mutation(&snap, &mutated_hub());
+        assert!(snap.lock().unwrap().hub_path.is_none());
+
+        assert!(!run_close_save(&snap, &state, &sink, &assets));
+
+        assert_eq!(std::fs::read(state.settings_file()).unwrap(), original);
+        let guard = snap.lock().unwrap();
+        assert!(guard.dirty, "dirty must be retained on veto");
+        assert_eq!(guard.hub_object, Some(mutated_hub()));
+        let error = guard.last_error.clone().expect("last_error recorded");
+        drop(guard);
+        let dialogs = dialogs(&rec);
+        assert_eq!(dialogs.len(), 1, "exactly one dialog: {dialogs:?}");
+        assert_eq!(
+            dialogs[0][1],
+            Value::String("Changes could not be saved. The app will stay open.".to_string())
+        );
+        assert_eq!(dialogs[0][2], Value::String(error));
+        assert!(!state.ready_to_quit());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_save_load_failed_without_hub_object_vetoes_and_keeps_settings() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-load-failed-no-hub-object");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        let original = b"{ malformed json".to_vec();
+        std::fs::write(state.settings_file(), &original).unwrap();
+        let hub_path = dir.join("demo.vha2");
+        let snap = snapshot_with(json!({}), true);
+        {
+            let mut guard = snap.lock().unwrap();
+            guard.dirty = true;
+            guard.hub_path = Some(hub_path.clone());
+        }
+
+        assert!(!run_close_save(&snap, &state, &sink, &assets));
+
+        assert_eq!(std::fs::read(state.settings_file()).unwrap(), original);
+        assert!(
+            !hub_path.exists(),
+            "no hub file may be written without a hub object"
+        );
+        let guard = snap.lock().unwrap();
+        assert!(guard.dirty, "dirty must be retained on veto");
+        assert!(guard.hub_object.is_none());
+        let error = guard.last_error.clone().expect("last_error recorded");
+        drop(guard);
+        let dialogs = dialogs(&rec);
+        assert_eq!(dialogs.len(), 1, "exactly one dialog: {dialogs:?}");
+        assert_eq!(
+            dialogs[0][1],
+            Value::String("Changes could not be saved. The app will stay open.".to_string())
+        );
+        assert_eq!(dialogs[0][2], Value::String(error));
+        assert!(!state.ready_to_quit());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_save_load_failed_without_hub_path_vetoes_and_keeps_settings() {
+        let _lock = portable_state_guard();
+        let dir = temp_dir("close-load-failed-no-hub-path");
+        let state = portable_state(&dir);
+        let (rec, sink) = recording();
+        let assets: Arc<dyn vha_core::AssetAccess> = Arc::new(OkAssets);
+        let original = b"{ malformed json".to_vec();
+        std::fs::write(state.settings_file(), &original).unwrap();
+        let snap = snapshot_with(json!({}), true);
+        // Object recorded + dirty, but no path ever recorded.
+        record_hub_mutation(&snap, &mutated_hub());
+        assert!(snap.lock().unwrap().hub_path.is_none());
+
+        assert!(!run_close_save(&snap, &state, &sink, &assets));
+
+        assert_eq!(std::fs::read(state.settings_file()).unwrap(), original);
+        let guard = snap.lock().unwrap();
+        assert!(guard.dirty, "dirty must be retained on veto");
+        assert_eq!(guard.hub_object, Some(mutated_hub()));
+        let error = guard.last_error.clone().expect("last_error recorded");
+        drop(guard);
+        let dialogs = dialogs(&rec);
+        assert_eq!(dialogs.len(), 1, "exactly one dialog: {dialogs:?}");
+        assert_eq!(
+            dialogs[0][1],
+            Value::String("Changes could not be saved. The app will stay open.".to_string())
+        );
+        assert_eq!(dialogs[0][2], Value::String(error));
         assert!(!state.ready_to_quit());
         let _ = std::fs::remove_dir_all(&dir);
     }

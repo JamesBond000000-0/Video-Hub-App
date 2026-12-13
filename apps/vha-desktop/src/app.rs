@@ -701,12 +701,8 @@ pub fn App() -> Element {
                         let assets_for_open = assets.clone();
                         let snapshot_for_open = snapshot.clone();
                         spawn(async move {
-                            let mut dialog = rfd::AsyncFileDialog::new()
+                            let dialog = rfd::AsyncFileDialog::new()
                                 .add_filter("Video Hub", &["vha2"]);
-                            let hub_dir = std::env::temp_dir().join("dioxus-spike-hub");
-                            if hub_dir.is_dir() {
-                                dialog = dialog.set_directory(hub_dir);
-                            }
                             let picked = dialog.pick_file().await;
                             hub_dialog_open.set(false);
                             if let Some(handle) = picked {

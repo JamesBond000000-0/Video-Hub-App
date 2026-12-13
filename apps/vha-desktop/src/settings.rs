@@ -135,18 +135,36 @@ pub fn merge_hub_pointer(settings: &mut Value, hub_path: &str, hub_name: &str) {
     set_app_state_str(settings, "hubName", hub_name);
 }
 
-/// Replace `wizardOptions` with the wizard form state (the
-/// `build_payload` shape is exactly the persisted wizardOptions
-/// shape, clamped/snapped). All other settings keys are preserved.
-/// This is the same source the wizard seeds from at startup.
+/// Merge the wizard form state into `wizardOptions` field-wise
+/// (the `build_payload` shape is exactly the persisted
+/// wizardOptions shape, clamped/snapped): only the payload's
+/// managed keys are inserted/overwritten, so any key already in
+/// `wizardOptions` that this build does not model survives
+/// verbatim — unlike a wholesale replace, which would silently
+/// drop it on the first wizard keystroke. When `wizardOptions`
+/// is absent or not an object it falls back to setting the
+/// payload object. All other settings keys are preserved. This
+/// is the same source the wizard seeds from at startup.
 pub fn merge_wizard_options(settings: &mut Value, wizard: &WizardOptions) {
-    let object = if settings.is_object() {
-        settings.as_object_mut().expect("is_object checked")
-    } else {
+    if !settings.is_object() {
         *settings = json!({});
-        settings.as_object_mut().expect("object just created")
-    };
-    object.insert("wizardOptions".to_string(), wizard.build_payload());
+    }
+    let payload = wizard.build_payload();
+    let object = settings.as_object_mut().expect("object ensured above");
+    let existing = object
+        .entry("wizardOptions".to_string())
+        .or_insert_with(|| json!({}));
+    if existing.is_object() {
+        if let Some(payload_object) = payload.as_object() {
+            let existing_object =
+                existing.as_object_mut().expect("is_object checked above");
+            for (key, value) in payload_object {
+                existing_object.insert(key.clone(), value.clone());
+            }
+            return;
+        }
+    }
+    *existing = payload;
 }
 
 fn wizard_child(settings: &mut Value) -> &mut Map<String, Value> {
@@ -959,6 +977,52 @@ mod tests {
         assert_eq!(out["wizardOptions"]["ssConstant"], json!(8));
         assert_eq!(out["wizardOptions"]["screenshotSizeForImport"], json!(288));
         assert_eq!(out["wizardOptions"]["isFixedNumberOfScreenshots"], json!(true));
+    }
+
+    #[test]
+    fn merge_wizard_options_preserves_unknown_keys_and_updates_managed() {
+        // Keys this build does not model (including nested unknown
+        // structures) must survive a merge unchanged while the
+        // payload's managed keys are inserted/overwritten.
+        let unknown_nested = json!({ "nested": [1, { "x": true }, "keep"] });
+        let mut settings = json!({
+            "appState": { "language": "ja" },
+            "wizardOptions": {
+                "ssConstant": 8,
+                "futureUnknownKey": unknown_nested.clone(),
+                "anotherUnknown": "keep-me"
+            }
+        });
+        let mut wizard = WizardOptions::from_settings(&settings);
+        wizard.ss_constant = 12;
+        merge_wizard_options(&mut settings, &wizard);
+
+        assert_eq!(
+            settings["wizardOptions"]["futureUnknownKey"],
+            unknown_nested,
+            "unknown nested structure must survive verbatim"
+        );
+        assert_eq!(
+            settings["wizardOptions"]["anotherUnknown"],
+            json!("keep-me")
+        );
+        // Managed keys updated/filled from the payload.
+        assert_eq!(settings["wizardOptions"]["ssConstant"], json!(12));
+        assert_eq!(
+            settings["wizardOptions"]["screenshotSizeForImport"],
+            json!(288)
+        );
+        assert_eq!(settings["appState"]["language"], json!("ja"));
+
+        // Non-object existing wizardOptions falls back to the
+        // payload object wholesale.
+        let mut non_object = json!({ "wizardOptions": "legacy-string" });
+        merge_wizard_options(&mut non_object, &WizardOptions::default());
+        assert_eq!(non_object["wizardOptions"]["ssConstant"], json!(10));
+        assert_eq!(
+            non_object["wizardOptions"]["isFixedNumberOfScreenshots"],
+            json!(true)
+        );
     }
 
     #[test]
