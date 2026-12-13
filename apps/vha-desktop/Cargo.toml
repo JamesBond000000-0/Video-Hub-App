@@ -1,0 +1,19 @@
+[package]
+name = "vha-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dioxus = { version = "0.7.10", features = ["desktop"] }
+tokio = { version = "1", features = ["rt", "time"] }
+
+# Phase 2 Task 1 (fork gate): this app is its own workspace root (excluded
+# from the root workspace in ../../Cargo.toml) because dioxus-desktop
+# 0.7.10's wry 0.53.5 pins webkit2gtk =2.0.1 while the root workspace's
+# Tauri stack needs incompatible webkit2gtk versions; a single unified
+# lockfile cannot resolve both (same reason tools/dioxus-spike is
+# excluded). The vendored close-veto fork is patched in here.
+[workspace]
+
+[patch.crates-io]
+dioxus-desktop = { path = "../../third_party/dioxus-desktop" }
