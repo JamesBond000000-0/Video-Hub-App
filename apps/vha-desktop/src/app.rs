@@ -123,6 +123,13 @@ fn handle_event(
     mut media_epoch: Signal<u64>,
     state: &Arc<VhaState>,
     snapshot: &Arc<Mutex<CloseSnapshot>>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    mut face_index: Signal<Value>,
+    mut face_model_status: Signal<Value>,
+    mut face_person_filter: Signal<String>,
+    mut face_faces: Signal<Value>,
+    mut face_faces_person: Signal<String>,
+    mut face_download: Signal<Value>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -219,6 +226,23 @@ fn handle_event(
                     }
                 }
             }
+            // Face state is hub-scoped: clear every face Signal (and
+            // the App-owned person filter) so a stale payload from
+            // the previous hub can never resurrect its persons, then
+            // request the new hub's index + model status through the
+            // sink (loopback; dispatched to the core handlers by the
+            // face-get-* arms below, mirroring Tauri's ipc.rs
+            // channel mapping). The replies arrive afterwards on
+            // face-index-returning / face-model-status-returning and
+            // repopulate the Signals.
+            face_index.set(Value::Null);
+            face_model_status.set(Value::Null);
+            face_faces.set(Value::Null);
+            face_faces_person.set(String::new());
+            face_download.set(Value::Null);
+            face_person_filter.set(String::new());
+            sink.emit("face-get-index", vec![]);
+            sink.emit("face-get-model-status", vec![]);
             screen.set(Screen::Home);
         }
         // Core emits this (no args) when the wizard hub name already
@@ -295,6 +319,51 @@ fn handle_event(
                 }
                 settings.set(value);
             }
+        }
+        // args: [payload]; the last slim face-index payload wins.
+        // The detected-faces viewer cache (face_faces) is
+        // deliberately NOT cleared here (spec amendment): indices
+        // refresh it via face-person-faces-returning, which core
+        // emits after the index (e.g. face-set-face-excluded).
+        "face-index-returning" => {
+            face_index.set(args.into_iter().next().unwrap_or(Value::Null));
+        }
+        // args: [status]
+        "face-model-status-returning" => {
+            face_model_status.set(args.into_iter().next().unwrap_or(Value::Null));
+        }
+        // args: [personId, faces[]]
+        "face-person-faces-returning" => {
+            let person_id = arg_text(&args, 0);
+            let faces = args.into_iter().nth(1).unwrap_or(Value::Null);
+            face_faces_person.set(person_id);
+            face_faces.set(faces);
+        }
+        // args: [progress]
+        "face-download-progress" => {
+            face_download.set(args.into_iter().next().unwrap_or(Value::Null));
+        }
+        // Core notifies a completed scan (face_infer worker) with no
+        // args; re-request the index through the sink like Angular's
+        // FaceService handler.
+        "face-index-updated" => {
+            sink.emit("face-get-index", vec![]);
+        }
+        // Sink loopback dispatch for face requests: the desktop has
+        // no IPC dispatcher distinct from this recv loop (unlike
+        // Tauri's ipc_send), so UI-side requests emitted through the
+        // sink land here and are forwarded to the core handlers
+        // with the same (state, sink) shape — verified in
+        // handlers.rs: face_get_index(state, sink) and
+        // face_model_status(state, sink) take no args. Their replies
+        // re-enter above as *-returning channels. Errors here only
+        // mean no reply is queued; the cleared/previous Signals
+        // stand.
+        "face-get-index" => {
+            let _ = vha_core::handlers::face_get_index(state, sink);
+        }
+        "face-get-model-status" => {
+            let _ = vha_core::handlers::face_model_status(state, sink);
         }
         other => {
             eprintln!("vha-desktop: unhandled event channel '{other}' (dropped)");
@@ -483,6 +552,19 @@ pub fn App() -> Element {
     // Bumped when a scan reports "done"; HomeView keys its media
     // elements by this so post-import thumbnails re-request.
     let media_epoch = use_signal(|| 0u64);
+    // Face Signals (Phase 3 Slice 2): last core payloads, owned by
+    // the App shell and routed only here in handle_event.
+    // face_index / face_model_status / face_download start Null
+    // (unknown until the first reply); face_person_filter is the
+    // App-owned Home/Persons filter (empty = no filter, survives
+    // screen switches, cleared on hub open); face_faces +
+    // face_faces_person are the detected-faces viewer cache.
+    let face_index = use_signal(|| Value::Null);
+    let face_model_status = use_signal(|| Value::Null);
+    let face_person_filter = use_signal(String::new);
+    let face_faces = use_signal(|| Value::Null);
+    let face_faces_person = use_signal(String::new);
+    let face_download = use_signal(|| Value::Null);
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
 
     // Event bridge recv loop: drains the channel in emission order and
@@ -491,10 +573,12 @@ pub fn App() -> Element {
     let event_rx_slot = rx_slot.clone();
     let state_for_events = state.clone();
     let snapshot_for_events = snapshot.clone();
+    let sink_for_events = sink.clone();
     use_future(move || {
         let event_rx_slot = event_rx_slot.clone();
         let state_for_events = state_for_events.clone();
         let snapshot_for_events = snapshot_for_events.clone();
+        let sink_for_events = sink_for_events.clone();
         async move {
             let receiver = event_rx_slot.lock().unwrap().take();
             if let Some(mut rx) = receiver {
@@ -513,6 +597,13 @@ pub fn App() -> Element {
                         media_epoch,
                         &state_for_events,
                         &snapshot_for_events,
+                        &sink_for_events,
+                        face_index,
+                        face_model_status,
+                        face_person_filter,
+                        face_faces,
+                        face_faces_person,
+                        face_download,
                     );
                 }
             }
