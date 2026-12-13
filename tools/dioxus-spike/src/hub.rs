@@ -112,6 +112,58 @@ pub fn resolve_media(asset_dir: &Path, kind: &str, hash: &str) -> Result<PathBuf
     Ok(candidate)
 }
 
+/// Split a `spikemedia` request URI into media segments.
+///
+/// Accepts both URL shapes wry surfaces:
+/// - Windows/WebView2: `http://spikemedia.<kind>/<file>` — the kind arrives
+///   in the host suffix (host is `spikemedia.<kind>`), so `spikemedia` is
+///   dropped and the remaining host parts become leading segments.
+/// - Normal: `spikemedia://<kind>/<file>` — the kind is the host itself.
+///
+/// Path parts follow, with empty parts (leading/trailing/duplicate `/`)
+/// dropped. Segments are kept verbatim: percent-escapes are never decoded
+/// here, so an encoded traversal (`%2e%2e%2f...`) reaches
+/// [`resolve_hub_media`] still encoded and is rejected by the hash charset
+/// check in [`resolve_media`].
+pub fn parse_media_segments(host: Option<&str>, path: &str) -> Vec<String> {
+    let mut segments: Vec<String> = Vec::new();
+    if let Some(host) = host {
+        for part in host.split('.') {
+            if part != "spikemedia" && !part.is_empty() {
+                segments.push(part.to_string());
+            }
+        }
+    }
+    segments.extend(
+        path.trim_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string()),
+    );
+    segments
+}
+
+/// Resolve hub-media `segments` (`[<kind>, "<hash>.jpg"]`) under `asset_dir`
+/// to `<asset_dir>/<kind>/<hash>.jpg`.
+///
+/// Single entry point for the production hub-media path: requires exactly
+/// 2 segments, an allowlisted kind, and a `.jpg` extension, then delegates
+/// hash validation and lexical + canonical (junction/symlink) containment
+/// to [`resolve_media`]. Segments are not percent-decoded.
+pub fn resolve_hub_media(asset_dir: &Path, segments: &[String]) -> Result<PathBuf, String> {
+    if segments.len() != 2 {
+        return Err(format!("expected 2 media segments, got {}", segments.len()));
+    }
+    let kind = segments[0].as_str();
+    if !matches!(kind, "thumbnails" | "filmstrips" | "clips" | "previews") {
+        return Err(format!("unknown media kind: {kind}"));
+    }
+    let Some(hash) = segments[1].strip_suffix(".jpg") else {
+        return Err("expected .jpg".to_string());
+    };
+    resolve_media(asset_dir, kind, hash)
+}
+
 fn is_safe_hub_name(name: &str) -> bool {
     if name.is_empty() || name == "." || name == ".." {
         return false;
@@ -209,5 +261,49 @@ mod tests {
         let asset_dir = PathBuf::from(r"C:\example\vha-test");
         let result = resolve_media(&asset_dir, "thumbnails", "../settings");
         assert!(result.is_err(), "traversal hash must be rejected: {result:?}");
+    }
+
+    #[test]
+    fn parse_media_segments_accepts_both_url_forms() {
+        // Windows/WebView2 form: http://spikemedia.thumbnails/<hash>.jpg
+        // surfaces as host="spikemedia.thumbnails", path="/<hash>.jpg".
+        let windows_form = parse_media_segments(Some("spikemedia.thumbnails"), "/abc123.jpg");
+        // Normal form: spikemedia://thumbnails/<hash>.jpg surfaces as
+        // host="thumbnails", path="/<hash>.jpg".
+        let normal_form = parse_media_segments(Some("thumbnails"), "/abc123.jpg");
+        let expected = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+        assert_eq!(windows_form, expected);
+        assert_eq!(normal_form, expected);
+    }
+
+    #[test]
+    fn resolve_hub_media_rejects_encoded_traversal() {
+        let asset_dir = PathBuf::from(r"C:\example\vha-test");
+        let segments = vec!["thumbnails".to_string(), "%2e%2e%2fsecret.jpg".to_string()];
+        let result = resolve_hub_media(&asset_dir, &segments);
+        assert!(
+            result.is_err(),
+            "encoded traversal must be rejected: {result:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_hub_media_rejects_unknown_kind() {
+        let asset_dir = PathBuf::from(r"C:\example\vha-test");
+        let segments = vec!["settings".to_string(), "x.jpg".to_string()];
+        let result = resolve_hub_media(&asset_dir, &segments);
+        assert!(result.is_err(), "unknown kind must be rejected: {result:?}");
+    }
+
+    #[test]
+    fn resolve_hub_media_rejects_wrong_segment_count() {
+        let asset_dir = PathBuf::from(r"C:\example\vha-test");
+        let segments = vec![
+            "thumbnails".to_string(),
+            "abc123.jpg".to_string(),
+            "extra".to_string(),
+        ];
+        let result = resolve_hub_media(&asset_dir, &segments);
+        assert!(result.is_err(), "3 segments must be rejected: {result:?}");
     }
 }
