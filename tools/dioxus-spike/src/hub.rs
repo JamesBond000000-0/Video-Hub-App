@@ -306,4 +306,19 @@ mod tests {
         let result = resolve_hub_media(&asset_dir, &segments);
         assert!(result.is_err(), "3 segments must be rejected: {result:?}");
     }
+
+    #[test]
+    fn resolve_hub_media_resolves_jpg_under_kind_dir() {
+        // Hermetic: the asset dir does not exist, and resolve_media's Ok
+        // path is purely lexical when the candidate does not exist.
+        // Pins the delegation wiring (kind/hash order and `.jpg` stripping):
+        // a swap would fail the kind allowlist or the hash charset check.
+        let asset_dir = PathBuf::from(r"C:\example\vha-test");
+        let segments = vec!["thumbnails".to_string(), "abc123.jpg".to_string()];
+        let result = resolve_hub_media(&asset_dir, &segments);
+        assert_eq!(
+            result,
+            Ok(asset_dir.join("thumbnails").join("abc123.jpg"))
+        );
+    }
 }
