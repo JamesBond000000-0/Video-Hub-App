@@ -1761,6 +1761,25 @@ pub fn App() -> Element {
     // settings itself.
     let randomize_folders_screenshots =
         crate::settings::get_tag_toggle(&settings_now, "randomizeFoldersScreenshots", true);
+    // Meta-row visibility gates (Phase 3 Slice 9, Task 2), read from
+    // the settings Signal with the `settings-buttons.ts` defaults
+    // and passed to HomeView for the details pane: duration/size/
+    // resolution/timesPlayed/year default on, bitrate/fps off,
+    // showVideoNotes off (the Settings rows are Task 3; the reads
+    // land now so the editor rows gate correctly).
+    let meta_show_duration_on =
+        crate::settings::get_tag_toggle(&settings_now, "metaShowDuration", true);
+    let meta_show_size_on = crate::settings::get_tag_toggle(&settings_now, "metaShowSize", true);
+    let meta_show_resolution_on =
+        crate::settings::get_tag_toggle(&settings_now, "metaShowResolution", true);
+    let meta_show_bitrate_on =
+        crate::settings::get_tag_toggle(&settings_now, "metaShowBitrate", false);
+    let meta_show_fps_on = crate::settings::get_tag_toggle(&settings_now, "metaShowFps", false);
+    let meta_show_times_played_on =
+        crate::settings::get_tag_toggle(&settings_now, "metaShowTimesPlayed", true);
+    let meta_show_year_on = crate::settings::get_tag_toggle(&settings_now, "metaShowYear", true);
+    let show_video_notes_on =
+        crate::settings::get_tag_toggle(&settings_now, "showVideoNotes", false);
     let root_style = if dark_now {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
     } else {
@@ -2259,6 +2278,15 @@ pub fn App() -> Element {
                                 folder_path,
                                 show_folders,
                                 randomize_folders_screenshots,
+                                status_note,
+                                meta_show_duration_on,
+                                meta_show_size_on,
+                                meta_show_resolution_on,
+                                meta_show_bitrate_on,
+                                meta_show_fps_on,
+                                meta_show_times_played_on,
+                                meta_show_year_on,
+                                show_video_notes_on,
                             }
                             p { "status: {status_now}" }
                         }

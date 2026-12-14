@@ -892,6 +892,7 @@ mod tests {
             input_source: 0,
             duration: 0.0,
             screens: 0,
+            default_screen: None,
             width: 0,
             height: 0,
             stars: 0.5,
