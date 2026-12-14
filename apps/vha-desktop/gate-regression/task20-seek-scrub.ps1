@@ -17,21 +17,29 @@
 # buttonSettings.hoverScrub.toggled = true (pan rendering on).
 # If no vlc.exe is found the two seek legs record SKIP-ENV.
 #
-# Filmstrip constants (home.rs, Slice 12; read by script author):
+# Filmstrip constants (home.rs, Slice 12 + fix wave; read by
+# script author):
 #   strip div: width:100%; height:140px;
-#     background-size:{screens*100}% 100%;
-#     background-position-x:{scrub_pct}%
-#   (filmstrip_bg_size_pct = max(screens,1)*100; FILM_ROW_H=185)
+#     background-size:auto 140px;
+#     background-position-x:{-clamp(frac,0,1)*max(0,totalW-containerW)}px
+#     (totalW = screens * (140*16/9); FILM_ROW_H=185)
 #   pan fraction = clamp(element_x / measured_row_width, 0, 1)
-#     with FILM_ROW_FALLBACK_W = 1000px when unmeasured.
+#     with FILM_ROW_FALLBACK_W = 1000px only as a transient
+#     pre-measurement guard; the row width is remeasured
+#     in-handler (mount/mouseenter/mousemove/clicks + resize
+#     pushes) and every attempt is traced to VHA_FILM_TRACE.
 #   thumb index = floor(frac * screens) clamped to screens-1.
-# Aspect adjudication (Task 2 review Important): at
-# screens*100% sizing ONE source frame fills the container width
-# (each frame stretched); aspect-correct Angular sizing
-# (background-size:auto 140px, frame = 140*16/9 ~= 249 CSS px)
-# would show several frames. The script screenshots left/right
-# hover crops, counts sustained vertical frame seams in the
-# strip crop, and records the verdict honestly either way.
+# Aspect adjudication (Task 2 review Important, fix wave): the
+# pre-fix screens*100% sizing stretched ONE source frame to
+# container width (Task 3 run recorded FAIL: LEFT=1/RIGHT=0
+# internal seams). Aspect-correct sizing (auto 140px, frame =
+# 140*16/9 ~= 249 CSS px) shows several frames. Fix-wave gates
+# are AND-tightened (review ruling): BOTH left and right (and
+# midpoint) hovers need >=3 internal seams at ~frame spacing,
+# endpoint seam positions consistent with first/last frame,
+# endpoint crops matching the corresponding asset windows far
+# better than the opposite-end windows, and left/mid/right
+# pixel diffs all >=3%.
 #
 # Row-width measurement (script-side estimate of the app's
 # measured denominator): strip left/right edges are pixel-scanned
@@ -39,19 +47,24 @@
 # title text is CENTRED under the strip, so UIA title X cannot
 # anchor the left edge — run-1 lesson); wrapper border-box width
 # ~= scanned strip content width + 10 CSS (padding 4+4, border
-# 1+1). The Ctrl+Shift leg clicks at frac 0.59 of that width
-# (thumb bin 5 at screens=10, near its top edge) so the
+# 1+1). The Ctrl+Shift leg clicks at TWO distinguishing fracs
+# (0.59 -> bin 5, 0.85 -> bin 8 at screens=10) so the
 # measured-width and 1000px-fallback hypotheses predict
-# different indices (5 vs 6 at the measured ~1080 CSS width),
-# and records BOTH against the disk value.
+# different indices at both points (5 vs 6, 8 vs 9 at the
+# measured ~1080 CSS width), records BOTH hypotheses against
+# each disk value, and additionally requires the app-side
+# VHA_FILM_TRACE log to show a measured width within 20 CSS px
+# of the script estimate (resolution proven, not inferred).
 #
 # Journey (single launch; core gates PASS/FAIL honestly,
 # infrastructure failures throw):
 #   wizard hub (2 items, inputDirs asserted exactly the temp
-#   source dir) -> Filmstrip via toolbar -> hover LEFT vs RIGHT
-#   of item0's row (pixel diff + crops + seam count) ->
-#   Ctrl+Shift+click right-of-centre of the row => copy .vha2
-#   defaultScreen vs both hypotheses -> back to Thumbnail ->
+#   source dir) -> Filmstrip via toolbar -> hover LEFT, MID and
+#   RIGHT of item0's row (pixel diffs + crops + seam counts +
+#   endpoint asset-window checks) -> Ctrl+Shift+click at TWO
+#   fracs of the row (0.59, 0.85) => copy .vha2 defaultScreen
+#   vs measured/fallback hypotheses + VHA_FILM_TRACE width
+#   proof -> back to Thumbnail ->
 #   seek ON: dblclick right side of tile0 => VLC window on the
 #   designated COPY file (title and/or process command line
 #   recorded incl. --start-time if readable), WM_CLOSE, disk
@@ -110,6 +123,7 @@ $Portable     = Join-Path $env:TEMP 'opencode\dioxus-task20-portable'
 $TestSettings = Join-Path $Portable 'settings.json'
 $WindowTitle  = 'Video Hub App 3'
 $ResultsJsonl = Join-Path $OutDir 'task20-seek-scrub-results.jsonl'
+$FilmTrace = Join-Path $OutDir 'film-trace.log'
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 if ($SrcDir -match 'aniota') { throw "src dir must never be aniota: $SrcDir" }
@@ -957,7 +971,7 @@ function Get-SeamStats([string]$path, $rect) {
         $x0 = [Math]::Max(1, [int]$rect.X); $y0 = [Math]::Max(0, [int]$rect.Y)
         $x1 = [Math]::Min($bmp.Width - 1, [int]$rect.X + [int]$rect.W)
         $y1 = [Math]::Min($bmp.Height - 1, [int]$rect.Y + [int]$rect.H)
-        if ($x1 -le $x0 -or $y1 -le $y0) { return @{ Count = -1; Detail = 'empty-rect' } }
+        if ($x1 -le $x0 -or $y1 -le $y0) { return @{ Count = -1; Detail = 'empty-rect'; RelXs = @() } }
         $scores = @{}
         $maxScore = 0.0
         for ($x = $x0; $x -le $x1; $x++) {
@@ -991,12 +1005,78 @@ function Get-SeamStats([string]$path, $rect) {
         }
         $pickedSorted = @($picked | Sort-Object RelX)
         $seamTxt = (@($pickedSorted) | ForEach-Object { "$($_.RelX):$($_.Score)" }) -join '|'
-        return @{ Count = $picked.Count; Detail = "internalSeams=$($picked.Count) (relX:score) [$seamTxt] maxColScore=$([Math]::Round($maxScore,1)) threshold=55 spacingPhys=$minSpacing insetPhys=$inset stripWphys=$($x1-$x0)" }
+        return @{ Count = $picked.Count; Detail = "internalSeams=$($picked.Count) (relX:score) [$seamTxt] maxColScore=$([Math]::Round($maxScore,1)) threshold=55 spacingPhys=$minSpacing insetPhys=$inset stripWphys=$($x1-$x0)"; RelXs = @($pickedSorted | ForEach-Object { [int]$_.RelX }) }
     } catch {
-        return @{ Count = -1; Detail = "seam-err=$($_)" }
+        return @{ Count = -1; Detail = "seam-err=$($_)"; RelXs = @() }
     } finally {
         if ($bmp) { $bmp.Dispose() }
     }
+}
+function Get-AssetScaledBmp([string]$assetPath, [int]$targetH, [int]$targetW) {
+    # Load the disk filmstrip composite and scale it to the
+    # on-screen physical size (height = strip region height),
+    # so screenshot windows can be diffed against asset windows
+    # at matching pixel offsets. Returns $null on any failure.
+    $src = $null; $dst = $null; $g = $null
+    try {
+        $src = [System.Drawing.Bitmap]::FromFile($assetPath)
+        $dst = New-Object System.Drawing.Bitmap $targetW, $targetH
+        $g = [System.Drawing.Graphics]::FromImage($dst)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.DrawImage($src, 0, 0, $targetW, $targetH)
+        return $dst
+    } catch {
+        if ($dst) { $dst.Dispose() }
+        return $null
+    } finally {
+        if ($g) { $g.Dispose() }
+        if ($src) { $src.Dispose() }
+    }
+}
+function Get-AssetWindowDiffPct([string]$shotPath, $rect, $assetBmp, [int]$offX) {
+    # Sampled diff% between the screenshot strip region and the
+    # asset window starting at physical offset $offX (asset is
+    # pre-scaled to region height / total physical width).
+    $shot = $null
+    try {
+        if ($null -eq $assetBmp) { return -1.0 }
+        $shot = [System.Drawing.Bitmap]::FromFile($shotPath)
+        $x0 = [Math]::Max(0, [int]$rect.X); $y0 = [Math]::Max(0, [int]$rect.Y)
+        $w = [int]$rect.W; $h = [int]$rect.H
+        # Clamp the window into the asset (run-1 lesson: max-travel
+        # offset rounds 1px past the scaled asset width and the
+        # old guard returned -1 for the LEFT wrong-end compare).
+        if ($offX -lt 0) { $offX = 0 }
+        if (($offX + $w) -gt $assetBmp.Width) { $offX = [Math]::Max(0, $assetBmp.Width - $w) }
+        if ($h -lt 10 -or $w -lt 50 -or ($offX + $w) -gt $assetBmp.Width) { return -1.0 }
+        $diff = 0; $total = 0
+        for ($y = $y0; $y -lt [Math]::Min($shot.Height, $y0 + $h); $y += 3) {
+            $ay = $y - $y0
+            if ($ay -lt 0 -or $ay -ge $assetBmp.Height) { continue }
+            for ($x = $x0; $x -lt [Math]::Min($shot.Width, $x0 + $w); $x += 3) {
+                $ax = $offX + ($x - $x0)
+                if ($ax -lt 0 -or $ax -ge $assetBmp.Width) { continue }
+                $ps = $shot.GetPixel($x, $y); $pa = $assetBmp.GetPixel($ax, $ay)
+                $total += 1
+                if (([Math]::Abs($ps.R - $pa.R) + [Math]::Abs($ps.G - $pa.G) + [Math]::Abs($ps.B - $pa.B)) -gt 24) { $diff += 1 }
+            }
+        }
+        if ($total -eq 0) { return -1.0 }
+        return [Math]::Round(100.0 * $diff / $total, 3)
+    } catch {
+        return -1.0
+    } finally {
+        if ($shot) { $shot.Dispose() }
+    }
+}
+function Get-MedianGap([int[]]$relXs) {
+    if ($null -eq $relXs -or $relXs.Count -lt 3) { return -1.0 }
+    $gaps = @()
+    for ($i = 1; $i -lt $relXs.Count; $i++) { $gaps += [Math]::Abs([int]$relXs[$i] - [int]$relXs[$i - 1]) }
+    $sorted = @($gaps | Sort-Object)
+    $mid = [int]($sorted.Count / 2)
+    if (($sorted.Count % 2) -eq 1) { return [double]$sorted[$mid] }
+    return ([double]$sorted[$mid - 1] + [double]$sorted[$mid]) / 2.0
 }
 function Close-NewPlayerWindows($handlesBefore) {
     # Close top-level windows that appeared after $handlesBefore
@@ -1184,6 +1264,7 @@ $vcHubShaBefore = $null
 $spikeShaBefore = @{}
 $proc = $null
 $prevPortable = $env:PORTABLE_EXECUTABLE_DIR
+$prevFilmTrace = $env:VHA_FILM_TRACE
 $summaryExtra = @{}
 try {
     if (-not (Test-Path $Exe)) { throw "exe not found: $Exe (rebuild first)" }
@@ -1192,7 +1273,7 @@ try {
     }
     $freeGB = [Math]::Round((Get-PSDrive C).Free / 1GB, 1)
     $note += "diskFreeGB=$freeGB vcHubPathUsed=$VcHub downloadsHubExists=$(Test-Path $DownloadsVcHub)"
-    $note += "filmConstants imgH=$FILM_IMG_H fallbackW=$FILM_FALLBACK_W tileW=$TILE_W bgSize=screens*100%"
+    $note += "filmConstants imgH=$FILM_IMG_H fallbackW=$FILM_FALLBACK_W tileW=$TILE_W bgSize=auto140px pixelPan=-(frac*max(0,totalW-containerW))"
 
     # ---- VLC location (seek legs; SKIP-ENV if absent) ----
     $script:VlcPath = Find-Vlc
@@ -1276,6 +1357,14 @@ try {
     $note += "hubOutFresh=$HubOut hubPath=$HubPath assetDir=$AssetDir"
 
     $env:PORTABLE_EXECUTABLE_DIR = $Portable
+    # App-side width-measurement trace (fix wave): the app
+    # appends every get_client_rect/scroll_size attempt result
+    # here when VHA_FILM_TRACE is set (inherited by Launch-App).
+    # Fresh file per run so the Ctrl+Shift gate reads only this
+    # run's resolutions.
+    if (Test-Path $FilmTrace) { Remove-Item $FilmTrace -Force }
+    $env:VHA_FILM_TRACE = $FilmTrace
+    $note += "filmTracePath=$FilmTrace (VHA_FILM_TRACE set for app launch)"
 
     # ================= Launch: wizard import =================
     $l1 = Launch-App; $proc = $l1.Proc; $script:CurProc = $proc
@@ -1423,8 +1512,12 @@ try {
         Log-Gate 'filmstrip-hover-pan' $gatePan "item0 title/geometry not found in Filmstrip; pan leg could not be aimed (ensure=[$ensPan])"
         Log-Gate 'filmstrip-frame-aspect' $gateAspect "not applicable: item0 geometry missing (ensure=[$ensPan])"
         $summaryExtra['panDiffPct'] = '-1'
+        $summaryExtra['panDiffLM'] = '-1'
+        $summaryExtra['panDiffMR'] = '-1'
         $summaryExtra['seamLeft'] = 'n/a'
+        $summaryExtra['seamMid'] = 'n/a'
         $summaryExtra['seamRight'] = 'n/a'
+        $summaryExtra['endpointAsset'] = 'n/a (geometry missing)'
     } else {
         $sgP = Get-FilmStripGeom $giP $geomP
         $summaryExtra['rowWidthCssEst'] = "$($sgP.RowWcssEst)"
@@ -1432,41 +1525,106 @@ try {
         $note += "panGeom ensure=[$ensPan] $($summaryExtra['stripGeom']) titleRect=$(($giP.TitleRect | ConvertTo-Json -Compress))"
         $stripCy = [int]($sgP.StripTop + $sgP.StripH / 2)
         $leftX = [int]($sgP.WrapperLeft + 0.06 * $sgP.RowWcssEst * $scale0)
+        $midX = [int]($sgP.WrapperLeft + 0.50 * $sgP.RowWcssEst * $scale0)
         $rightX = [int]($sgP.WrapperLeft + 0.94 * $sgP.RowWcssEst * $scale0)
         $hovL = Mouse-MoveStepped $leftX $stripCy 10
         Start-Sleep -Milliseconds 1300
         $shotL = Shot 'task20-04-film-hover-left.png'
         Save-FullScreenshot $shotL
         $cropLInfo = Save-StripCrop (Shot 'task20-04b-film-crop-left.png') $sgP.Region
+        $hovM = Mouse-MoveStepped $midX $stripCy 10
+        Start-Sleep -Milliseconds 1300
+        $shotM = Shot 'task20-04m-film-hover-mid.png'
+        Save-FullScreenshot $shotM
+        $cropMInfo = Save-StripCrop (Shot 'task20-04mb-film-crop-mid.png') $sgP.Region
         $hovR = Mouse-MoveStepped $rightX $stripCy 10
         Start-Sleep -Milliseconds 1300
         $shotR = Shot 'task20-05-film-hover-right.png'
         Save-FullScreenshot $shotR
         $cropRInfo = Save-StripCrop (Shot 'task20-05b-film-crop-right.png') $sgP.Region
         $diffPct = Region-DiffPct $shotL $shotR $sgP.Region
+        $diffLM = Region-DiffPct $shotL $shotM $sgP.Region
+        $diffMR = Region-DiffPct $shotM $shotR $sgP.Region
         $seamL = Get-SeamStats $shotL $sgP.Region
+        $seamM = Get-SeamStats $shotM $sgP.Region
         $seamR = Get-SeamStats $shotR $sgP.Region
         $summaryExtra['panDiffPct'] = "$diffPct"
+        $summaryExtra['panDiffLM'] = "$diffLM"
+        $summaryExtra['panDiffMR'] = "$diffMR"
         $summaryExtra['seamLeft'] = "$($seamL.Detail)"
+        $summaryExtra['seamMid'] = "$($seamM.Detail)"
         $summaryExtra['seamRight'] = "$($seamR.Detail)"
-        $gatePan = if ($diffPct -ge 3.0) { 'PASS' } else { 'FAIL' }
-        Log-Gate 'filmstrip-hover-pan' $gatePan "hover LEFT (x=$leftX frac~0.06 $hovL) vs RIGHT (x=$rightX frac~0.94 $hovR) on item0 row (hash=$targetHash screens=$targetScreens stripTop=$($sgP.StripTop) stripHphys=$($sgP.StripH) rowWcssEst=$($sgP.RowWcssEst)): strip-region pixel diff=$diffPct% (threshold 3%); $cropLInfo; $cropRInfo (screenshots task20-04/05 + crops 04b/05b; dumps dump-filmstrip-initial.txt)"
-        # Aspect verdict from sustained vertical seams: several
-        # ~311physpx-spaced seams => aspect-correct frames;
-        # ~0 seams => one frame stretched to container width.
-        $bestSeams = [Math]::Max([int]$seamL.Count, [int]$seamR.Count)
-        $aspectPass = ($bestSeams -ge 3)
+        # Endpoint content checks (fix-wave ruling; AND semantics).
+        # (a) Seam geometry: aspect-correct frames seam every
+        # frameW*scale phys px; LEFT (frac .06) first seam sits
+        # ~1 spacing minus the small pan offset from the left
+        # edge; RIGHT (frac .94) last seam sits ~1 spacing from
+        # the right edge. Median inter-seam gaps must match the
+        # frame spacing within [0.6, 1.4]x on both ends.
+        $frameSpacingPhys = (140.0 * 16.0 / 9.0) * $scale0
+        $regionW = [double]$sgP.Region.W
+        $firstL = if (@($seamL.RelXs).Count -ge 1) { [double]$seamL.RelXs[0] } else { -1.0 }
+        $lastR = if (@($seamR.RelXs).Count -ge 1) { [double]$seamR.RelXs[@($seamR.RelXs).Count - 1] } else { -1.0 }
+        $gapL = Get-MedianGap @($seamL.RelXs)
+        $gapR = Get-MedianGap @($seamR.RelXs)
+        $seamEndsOk = ($firstL -ge 0.35 * $frameSpacingPhys) -and ($firstL -le 1.65 * $frameSpacingPhys) -and ($lastR -ge ($regionW - 1.65 * $frameSpacingPhys)) -and ($lastR -le ($regionW - 0.35 * $frameSpacingPhys))
+        $gapOk = ($gapL -ge 0.6 * $frameSpacingPhys) -and ($gapL -le 1.4 * $frameSpacingPhys) -and ($gapR -ge 0.6 * $frameSpacingPhys) -and ($gapR -le 1.4 * $frameSpacingPhys)
+        # (b) Asset-window content: each endpoint crop must match
+        # the asset window at its own pan offset far better
+        # (5pt margin) than the opposite-end window. Offset math
+        # mirrors the app pixel pan in physical px.
+        $totalCss = [double]$targetScreens * (140.0 * 16.0 / 9.0)
+        $containerCss = [Math]::Max(0.0, [double]$sgP.RowWcssEst - 10.0)
+        $travelCss = [Math]::Max(0.0, $totalCss - $containerCss)
+        $offL = [int][Math]::Round(0.06 * $travelCss * $scale0)
+        $offM = [int][Math]::Round(0.50 * $travelCss * $scale0)
+        $offR = [int][Math]::Round(0.94 * $travelCss * $scale0)
+        $offMax = [int][Math]::Round($travelCss * $scale0)
+        $assetPath = Join-Path $AssetDir "filmstrips\$targetHash.jpg"
+        $assetBmp = $null
+        $diffLc = -1.0; $diffLw = -1.0; $diffMc = -1.0; $diffRc = -1.0; $diffRw = -1.0
+        try {
+            if (Test-Path $assetPath) {
+                $assetBmp = Get-AssetScaledBmp $assetPath $sgP.Region.H ([int][Math]::Round($totalCss * $scale0))
+            }
+            if ($null -ne $assetBmp) {
+                $diffLc = Get-AssetWindowDiffPct $shotL $sgP.Region $assetBmp $offL
+                $diffLw = Get-AssetWindowDiffPct $shotL $sgP.Region $assetBmp $offMax
+                $diffMc = Get-AssetWindowDiffPct $shotM $sgP.Region $assetBmp $offM
+                $diffRc = Get-AssetWindowDiffPct $shotR $sgP.Region $assetBmp $offR
+                $diffRw = Get-AssetWindowDiffPct $shotR $sgP.Region $assetBmp 0
+            }
+        } catch {
+            $note += "assetWindowErr=$($_)"
+        } finally {
+            if ($null -ne $assetBmp) { $assetBmp.Dispose() }
+        }
+        $assetEndsOk = ($diffLc -ge 0) -and ($diffRc -ge 0) -and (($diffLc + 5.0) -lt $diffLw) -and (($diffRc + 5.0) -lt $diffRw)
+        $summaryExtra['endpointAsset'] = "assetExists=$(Test-Path $assetPath) totalCss=$([Math]::Round($totalCss,1)) containerCss=$([Math]::Round($containerCss,1)) travelCss=$([Math]::Round($travelCss,1)) offL=$offL offM=$offM offR=$offR offMax=$offMax diffLc=$diffLc diffLw=$diffLw diffMc=$diffMc diffRc=$diffRc diffRw=$diffRw assetEndsOk=$assetEndsOk seamEndsOk=$seamEndsOk gapOk=$gapOk (gapL=$([Math]::Round($gapL,1)) gapR=$([Math]::Round($gapR,1)) spacingPhys=$([Math]::Round($frameSpacingPhys,1)) firstL=$firstL lastR=$lastR regionW=$regionW)"
+        $note += "endpointChecks $($summaryExtra['endpointAsset'])"
+        $panOk = ($diffPct -ge 3.0) -and ($diffLM -ge 3.0) -and ($diffMR -ge 3.0) -and $assetEndsOk
+        $gatePan = if ($panOk) { 'PASS' } else { 'FAIL' }
+        Log-Gate 'filmstrip-hover-pan' $gatePan "hover LEFT (x=$leftX frac~0.06 $hovL) / MID (x=$midX frac~0.50 $hovM) / RIGHT (x=$rightX frac~0.94 $hovR) on item0 row (hash=$targetHash screens=$targetScreens stripTop=$($sgP.StripTop) stripHphys=$($sgP.StripH) rowWcssEst=$($sgP.RowWcssEst)): strip-region pixel diffs L-R=$diffPct% L-M=$diffLM% M-R=$diffMR% (each threshold 3%, AND); endpoint asset windows: LEFT correctOffDiff=$diffLc% vs wrongEndDiff=$diffLw%; RIGHT correctOffDiff=$diffRc% vs wrongEndDiff=$diffRw% (correct must win by >5pts, MID correctOffDiff=$diffMc%); assetEndsOk=$assetEndsOk; $cropLInfo; $cropMInfo; $cropRInfo (screenshots task20-04/04m/05 + crops 04b/04mb/05b; dumps dump-filmstrip-initial.txt)"
+        # Aspect verdict (AND semantics, fix wave): BOTH endpoint
+        # hovers AND the midpoint need >=3 INTERNAL sustained
+        # seams at ~frame spacing, with endpoint seam positions
+        # consistent with the first/last frame regions.
+        $aspectPass = ([int]$seamL.Count -ge 3) -and ([int]$seamR.Count -ge 3) -and ([int]$seamM.Count -ge 3) -and $seamEndsOk -and $gapOk
         $gateAspect = if ($aspectPass) { 'PASS' } else { 'FAIL' }
-        Log-Gate 'filmstrip-frame-aspect' $gateAspect "frame-aspect adjudication: LEFT $($seamL.Detail); RIGHT $($seamR.Detail); bestInternalSeamCount=$bestSeams. Aspect-correct (auto 140px, ~249 CSS frames) expects >=3 INTERNAL sustained seams visible in-container; screens*100% sizing stretches each frame to container width (expects 0-1 internal seams: single frame, or one straddle seam mid-pan; edge columns excluded). PASS=aspect-correct frames; FAIL=stretched frames (screenshots task20-04/05, crops 04b/05b for eyeball)"
+        Log-Gate 'filmstrip-frame-aspect' $gateAspect "frame-aspect adjudication (AND): LEFT $($seamL.Detail); MID $($seamM.Detail); RIGHT $($seamR.Detail); seamEndsOk=$seamEndsOk (firstL=$firstL in [0.35,1.65]xspacing=$([Math]::Round($frameSpacingPhys,1)); lastR=$lastR in [regionW-1.65sp, regionW-0.35sp], regionW=$regionW); gapOk=$gapOk (median gaps L=$([Math]::Round($gapL,1)) R=$([Math]::Round($gapR,1)) vs spacing $spacingPhys). Aspect-correct (auto 140px, ~249 CSS frames) expects >=3 INTERNAL seams at BOTH ends AND midpoint plus endpoint positions above; pre-fix screens*100% sizing stretched each frame to container width (recorded LEFT=1/RIGHT=0). PASS=aspect-correct frames at both ends; FAIL otherwise (screenshots task20-04/04m/05, crops for eyeball)"
     }
 
     # ================= Ctrl+Shift+click defaultScreen =================
-    # Click at frac 0.59 of item0's row (thumb bin 5 at
-    # screens=10, near its top edge) so measured-width and
-    # 1000px-fallback hypotheses predict different indices.
-    # Expected under measured width = floor(0.59*screens);
-    # expected under the 1000px fallback =
-    # floor(clamp(0.59*rowWcssEst/1000)*screens). Disk decides.
+    # TWO distinguishing click points (fix-wave ruling 4), each
+    # at a frac where measured-width and 1000px-fallback predict
+    # different indices: 0.59 -> measured 5 vs fallback 6;
+    # 0.85 -> measured 8 vs fallback 9 (screens=10, row ~1089
+    # CSS). Gate (AND): disk equals the MEASURED expectation at
+    # BOTH points AND the app VHA_FILM_TRACE log shows a
+    # measured width within 20 CSS px of the script estimate.
+    # The gesture toggles on re-click of the SAME thumb, so
+    # each point is clicked exactly once; a second click at a
+    # different bin sets that bin (recorded, not retried).
     $ensCs = Ensure-FilmItemVisible 0
     $geomC = Get-FilmGeom
     $giC = Find-FilmItem $geomC 0
@@ -1477,47 +1635,93 @@ try {
         $summaryExtra['expectedFallback'] = '?'
         $summaryExtra['actualDefaultScreen'] = 'none'
     } else {
-        $sgC = Get-FilmStripGeom $giC $geomC
-        $fracClick = 0.59
-        $expMeasured = if ($targetScreens -gt 0) { [int][Math]::Min([Math]::Floor($fracClick * $targetScreens), $targetScreens - 1) } else { 0 }
-        $fracFallback = [Math]::Max(0.0, [Math]::Min(1.0, $fracClick * [double]$sgC.RowWcssEst / $FILM_FALLBACK_W))
-        $expFallback = if ($targetScreens -gt 0) { [int][Math]::Min([Math]::Floor($fracFallback * $targetScreens), $targetScreens - 1) } else { 0 }
-        $summaryExtra['expectedMeasured'] = "$expMeasured"
-        $summaryExtra['expectedFallback'] = "$expFallback"
-        $summaryExtra['rowWidthCssEstCs'] = "$($sgC.RowWcssEst)"
-        $beforeDs = Get-DiskDefaultScreen $targetHash
-        $note += "ctrlShiftTarget item0 hash=$targetHash screens=$targetScreens fracClick=$fracClick rowWcssEst=$($sgC.RowWcssEst) expMeasured=$expMeasured expFallback=$expFallback (fracFallback=$([Math]::Round($fracFallback,4))) wrapperLeft=$($sgC.WrapperLeft) stripTop=$($sgC.StripTop) diskBefore present=$($beforeDs.Present) value=$($beforeDs.Raw) ensure=[$ensCs]"
-        $attemptsTxt = @()
-        $diskValTxt = 'none'
-        $csOk = $false
-        $csActual = $null
-        for ($csTry = 1; $csTry -le 2 -and -not $csOk; $csTry++) {
+        $csPoints = @(
+            @{ Label = 'p1'; Frac = 0.59 },
+            @{ Label = 'p2'; Frac = 0.85 }
+        )
+        $csResults = @()
+        $csRowW = 0.0
+        $csFinalVal = $null
+        foreach ($pt in $csPoints) {
             $geomC2 = Get-FilmGeom
             $giC2 = Find-FilmItem $geomC2 0
-            if ($null -ne $giC2) { $sgC = Get-FilmStripGeom $giC2 $geomC2 }
-            $clickX = [int]($sgC.WrapperLeft + $fracClick * [double]$sgC.RowWcssEst * $scale0)
+            if ($null -eq $giC2) {
+                $csResults += "$($pt.Label) NO-GEOM"
+                continue
+            }
+            $sgC = Get-FilmStripGeom $giC2 $geomC2
+            $csRowW = [double]$sgC.RowWcssEst
+            $fracClick = [double]$pt.Frac
+            $expM = if ($targetScreens -gt 0) { [int][Math]::Min([Math]::Floor($fracClick * $targetScreens), $targetScreens - 1) } else { 0 }
+            $fracFb = [Math]::Max(0.0, [Math]::Min(1.0, $fracClick * $csRowW / $FILM_FALLBACK_W))
+            $expF = if ($targetScreens -gt 0) { [int][Math]::Min([Math]::Floor($fracFb * $targetScreens), $targetScreens - 1) } else { 0 }
+            $beforeDs = Get-DiskDefaultScreen $targetHash
+            $beforeRaw = "$($beforeDs.Raw)"
+            $clickX = [int]($sgC.WrapperLeft + $fracClick * $csRowW * $scale0)
             $clickY = [int]($sgC.StripTop + $sgC.StripH / 2)
             $how = Chord-Mouse-Click $clickX $clickY
-            $attemptsTxt += "try$csTry $how aim=$clickX,$clickY wrapperLeft=$($sgC.WrapperLeft) stripTop=$($sgC.StripTop) rowWcssEst=$($sgC.RowWcssEst)"
-            $pollOk = Poll-FileCond 14 { (Get-DiskDefaultScreen $targetHash).Present }
-            $afterDs = Get-DiskDefaultScreen $targetHash
-            $diskValTxt = "present=$($afterDs.Present) value=$($afterDs.Raw)"
-            $csActual = $afterDs.Value
-            $note += "ctrlShiftTry$csTry pollPresent=$pollOk disk=$diskValTxt expMeasured=$expMeasured expFallback=$expFallback"
-            if ($afterDs.Present -and ($afterDs.Value -eq $expMeasured)) { $csOk = $true; break }
-            # Retry only when nothing was set (delivery miss); a
-            # wrong present value is a recorded app result (the
-            # gesture toggles, re-clicking could toggle clear).
-            if ($afterDs.Present) { break }
+            # Poll until disk shows the measured expectation or
+            # any changed value (a wrong value is a recorded
+            # app result; never re-click the same point).
+            $diskNow = Get-DiskDefaultScreen $targetHash
+            $deadlineCs = (Get-Date).AddSeconds(14)
+            while ((Get-Date) -lt $deadlineCs) {
+                $diskNow = Get-DiskDefaultScreen $targetHash
+                if ($diskNow.Present -and (($diskNow.Value -eq $expM) -or ("$($diskNow.Raw)" -ne $beforeRaw))) { break }
+                Start-Sleep -Milliseconds 500
+            }
+            $csFinalVal = $diskNow.Value
+            $ptOk = $diskNow.Present -and ($diskNow.Value -eq $expM)
+            $csResults += "$($pt.Label) frac=$fracClick aim=$clickX,$clickY ($how) rowWcssEst=$csRowW expMeasured=$expM expFallback=$expF (fracFallback=$([Math]::Round($fracFb,4))) diskBefore=$beforeRaw diskAfter present=$($diskNow.Present) value=$($diskNow.Raw) pointOk=$ptOk"
+            $note += "ctrlShift$($pt.Label) frac=$fracClick rowWcssEst=$csRowW expMeasured=$expM expFallback=$expF diskBefore=$beforeRaw diskAfter=$($diskNow.Raw) pointOk=$ptOk wrapperLeft=$($sgC.WrapperLeft) stripTop=$($sgC.StripTop) ensure=[$ensCs]"
+            if ($pt.Label -eq 'p1') {
+                $summaryExtra['expectedMeasured'] = "$expM"
+                $summaryExtra['expectedFallback'] = "$expF"
+                $summaryExtra['csPoint1Disk'] = "$($diskNow.Raw)"
+            } else {
+                $summaryExtra['expectedMeasured2'] = "$expM"
+                $summaryExtra['expectedFallback2'] = "$expF"
+                $summaryExtra['csPoint2Disk'] = "$($diskNow.Raw)"
+            }
+            $summaryExtra['rowWidthCssEstCs'] = "$csRowW"
+            try { Save-FullScreenshot (Shot "task20-06$($pt.Label)-ctrlshift-after.png") } catch {}
         }
-        try { Save-FullScreenshot (Shot 'task20-06-ctrlshift-after.png') } catch {}
-        $summaryExtra['actualDefaultScreen'] = "$csActual"
-        $inference = 'unresolved (disk value matches neither hypothesis, or absent)'
-        if ($csActual -ne $null -and $csActual -eq $expMeasured -and $csActual -eq $expFallback) { $inference = 'ambiguous (both hypotheses predict the same index at this width)' }
-        elseif ($csActual -ne $null -and $csActual -eq $expMeasured) { $inference = 'measured-width denominator resolved (get_client_rect delivered the real row width)' }
-        elseif ($csActual -ne $null -and $csActual -eq $expFallback) { $inference = '1000px FALLBACK denominator in effect (get_client_rect measurement did NOT resolve; FILM_ROW_FALLBACK_W used)' }
-        $gateCtrlShift = if ($csOk) { 'PASS' } else { 'FAIL' }
-        Log-Gate 'filmstrip-ctrlshift-defaultscreen' $gateCtrlShift "Ctrl+Shift+click (keybd held) on item0 filmstrip row at frac=$fracClick of script-measured row width rowWcssEst=$($sgC.RowWcssEst) CSS (wrapperLeft=$($sgC.WrapperLeft) stripLeft=$($sgC.StripLeft) stripRight=$($sgC.StripRight) scanSrc=$($sgC.ScanSrc) scale=$scale0): expectedMeasured=$expMeasured (=floor(0.59*$targetScreens)); expectedFallback1000=$expFallback (frac=$([Math]::Round($fracFallback,4))); attempts: [$($attemptsTxt -join '; ')]; disk defaultScreen $diskValTxt; inference: $inference (screenshot task20-06-ctrlshift-after.png)"
+        # App-side measurement proof: parse VHA_FILM_TRACE.
+        $traceWidths = @()
+        $traceSample = @()
+        try {
+            if (Test-Path $FilmTrace) {
+                $traceLines = @(Get-Content $FilmTrace -Encoding UTF8 -ErrorAction Stop)
+                foreach ($tl in $traceLines) {
+                    if ($tl -match 'width=([0-9]+(?:\.[0-9]+)?)') { $traceWidths += [double]$Matches[1] }
+                    if ($traceSample.Count -lt 6) { $traceSample += $tl }
+                }
+                $summaryExtra['filmTraceLines'] = "$($traceLines.Count)"
+                $summaryExtra['filmTraceSample'] = ($traceSample -join ' | ')
+            } else {
+                $summaryExtra['filmTraceLines'] = 'MISSING'
+            }
+        } catch {
+            $summaryExtra['filmTraceLines'] = "parse-err=$($_)"
+        }
+        $traceOk = $false
+        $traceBestDelta = -1.0
+        if ($traceWidths.Count -ge 1 -and $csRowW -gt 0) {
+            $best = $null; $bestDelta = [double]::MaxValue
+            foreach ($tw in $traceWidths) {
+                $d = [Math]::Abs($tw - $csRowW)
+                if ($d -lt $bestDelta) { $bestDelta = $d; $best = $tw }
+            }
+            $traceBestDelta = [Math]::Round($bestDelta, 2)
+            $traceOk = ($bestDelta -le 20.0)
+            $summaryExtra['filmTraceBestWidth'] = "$best"
+        }
+        $summaryExtra['filmTraceOk'] = "$traceOk"
+        $summaryExtra['filmTraceBestDeltaCss'] = "$traceBestDelta"
+        $summaryExtra['actualDefaultScreen'] = "$csFinalVal"
+        $pointsOk = ($csResults -join '; ') -match 'p1 .*pointOk=True' -and ($csResults -join '; ') -match 'p2 .*pointOk=True'
+        $gateCtrlShift = if ($pointsOk -and $traceOk) { 'PASS' } else { 'FAIL' }
+        Log-Gate 'filmstrip-ctrlshift-defaultscreen' $gateCtrlShift "Ctrl+Shift+click (keybd held, once per point) on item0 filmstrip row at TWO fracs of script-measured row width rowWcssEstCs=$csRowW CSS (scale=$scale0): [$($csResults -join '; ')]; appTrace: lines=$($summaryExtra['filmTraceLines']) widthsParsed=$(@($traceWidths).Count) bestWidth=$($summaryExtra['filmTraceBestWidth']) bestDeltaCss=$traceBestDelta traceOk(within20)=$traceOk sample=[$($summaryExtra['filmTraceSample'])] (screenshots task20-06p1/p2-ctrlshift-after.png; full trace in task20-out/film-trace.log)"
     }
 
     # ================= Back to Thumbnail =================
@@ -1562,7 +1766,11 @@ try {
         } else {
             $tokenOkDetail = " argv unavailable (process cmdline not readable; expected ~$([Math]::Round($legOn.ExpectedT,2))s)"
         }
-        $onPass = ($legOn.WindowSeen -ge 1) -and $legOn.FileMatch -and $legOn.IncOk
+        # Fix-wave tightening: ON requires the token PRESENT
+        # within 0.01s of expected (a missing/unreadable token
+        # is a FAIL, recorded — not a soft pass).
+        $onTokenOk = ($null -ne $legOn.StartToken) -and ([Math]::Abs([double]$legOn.StartToken - [double]$legOn.ExpectedT) -le 0.01)
+        $onPass = ($legOn.WindowSeen -ge 1) -and $legOn.FileMatch -and $legOn.IncOk -and $onTokenOk
         $gateSeekOn = if ($onPass) { 'PASS' } else { 'FAIL' }
         Log-Gate 'seek-on-vlc-launch' $gateSeekOn "openAtTimestamp ON in settings COPY (disk=$copyOaPreOn preferred=[$copyPrefPreOn]); dblclick right side of tile0 (designated COPY $($legOn.SrcCopy0)): $($legOn.AimTxt); newPlayerWindow=$($legOn.WindowSeen) [$($legOn.WindowTxt)] fileMatchTitleOrCmdline=$($legOn.FileMatch); cmdline=[$($legOn.Cmdline)];$tokenOkDetail; disk timesPlayed $($legOn.TpBefore)->$($legOn.TpFinal) incremented=$($legOn.IncOk); playerClose: $($legOn.CloseDetail); legParts: $($legOn.DetailParts) (screenshots task20-08-seek-on-pre-dblclick/window.png)"
     }
@@ -1625,7 +1833,10 @@ try {
         } else {
             $offTokenDetail = " argv unavailable (process cmdline not readable)"
         }
-        $offPass = ($legOff.WindowSeen -ge 1) -and $legOff.FileMatch -and $legOff.IncOk
+        # Fix-wave tightening: OFF requires the token ABSENT
+        # from a readable cmdline (unreadable cmdline = FAIL).
+        $offTokenOk = [bool]$legOff.Cmdline -and ($null -eq $legOff.StartToken)
+        $offPass = ($legOff.WindowSeen -ge 1) -and $legOff.FileMatch -and $legOff.IncOk -and $offTokenOk
         $gateSeekOff = if ($offPass) { 'PASS' } else { 'FAIL' }
         Log-Gate 'seek-off-vlc-launch' $gateSeekOff "openAtTimestamp OFF in settings COPY (disk=$copyOaPreOff after GUI toggle); dblclick right side of tile0 (designated COPY $($legOff.SrcCopy0)): $($legOff.AimTxt); newPlayerWindow=$($legOff.WindowSeen) [$($legOff.WindowTxt)] fileMatchTitleOrCmdline=$($legOff.FileMatch); cmdline=[$($legOff.Cmdline)];$offTokenDetail; disk timesPlayed $($legOff.TpBefore)->$($legOff.TpFinal) incremented=$($legOff.IncOk); playerClose: $($legOff.CloseDetail); legParts: $($legOff.DetailParts) (screenshots task20-12-seek-off-pre-dblclick/window.png)"
     }
@@ -1667,6 +1878,7 @@ try {
     $corePass = $false
 } finally {
     $env:PORTABLE_EXECUTABLE_DIR = $prevPortable
+    if ($null -eq $prevFilmTrace) { Remove-Item Env:VHA_FILM_TRACE -ErrorAction SilentlyContinue } else { $env:VHA_FILM_TRACE = $prevFilmTrace }
     try {
         foreach ($h in @($script:PlayerHandles)) {
             if ($h -ne 0) { [void][Win32T20]::PostMessage([IntPtr]$h, 0x0010, 0, [IntPtr]::Zero) }
@@ -1716,11 +1928,25 @@ $entry = [ordered]@{
     gateThumbFinal = $gateThumbFinal
     vlcPath = $summaryExtra['vlcPath']
     panDiffPct = $summaryExtra['panDiffPct']
+    panDiffLM = $summaryExtra['panDiffLM']
+    panDiffMR = $summaryExtra['panDiffMR']
     seamLeft = $summaryExtra['seamLeft']
+    seamMid = $summaryExtra['seamMid']
     seamRight = $summaryExtra['seamRight']
+    endpointAsset = $summaryExtra['endpointAsset']
     rowWidthCssEst = $summaryExtra['rowWidthCssEst']
+    rowWidthCssEstCs = $summaryExtra['rowWidthCssEstCs']
     expectedMeasured = $summaryExtra['expectedMeasured']
     expectedFallback = $summaryExtra['expectedFallback']
+    csPoint1Disk = $summaryExtra['csPoint1Disk']
+    expectedMeasured2 = $summaryExtra['expectedMeasured2']
+    expectedFallback2 = $summaryExtra['expectedFallback2']
+    csPoint2Disk = $summaryExtra['csPoint2Disk']
+    filmTraceLines = $summaryExtra['filmTraceLines']
+    filmTraceOk = $summaryExtra['filmTraceOk']
+    filmTraceBestWidth = $summaryExtra['filmTraceBestWidth']
+    filmTraceBestDeltaCss = $summaryExtra['filmTraceBestDeltaCss']
+    filmTraceSample = $summaryExtra['filmTraceSample']
     actualDefaultScreen = $summaryExtra['actualDefaultScreen']
     seekOnWindow = $summaryExtra['seekOnWindow']
     seekOnCmdline = $summaryExtra['seekOnCmdline']
