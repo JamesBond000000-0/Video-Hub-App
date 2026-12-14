@@ -593,18 +593,23 @@ pub(crate) fn rename_error_from_status(status: &str) -> Option<String> {
 }
 
 /// Local rename-error note for ONE editor instance (Slice 11,
-/// Task 2): the pane-era derivation (`rename_error_from_status` +
-/// the cleared-token suppression) PLUS attempt-index scoping —
-/// the failure shows only in the editor whose item attempted the
-/// rename (`attempt_index == item_index`), never in the pane or a
-/// sibling Details row sharing the same status Signal.
+/// Task 2, fix wave): the pane-era derivation
+/// (`rename_error_from_status` + the cleared-token suppression)
+/// PLUS attempt-instance scoping — the failure shows only in the
+/// editor instance that attempted the rename: same item
+/// (`attempt.0 == item_index`) AND same source (`attempt.1` is
+/// the attempting editor's row flag, `editor_is_row` — the
+/// compact row variant vs the pane). A row-editor failure never
+/// mirrors into the same item's pane editor (probe (d), Task 3
+/// GUI), and sibling rows differ by item index.
 pub(crate) fn rename_error_display_for(
     status_note: &str,
     cleared_token: &str,
-    attempt_index: Option<usize>,
+    attempt: Option<(usize, bool)>,
     item_index: usize,
+    editor_is_row: bool,
 ) -> String {
-    if attempt_index != Some(item_index) {
+    if attempt != Some((item_index, editor_is_row)) {
         return String::new();
     }
     match rename_error_from_status(status_note) {
@@ -942,23 +947,49 @@ const FULL_ROW_PAD: f64 = 30.0;
 /// (140 + 30). Only the placeholder fixed-row tuple value for
 /// Full — the variable prefix sums are authoritative there.
 const FULL_NOMINAL_ROW_H: usize = 170;
-/// Details/Details2 fixed row height (Phase 3 Slice 11, Task 1):
-/// a compact-spacing budget for the MetaEditor blocks at
-/// ~18px-per-line (12px meta text): rename input row 30 +
-/// file-name/path and default-on meta rows (duration/size/
-/// resolution/times-played) 6 lines × 18 = 108 + year input
-/// row 30 + stars row 24 + tags block (chips line + add-tag
-/// input) 48 + notes textarea (min-height 60, border-box) 60
-/// = 300. Optional rows (bitrate/fps), the rename error note,
-/// the play/replace buttons, and any pane-default paragraph
-/// margins are NOT in this budget: in row context they overflow
-/// the fixed height and clip (overflow hidden — the recorded
-/// deviation from Angular's auto height, spec Goal 3). The
-/// Task 2 compact row variant (`MetaEditor` `compact`) resets
-/// the `<p>` margins and hides the play/replace buttons in rows
-/// only, which is what makes the budget above reachable. The
-/// details pane is auto-height, so the pane is unaffected.
-const DETAILS_ROW_H: usize = 300;
+/// Details fixed row height (Phase 3 Slice 11; per-mode heights
+/// since the fix wave). Honest budget in CSS px, calibrated on
+/// the Task 3 run-2 GUI measurements (125% DPI: text lines pitch
+/// 29 physical px ≈ 23 CSS px — NOT the 18px Task 1 assumed —
+/// input rects 35 physical px ≈ 28 CSS, notes textarea 76
+/// physical px ≈ 61 CSS):
+///   wrapper chrome (padding 4×2 + border 1×2)      10
+///   rename pitch (input 28 + margin-bottom 4)      31
+///   file-name line (ellipsis-capped, 1 line)       23
+///   path line (ellipsis-capped, 1 line)            23
+///   meta rows duration/size/resolution/
+///     times-played 4 × 23                          92
+///   year pitch (input 28 + stars margin)           31
+///   stars pitch (button line + margins)            27
+///   tags pitch (chips line 1× at full width)       32
+///   add-tag input                                  28
+///   notes (margin-top 6 + textarea 61)             67
+///   subtotal                                      364
+///   safety (≥ 1 line; also absorbs the selected
+///     row's 2px border)                            26
+///   = DETAILS_ROW_H                               390
+/// Cross-check vs run 2: pre-cap B needed 383 (notes −104
+/// physical px); the cap removes B's 2 extra fname/path lines
+/// (2 × 23), and the times-played line + safety above cover the
+/// remainder. NOT in budget (clip if engaged): optional
+/// bitrate/fps rows (+23 each), the transient rename-error note
+/// (~20 while shown), the play/replace buttons (hidden in rows).
+const DETAILS_ROW_H: usize = 390;
+/// Details2 fixed row height (Phase 3 Slice 11 fix wave): same
+/// budget as `DETAILS_ROW_H` but the tags pitch is 83, not 32 —
+/// at half width the observed fixture item's 7 chips (1 manual +
+/// 6 auto-file tokens) wrap to 3 lines (measured label→input
+/// pitch 104 physical px ≈ 83 CSS). Subtotal 415 + safety 25
+/// (≥ 1 line) = 440. Cross-check vs run 2: pre-cap right-column
+/// B needed 574 (notes −342 physical px); the fname/path
+/// ellipsis cap removes 7 wrapped lines (fname 4→1, path 5→1;
+/// 7 × 23 = 161), landing on this budget. Residual clip risks,
+/// documented: >3 chip lines for longer token sets, optional
+/// bitrate/fps rows, the transient rename-error note. Overflow
+/// hidden clipping beyond the budget remains the recorded
+/// deviation from Angular's auto height (spec Goal 3); the
+/// details pane is auto-height and unaffected.
+const DETAILS2_ROW_H: usize = 440;
 /// Full scroll viewport height (px): `VISIBLE_ROWS` nominal
 /// blocks (5 * 170), mirroring the fixed modes' 5-row window.
 const FULL_VIEWPORT_H: f64 = 850.0;
@@ -974,7 +1005,8 @@ const FULL_WRAPPER_PAD: f64 = 4.0;
 /// Full is single-column with the nominal minimum block height;
 /// its real heights are variable (see `full_prefix_heights`).
 /// Details/Details2 are the meta-editor rows (Slice 11): one
-/// column, or two at half width, at the fixed `DETAILS_ROW_H`.
+/// column, or two at half width, at the per-mode fixed heights
+/// `DETAILS_ROW_H` / `DETAILS2_ROW_H` (fix wave).
 pub(crate) fn grid_geometry(mode: ViewMode) -> (usize, usize) {
     match mode {
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
@@ -982,7 +1014,7 @@ pub(crate) fn grid_geometry(mode: ViewMode) -> (usize, usize) {
         ViewMode::Files => (1, FILES_ROW_H),
         ViewMode::Full => (1, FULL_NOMINAL_ROW_H),
         ViewMode::Details => (1, DETAILS_ROW_H),
-        ViewMode::Details2 => (2, DETAILS_ROW_H),
+        ViewMode::Details2 => (2, DETAILS2_ROW_H),
     }
 }
 
@@ -1502,14 +1534,17 @@ fn UpFilesRow(
 /// display text (stars label, rename error note, tag input/note
 /// values) is derived here from the item/prop Signals exactly as
 /// the pane derived it before the extraction. The rename error
-/// note is additionally scoped to the attempting item
-/// (`rename_attempt_index`, Task 2) so sibling rows/the pane do
-/// not echo the same failure.
+/// note is additionally scoped to the attempting editor instance
+/// (`rename_attempt`: item index + row/pane source, Task 2 +
+/// fix wave) so sibling rows AND the same-item pane do not echo
+/// the same failure.
 ///
 /// `compact` (Task 2 row variant — Details/Details2 rows only;
 /// the pane passes `false` and renders exactly as before):
-/// resets the UA paragraph margins on the `<p>` meta lines (the
-/// fixed 300px row budget has no room for them) and hides the
+/// resets the UA paragraph margins on the `<p>` meta lines,
+/// single-line ellipsis-caps the file-name/path lines (fix wave,
+/// so the per-mode fixed row budget is path-length independent),
+/// and hides the
 /// open (play/photo) + thumbnail-replace buttons — the row's own
 /// click/double-click already selects/opens, and
 /// thumbnail-replace stays pane-only. `on_open` is still passed
@@ -1536,18 +1571,22 @@ fn MetaEditor(
     rename_wip: Signal<Option<(usize, String)>>,
     rename_note_cleared: Signal<String>,
     rename_attempts: Signal<u64>,
-    /// Hub index of the item whose rename was last submitted
-    /// (Task 2): scopes `rename_error_display_for` to that item's
-    /// editor only.
-    rename_attempt_index: Signal<Option<usize>>,
+    /// Attempting editor instance of the last submitted rename
+    /// (`Some((hub index, is_row))`, Task 2 + fix wave): scopes
+    /// `rename_error_display_for` to that editor instance only
+    /// (same item + same row/pane source).
+    rename_attempt: Signal<Option<(usize, bool)>>,
     status_note: Signal<String>,
     on_meta_mutate: EventHandler<MetaMutation>,
     on_tag_mutate: EventHandler<TagMutation>,
     on_tag_filter_autoset: EventHandler<TagSort>,
     on_open: EventHandler<usize>,
     /// Row compact-spacing variant (Slice 11, Task 2): `true`
-    /// only in Details/Details2 rows — `<p>` margins reset and
-    /// the open/replace buttons hidden (see the component doc).
+    /// only in Details/Details2 rows — `<p>` margins reset
+    /// (file-name/path lines also single-line ellipsis-capped,
+    /// fix wave), the open/replace buttons hidden, and this
+    /// editor's rename attempts tagged row-sourced (see the
+    /// component doc).
     compact: bool,
     manual_tags_on: bool,
     show_video_notes_on: bool,
@@ -1560,13 +1599,15 @@ fn MetaEditor(
     meta_show_year_on: bool,
 ) -> Element {
     // Item-local display derivations moved verbatim from the pane
-    // (rename error additionally attempt-index-scoped, Task 2).
+    // (rename error additionally attempt-instance-scoped: same
+    // item + same row/pane source as the attempt, Task 2 + fix wave).
     let status_note_now = status_note.read().clone();
     let rename_error_display = rename_error_display_for(
         &status_note_now,
         &*rename_note_cleared.read(),
-        *rename_attempt_index.read(),
+        *rename_attempt.read(),
         item.index,
+        compact,
     );
     let selected_stars_text = if item.stars >= 5.5 {
         "\u{2665} (\u{304a}\u{6c17}\u{306b}\u{5165}\u{308a})".to_string()
@@ -1582,6 +1623,17 @@ fn MetaEditor(
     // Details rows only; the pane keeps its default margins
     // (empty style — pane rendering unchanged).
     let meta_p_style = if compact { "margin: 0;" } else { "" };
+    // Width-driven wrap cap (fix wave, probe (b)): in compact
+    // rows the file-name/path lines are single-line with ellipsis,
+    // so the fixed row budget is path-length independent (at
+    // Details2 half width an uncapped long path wrapped to 5
+    // lines and pushed year/stars/tags/notes out of the row).
+    // Pane keeps the uncapped wrapping lines.
+    let meta_p_cap_style = if compact {
+        "margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+    } else {
+        ""
+    };
     // `display: contents` wrapper (rsx fragments are not
     // available in this Dioxus version): the wrapper generates
     // no box, so the editor's children lay out exactly as they
@@ -1611,7 +1663,8 @@ fn MetaEditor(
                 let mut rename_key_wip = rename_wip;
                 let mut rename_key_cleared = rename_note_cleared;
                 let mut rename_key_attempts = rename_attempts;
-                let mut rename_key_attempt_index = rename_attempt_index;
+                let mut rename_key_attempt = rename_attempt;
+                let rename_key_is_row = compact;
                 let rename_key_status = status_note_now.clone();
                 let rename_key_stored = rename_stored.clone();
                 let rename_key_file = rename_file_name.clone();
@@ -1646,8 +1699,10 @@ fn MetaEditor(
                                             let next_attempt = *rename_key_attempts.read() + 1;
                                             rename_key_attempts.set(next_attempt);
                                             // Scope the coming failure note
-                                            // to this item's editor (Task 2).
-                                            rename_key_attempt_index.set(Some(rename_index));
+                                            // to THIS editor instance: same
+                                            // item + same row/pane source
+                                            // (Task 2; probe (d) fix wave).
+                                            rename_key_attempt.set(Some((rename_index, rename_key_is_row)));
                                             // Sentinel token (never equal to a
                                             // status string): the reply failure
                                             // note shows afresh even when it
@@ -1679,8 +1734,8 @@ fn MetaEditor(
                     }
                 }
             }
-            p { style: "{meta_p_style}", strong { "ファイル名: " } "{item.file_name}" }
-            p { style: "{meta_p_style}", strong { "パス: " } "{path_text}" }
+            p { style: "{meta_p_cap_style}", strong { "ファイル名: " } "{item.file_name}" }
+            p { style: "{meta_p_cap_style}", strong { "パス: " } "{path_text}" }
             if meta_show_duration_on && show_duration_row(&item) {
                 p { style: "{meta_p_style}", strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
             }
@@ -2371,11 +2426,13 @@ pub fn HomeView(
     // failure — even one repeating the same errMsg key — shows.
     let rename_note_cleared = use_signal(String::new);
     let rename_attempts = use_signal(|| 0u64);
-    // Rename attempt index (Slice 11, Task 2): hub index of the
-    // last submitted rename; scopes the failure note to that
-    // item's editor (`rename_error_display_for`) now that the
-    // pane + every Details row can be mounted simultaneously.
-    let rename_attempt_index = use_signal(|| None::<usize>);
+    // Rename attempt instance (Slice 11, Task 2 + fix wave):
+    // `(hub index, is_row)` of the last submitted rename; scopes
+    // the failure note to that editor instance
+    // (`rename_error_display_for`) now that the pane + every
+    // Details row can be mounted simultaneously — a row attempt
+    // never mirrors into the same item's pane (probe (d)).
+    let rename_attempt = use_signal(|| None::<(usize, bool)>);
     // Regex error-flag sync (Task 2): the App-owned `regex_error`
     // Signal mirrors "current pattern is invalid" for Task 3's
     // note styling. The pipeline/toolbar use the same render's
@@ -3479,8 +3536,8 @@ pub fn HomeView(
                                     ),
                                     // Details (Slice 11, Task 2): the
                                     // single-column flex stack (row
-                                    // wrappers below carry the fixed
-                                    // DETAILS_ROW_H). Details2: the
+                                    // wrappers below carry the per-mode
+                                    // fixed heights). Details2: the
                                     // same rows in a 2-column grid
                                     // (`grid_geometry` columns=2 —
                                     // the spacer/top math above is
@@ -3581,8 +3638,8 @@ pub fn HomeView(
                                             mode,
                                             ViewMode::Details | ViewMode::Details2
                                         ) {
-                                            // Exactly the fixed
-                                            // DETAILS_ROW_H slot
+                                            // Exactly the fixed per-mode
+                                            // row slot (row_h)
                                             // (border-box via the
                                             // wrapper style below);
                                             // overflow hidden clips
@@ -3956,7 +4013,7 @@ pub fn HomeView(
                                                                         rename_wip,
                                                                         rename_note_cleared,
                                                                         rename_attempts,
-                                                                        rename_attempt_index,
+                                                                        rename_attempt,
                                                                         status_note,
                                                                         on_meta_mutate,
                                                                         on_tag_mutate,
@@ -4063,7 +4120,7 @@ pub fn HomeView(
                                 rename_wip,
                                 rename_note_cleared,
                                 rename_attempts,
-                                rename_attempt_index,
+                                rename_attempt,
                                 status_note,
                                 on_meta_mutate,
                                 on_tag_mutate,
@@ -4619,10 +4676,14 @@ mod tests {
         assert_eq!(grid_geometry(ViewMode::Clips), (GRID_COLUMNS, GRID_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Filmstrip), (1, FILM_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Files), (1, 30));
-        // Details/Details2 (Slice 11): the meta-editor rows at
-        // the fixed DETAILS_ROW_H, one column vs two.
+        // Details/Details2 (Slice 11, per-mode heights since the
+        // fix wave): meta-editor rows, one column vs two, at
+        // distinct fixed heights (half-width wrapping needs more).
         assert_eq!(grid_geometry(ViewMode::Details), (1, DETAILS_ROW_H));
-        assert_eq!(grid_geometry(ViewMode::Details2), (2, DETAILS_ROW_H));
+        assert_eq!(grid_geometry(ViewMode::Details2), (2, DETAILS2_ROW_H));
+        assert_eq!(DETAILS_ROW_H, 390);
+        assert_eq!(DETAILS2_ROW_H, 440);
+        assert!(DETAILS2_ROW_H > DETAILS_ROW_H);
     }
 
     #[test]
@@ -5171,21 +5232,47 @@ mod tests {
     }
 
     #[test]
-    fn rename_error_display_scoped_to_attempting_item() {
-        // Slice 11, Task 2: with the pane + Details rows mounted
-        // simultaneously, a rename failure shows ONLY in the item
-        // that attempted it (attempt-index scoping), and the
-        // pre-existing cleared-token suppression still applies.
+    fn rename_error_display_scoped_to_attempting_editor_instance() {
+        // Slice 11, Task 2 + fix wave (probe (d)): with the pane +
+        // Details rows mounted simultaneously, a rename failure
+        // shows ONLY in the editor instance that attempted it —
+        // same item AND same row/pane source — never in sibling
+        // rows and never mirrored into the same item's other
+        // editor. The cleared-token suppression still applies.
         let status = "rename failed: RIGHTCLICK.errorFileNameExists";
+        let msg = "同じ名前のファイルが既に存在します。";
+        // Row attempt on item 3: shows in item 3's ROW editor…
         assert_eq!(
-            rename_error_display_for(status, "", Some(3), 3),
-            "同じ名前のファイルが既に存在します。"
+            rename_error_display_for(status, "", Some((3, true)), 3, true),
+            msg
         );
-        assert_eq!(rename_error_display_for(status, "", Some(3), 4), "");
-        assert_eq!(rename_error_display_for(status, "", None, 3), "");
-        assert_eq!(rename_error_display_for(status, status, Some(3), 3), "");
+        // …NOT in item 3's pane editor (probe (d) mirror)…
         assert_eq!(
-            rename_error_display_for("renamed: a.mp4 -> b.mp4", "", Some(3), 3),
+            rename_error_display_for(status, "", Some((3, true)), 3, false),
+            ""
+        );
+        // …and pane attempt conversely shows only in the pane.
+        assert_eq!(
+            rename_error_display_for(status, "", Some((3, false)), 3, false),
+            msg
+        );
+        assert_eq!(
+            rename_error_display_for(status, "", Some((3, false)), 3, true),
+            ""
+        );
+        // Sibling item (same source) stays silent; no attempt silent.
+        assert_eq!(
+            rename_error_display_for(status, "", Some((3, true)), 4, true),
+            ""
+        );
+        assert_eq!(rename_error_display_for(status, "", None, 3, true), "");
+        // Cleared-token suppression and non-failure statuses unchanged.
+        assert_eq!(
+            rename_error_display_for(status, status, Some((3, true)), 3, true),
+            ""
+        );
+        assert_eq!(
+            rename_error_display_for("renamed: a.mp4 -> b.mp4", "", Some((3, true)), 3, true),
             ""
         );
     }

@@ -30,22 +30,31 @@
 #   fallback if the chord does not dispatch) -> probe (c) scrub:
 #   hover the EDITOR half of row A (no click) and record the
 #   tile state -> probe (b) fit, Details half: UIA rects of
-#   stars row / year / tag input / notes vs the 300px row band
+#   stars row / year / tag input / notes vs the per-mode fixed
+#   row band (Details 390 / Details2 440 CSS px, synced with the
+#   home.rs DETAILS_ROW_H/DETAILS2_ROW_H constants; band top is
+#   wrapper-derived from the row thumbnail image rect)
 #   (+ screenshot eyeball) -> ROW stars: click row A's star 4.5
 #   button (real mouse) => copy .vha2 re-read by hash stars==4.5
 #   -> probe (a) row-to-row tags: type a tag draft in row A's
 #   tag input WITHOUT Enter, then interact with row B's tag
 #   input and submit there => record displacement (A's draft
-#   slot replaced by B's semantics) and assert NO wrong-item
-#   commit on disk (B gains only B's submitted tag; A gains
-#   neither) -> Ctrl+5 (0x35; toolbar fallback) -> Details2
-#   geometry: both items' anchors in ONE row band via UIA rects
-#   (gate) + probe (b) fit, Details2 half-width snapshot ->
+#   slot replaced by B's semantics; the gate predicate REQUIRES
+#   valAAfterB == "" so displacement is encoded, not just noted)
+#   and assert NO wrong-item commit on disk (B gains only B's
+#   submitted tag; A gains neither) -> Ctrl+5 (0x35; toolbar
+#   fallback) -> Details2 geometry: both items' anchors in ONE
+#   row band via UIA rects (gate) -> Details2 RIGHT-column
+#   operability (core gates): star 3.5 + year 1999 typed via
+#   B's ROW editor in the right (long-path) column => disk
+#   changes hash-matched to B, A unchanged -> probe (b) fit,
+#   Details2 half-width snapshot ->
 #   toolbar back to Details (1 column) -> probe (d): select B,
 #   trigger a collision rename in B's ROW editor (rename B to
 #   RenamedDetails = A's current name) and record whether the
-#   error note shows in the row editor only or also in the
-#   same-item details PANE (observed as-is) -> toolbar back to
+#   error note shows in the row editor only (expected after the
+#   fix-wave source scoping) or also mirrors in the same-item
+#   details PANE (FAIL) -> toolbar back to
 #   Thumbnail intact (gate) -> details PANE spot-check: set
 #   year 2001 via the pane year input => disk year==2001
 #   (extraction regression; gate) -> clean X exit; guarded
@@ -90,7 +99,10 @@ $NewCleanName = 'RenamedDetails'
 $DraftTagA   = 'draftAonly19'
 $TagB        = 'tagBonly19'
 $PaneYear    = '2001'
-$DETAILS_ROW_H = 300
+# Per-mode fixed row heights (CSS px), synced with home.rs
+# DETAILS_ROW_H / DETAILS2_ROW_H (fix wave: was a shared 300).
+$DetailsRowH = 390
+$Details2RowH = 440
 
 $AppDir   = Split-Path $PSScriptRoot -Parent
 $Exe      = Join-Path $AppDir 'target\debug\vha-desktop.exe'
@@ -903,18 +915,54 @@ function Ensure-AnchorVisible([string]$targetFile) {
     }
     return "NOTVISIBLE: $($detail -join '|')"
 }
+function Test-TwoColumnBand($anchors) {
+    if ($anchors.Count -ne 2) { return $false }
+    $dy = [Math]::Abs($anchors[0].Y - $anchors[1].Y)
+    $dx = [Math]::Abs($anchors[0].X - $anchors[1].X)
+    return ($dy -le 25 * [double]$script:DpiScale -and $dx -ge 150 * [double]$script:DpiScale)
+}
+function Pick-ColumnElem($list, $anchor, [double]$midX) {
+    # Column-aware pick (fix wave): in a 2-column band, plain
+    # (Y,X) index pairing across element types misassigns when
+    # the columns' tops differ by a few px (run-1/run-2 lesson:
+    # anchor order by Y need not match year/star order by Y).
+    # Filter to the anchor's column side of midX, then closest Y.
+    $side = ($anchor.Cx -lt $midX)
+    $inCol = @($list | Where-Object { ($_.Cx -lt $midX) -eq $side })
+    if ($inCol.Count -eq 0) { return $null }
+    if ($inCol.Count -eq 1) { return $inCol[0] }
+    return (@($inCol | Sort-Object { [Math]::Abs($_.Y - $anchor.Y) })[0])
+}
 function Find-RowEditEl([string]$aria, [string]$targetFile) {
-    $idx = Get-RowDisplayIndex $targetFile
-    if ($idx -lt 0) { return $null }
+    $anchors = @(Get-FileAnchorsGrid (Get-CurrentFileNames))
+    $anchor = $null
+    foreach ($a in $anchors) { if ("$($a.Name)" -eq $targetFile) { $anchor = $a; break } }
+    if ($null -eq $anchor) { return $null }
     $g = (Get-GridEditsByName $aria).Grid
-    if ($idx -ge $g.Count) { return $null }
+    if (Test-TwoColumnBand $anchors) {
+        $midX = ($anchors[0].Cx + $anchors[1].Cx) / 2.0
+        $picked = Pick-ColumnElem $g $anchor $midX
+        if ($null -ne $picked) { return $picked.El }
+        return $null
+    }
+    $idx = Get-RowDisplayIndex $targetFile
+    if ($idx -lt 0 -or $idx -ge $g.Count) { return $null }
     return $g[$idx].El
 }
 function Find-RowStarEl([string]$buttonName, [string]$targetFile) {
-    $idx = Get-RowDisplayIndex $targetFile
-    if ($idx -lt 0) { return $null }
+    $anchors = @(Get-FileAnchorsGrid (Get-CurrentFileNames))
+    $anchor = $null
+    foreach ($a in $anchors) { if ("$($a.Name)" -eq $targetFile) { $anchor = $a; break } }
+    if ($null -eq $anchor) { return $null }
     $g = (Get-GridButtonsExact $buttonName).Grid
-    if ($idx -ge $g.Count) { return $null }
+    if (Test-TwoColumnBand $anchors) {
+        $midX = ($anchors[0].Cx + $anchors[1].Cx) / 2.0
+        $picked = Pick-ColumnElem $g $anchor $midX
+        if ($null -ne $picked) { return $picked.El }
+        return $null
+    }
+    $idx = Get-RowDisplayIndex $targetFile
+    if ($idx -lt 0 -or $idx -ge $g.Count) { return $null }
     return $g[$idx].El
 }
 function Get-EditValue($el) {
@@ -1022,25 +1070,61 @@ function Pick-RowElem($list, $ren, [int]$nextColX) {
     if ($cands.Count -eq 0) { return $null }
     return (@($cands | Sort-Object Y, X)[0])
 }
-function Get-FitData([string]$modeLabel) {
-    # Per-row fit vs the fixed 300px (CSS) row band: band top is
-    # approximated from the row rename edit (wrapper padding +
-    # border ~5 CSS px above it); an element whose rect bottom
-    # passes bandBottom is clipped by the wrapper overflow:hidden.
+function Get-GridImageRects {
+    $out = @()
+    foreach ($img in @(Get-TileImages)) {
+        try { $out += Get-RectObj $img } catch {}
+    }
+    return @($out | Sort-Object Y, X)
+}
+function Get-FitData([string]$modeLabel, [int]$bandHCss) {
+    # Per-row fit vs the per-mode fixed row band (fix wave;
+    # $bandHCss synced with home.rs DETAILS_ROW_H/DETAILS2_ROW_H):
+    # bandTop is wrapper-rect-derived from the row's thumbnail
+    # IMAGE top (wrapper border+padding ~5 CSS px above it; row
+    # wrappers are not UIA groups in the webview tree, so the
+    # image rect is the wrapper anchor — the feasible proxy),
+    # falling back to the rename edit when no image pairs. An
+    # element whose rect bottom passes bandBottom is clipped by
+    # the wrapper overflow:hidden. The rename edit exempts the
+    # TOP check (it is the row's first element and cannot clip
+    # upward in layout; run 2 showed its Details2 UIA rect can
+    # be stale-shifted above the wrapper top — AX rect anomaly,
+    # recorded in the row text when observed) — its bottom is
+    # still checked like every other element.
     $scale = [double]$script:DpiScale
-    $bandH = [int]($DETAILS_ROW_H * $scale)
+    $bandH = [int]($bandHCss * $scale)
     $parts = @()
     $allFit = $true
     $renG = (Get-GridEditsByName $RenameAria).Grid
     $yrG = (Get-GridEditsByName $YearAria).Grid
     $tgG = (Get-GridEditsByName $AddTagAria).Grid
     $ntG = (Get-GridEditsByName $NotesAria).Grid
+    $imgs = @(Get-GridImageRects)
     $starVals = @('1.5','2.5','3.5','4.5','5.5')
     $renXs = @($renG | ForEach-Object { $_.X } | Sort-Object -Unique)
+    $twoCol = ($renXs.Count -ge 2)
+    $colMid = -1
+    if ($twoCol) { $colMid = [int](($renXs[0] + $renXs[$renXs.Count - 1]) / 2) }
     for ($i = 0; $i -lt $renG.Count; $i++) {
-        $bandTop = [int]($renG[$i].Y - 5 * $scale)
+        $img = $null
+        if ($twoCol) {
+            $side = ($renG[$i].Cx -lt $colMid)
+            $imgCands = @($imgs | Where-Object { ($_.Cx -lt $colMid) -eq $side })
+            if ($imgCands.Count -ge 1) { $img = @($imgCands | Sort-Object Y, X)[0] }
+        } elseif ($i -lt $imgs.Count) {
+            $img = $imgs[$i]
+        }
+        if ($null -ne $img) {
+            $bandTop = [int]($img.Y - 5 * $scale)
+            $bandSrc = "bandTopFromImgTop=$($img.Y)"
+        } else {
+            $bandTop = [int]($renG[$i].Y - 5 * $scale)
+            $bandSrc = "bandTopFromRenameTop(no-img)"
+        }
         $bandBot = $bandTop + $bandH
-        $rowParts = @("row$i bandTop=$bandTop bandBot=$bandBot(scale=$scale)")
+        $rowParts = @("row$i $modeLabel bandHCss=$bandHCss bandTop=$bandTop bandBot=$bandBot(scale=$scale) $bandSrc renameTop=$($renG[$i].Y)")
+        if ($renG[$i].Y -lt ($bandTop - 3)) { $rowParts += "renameTopAnomaly=renameRectAboveWrapperTop(staleAXrect,suspect)" }
         $nextColX = -1
         foreach ($x in $renXs) { if ($x -gt ($renG[$i].X + 50)) { $nextColX = [int]$x; break } }
         $checks = @()
@@ -1060,7 +1144,9 @@ function Get-FitData([string]$modeLabel) {
             $o = $c.O
             $bot = [int]($o.Y + $o.H)
             $margin = $bandBot - $bot
-            $fits = ($bot -le ($bandBot + 3)) -and ($o.Y -ge ($bandTop - 3))
+            $botOk = ($bot -le ($bandBot + 3))
+            $topOk = ($o.Y -ge ($bandTop - 3))
+            $fits = $botOk -and ($topOk -or $c.Label -eq 'rename')
             if (-not $fits) { $allFit = $false }
             $rowParts += "$($c.Label):y=$($o.Y) bot=$bot fits=$fits marginToBandBot=$margin"
         }
@@ -1069,8 +1155,13 @@ function Get-FitData([string]$modeLabel) {
     return @{ Text = ($parts -join ' | '); AllFit = $allFit }
 }
 function Move-MouseNeutral {
+    # Fix wave: park over the details PANE (right edge, outside
+    # the grid rows) — the old top-left park (Left+70, Top+66)
+    # lands inside the first row's thumbnail when maximized,
+    # hover-scrubbing that row's <img> out of the UIA image list
+    # (broke probe (d) thumb targeting in fix-wave run 3).
     $wr = Get-WindowRectSafe
-    [void][Win32T19]::SetCursorPos([int]($wr.Left + 70), [int]($wr.Top + 66))
+    [void][Win32T19]::SetCursorPos([int]($wr.Right - 90), [int]($wr.Top + 120))
     Start-Sleep -Milliseconds 700
 }
 
@@ -1084,6 +1175,8 @@ $gateRowStars = 'FAIL-DEAD'
 $gateProbeA = 'FAIL-DEAD'
 $gateCtrl5 = 'FAIL-DEAD'
 $gateDetails2Cols = 'FAIL-DEAD'
+$gateDetails2RightStar = 'FAIL-DEAD'
+$gateDetails2RightYear = 'FAIL-DEAD'
 $gateThumbReturn = 'FAIL-DEAD'
 $gatePaneYear = 'FAIL-DEAD'
 $vcSettingsShaBefore = $null
@@ -1379,7 +1472,7 @@ try {
     try {
         $imgAB = Get-DiskImageByHash $hA
         $visB = Ensure-AnchorVisible "$($imgAB.fileName)"
-        $fit1 = Get-FitData 'Details'
+        $fit1 = Get-FitData 'Details' $DetailsRowH
         $script:FitDetails = $fit1.Text
         $script:FitDetailsOk = [bool]$fit1.AllFit
         $note += "probeB-fit-details ensure=($visB) allFit=$($script:FitDetailsOk) $($script:FitDetails)"
@@ -1505,8 +1598,11 @@ try {
         $aHasDraft = Disk-TagsContain $hA $DraftTagA
         $aHasTagB = Disk-TagsContain $hA $TagB
         $bHasDraft = Disk-TagsContain $hB $DraftTagA
-        $probeADetail = "preTags A=[$preTagsA] B=[$preTagsB]; draftA=[$DraftTagA] typed in row A (clickA=$clickAHow) valA=[$valAFirst] (no Enter); valBbeforeInteract=[$valBBeforeInteract]; interact row B (clickB=$clickBHow, ensureAnchorB=$visA2) valBAfterClick=[$valBAfterClick]; typed tagB=[$TagB] valBTyped=[$valBTyped]; valAAfterBType=[$valAAfterB] (displacement: A draft slot replaced by B per single-slot WIP semantics if valAAfterB is empty/stored); Enter submit on B pollOk=$bPoll; diskTagsAfter A=[$diskTagsA] B=[$diskTagsB]; wrongCommitChecks aHasDraft=$aHasDraft aHasTagB=$aHasTagB bHasDraft=$bHasDraft (all must be False, B must gain only its submitted tag)"
-        $gateProbeA = if ($bPoll -and -not $aHasDraft -and -not $aHasTagB -and -not $bHasDraft) { 'PASS' } else { 'FAIL' }
+        $probeADetail = "preTags A=[$preTagsA] B=[$preTagsB]; draftA=[$DraftTagA] typed in row A (clickA=$clickAHow) valA=[$valAFirst] (no Enter); valBbeforeInteract=[$valBBeforeInteract]; interact row B (clickB=$clickBHow, ensureAnchorB=$visA2) valBAfterClick=[$valBAfterClick]; typed tagB=[$TagB] valBTyped=[$valBTyped]; valAAfterBType=[$valAAfterB] (displacement REQUIRED by predicate: valAAfterB must be exactly empty after B typing, single-slot WIP replaced); Enter submit on B pollOk=$bPoll; diskTagsAfter A=[$diskTagsA] B=[$diskTagsB]; wrongCommitChecks aHasDraft=$aHasDraft aHasTagB=$aHasTagB bHasDraft=$bHasDraft (all must be False, B must gain only its submitted tag)"
+        # Fix wave: displacement is ENCODED in the predicate —
+        # after typing in row B, row A's input must read exactly
+        # empty (single-slot WIP replaced), not merely "recorded".
+        $gateProbeA = if ($bPoll -and ($valAAfterB -eq "") -and -not $aHasDraft -and -not $aHasTagB -and -not $bHasDraft) { 'PASS' } else { 'FAIL' }
         try { Save-FullScreenshot (Shot 'task19-12-probeA-submitted-B.png') } catch {}
     } catch {
         $probeADetail = "exception after preTags A=[$preTagsA] B=[$preTagsB]: $_"
@@ -1566,6 +1662,17 @@ try {
         $rdx = [Math]::Abs($renD2[0].X - $renD2[1].X)
         $d2Detail += " rename0@($($renD2[0].X),$($renD2[0].Y)) rename1@($($renD2[1].X),$($renD2[1].Y)) renameDy=$rdy renameDx=$rdx"
     }
+    # Fix-wave offset investigation evidence: thumbnail image tops
+    # (wrapper-aligned anchors) vs rename-edit tops. Run 2 showed
+    # image tops aligned (dy~1px) while rename tops differed by
+    # 29px with the right column's rename rect ABOVE its own
+    # thumbnail top (impossible in layout) => stale WebView AX
+    # rects, not a grid offset. Record both dy values each run.
+    $imgsD2 = @(Get-TileImages)
+    if ($imgsD2.Count -eq 2) {
+        $ir0 = $imgsD2[0].Current.BoundingRectangle; $ir1 = $imgsD2[1].Current.BoundingRectangle
+        $d2Detail += " imgTop0=$([int]$ir0.Y) imgTop1=$([int]$ir1.Y) imgDy=$([Math]::Abs([int]$ir0.Y - [int]$ir1.Y))"
+    }
     $null = Dump-UIA 'details2'
     try { Save-FullScreenshot (Shot 'task19-14-details2-geometry.png') } catch {}
     $gateDetails2Cols = 'FAIL'
@@ -1577,9 +1684,74 @@ try {
     }
     Log-Gate 'details2-two-columns' $gateDetails2Cols "Details2 geometry via UIA rects (both items same row band): $d2Detail (screenshots task19-13/14, dump-details2.txt)"
 
+    # ================= Details2 RIGHT-column operability (core gates) =================
+    # B sits in the right (half-width, long-path) column. Its ROW
+    # editor star + year must be reachable and persist by hash,
+    # with A unchanged. Real mouse/keyboard at rect centers is
+    # the ground truth behind probe (b)'s rect-based fit verdict.
+    $imgBR = Get-DiskImageByHash $hB
+    $fileBR = "$($imgBR.fileName)"
+    $visR = Ensure-AnchorVisible $fileBR
+    $preStarBR = Get-DiskFieldState $hB 'stars'
+    $preStarAR = Get-DiskFieldState $hA 'stars'
+    $rightStarHow = 'never'
+    $rightStarOk = $false
+    $star3Btn = "$StarWord 3.5"
+    for ($rsTry = 1; $rsTry -le 3 -and -not $rightStarOk; $rsTry++) {
+        $starElR = Find-RowStarEl $star3Btn $fileBR
+        if ($null -eq $starElR) { $rightStarHow = "try$rsTry rightcol-star-notfound snapshot=$(Describe-RowSnapshot)"; Start-Sleep -Milliseconds 800; continue }
+        $null = Scroll-IntoView $starElR
+        Start-Sleep -Milliseconds 400
+        $starElR = Find-RowStarEl $star3Btn $fileBR
+        if ($null -eq $starElR) { $rightStarHow = "try$rsTry rightcol-star-gone-after-scroll"; continue }
+        $cR = Element-Center $starElR
+        $clickHowR = Click-ElementCenter $starElR
+        $rightStarHow = "try$rsTry $clickHowR at=$($cR.X),$($cR.Y)"
+        $rightStarOk = Poll-FileCond 12 {
+            $im2 = Get-DiskImageByHash $hB
+            return ($null -ne $im2 -and $null -ne $im2.PSObject.Properties['stars'] -and [double]$im2.stars -eq 3.5)
+        }
+        $rightStarHow += " pollDiskB35=$rightStarOk"
+        Start-Sleep -Milliseconds 500
+    }
+    $aStarAfterR = Get-DiskFieldState $hA 'stars'
+    $aStarUnchangedR = ($aStarAfterR -eq $preStarAR)
+    $note += "d2RightStar ensure=($visR) preB=$preStarBR preA=$preStarAR how=$rightStarHow diskB=$(Get-DiskFieldState $hB 'stars') diskA=$aStarAfterR aUnchanged=$aStarUnchangedR"
+    try { Save-FullScreenshot (Shot 'task19-14b-details2-right-star.png') } catch {}
+    $gateDetails2RightStar = if ($rightStarOk -and $aStarUnchangedR) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'details2-right-star-disk' $gateDetails2RightStar "in Details2 RIGHT column, clicked ROW editor (not pane) '$star3Btn' for B file=[$fileBR] ($rightStarHow; ensureAnchor=$visR); disk re-read by hash B stars=$(Get-DiskFieldState $hB 'stars') pollOk=$rightStarOk; A stars unchanged: pre=$preStarAR now=$aStarAfterR unchanged=$aStarUnchangedR (screenshot task19-14b-details2-right-star.png)"
+    $preYearBR = Get-DiskFieldState $hB 'year'
+    $preYearAR = Get-DiskFieldState $hA 'year'
+    $rightYearHow = 'never'
+    $rightYearOk = $false
+    $RightYearVal = '1999'
+    for ($ryTry = 1; $ryTry -le 3 -and -not $rightYearOk; $ryTry++) {
+        $yrElR = Find-RowEditEl $YearAria $fileBR
+        if ($null -eq $yrElR) { $rightYearHow = "try$ryTry rightcol-year-notfound snapshot=$(Describe-RowSnapshot)"; Start-Sleep -Milliseconds 800; continue }
+        $rightYearHow = "try$ryTry " + (Clear-And-TypeInto $yrElR $RightYearVal)
+        $vRy = Get-EditValue (Find-RowEditEl $YearAria $fileBR)
+        $rightYearHow += " verify=[$vRy]"
+        if ($vRy -ne $RightYearVal) { Start-Sleep -Milliseconds 700; continue }
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Start-Sleep -Milliseconds 600
+        $rightYearOk = Poll-FileCond 20 {
+            $im2 = Get-DiskImageByHash $hB
+            return ($null -ne $im2 -and $null -ne $im2.PSObject.Properties['year'] -and "$($im2.year)" -eq $RightYearVal)
+        }
+        $rightYearHow += " diskPoll=$rightYearOk"
+    }
+    $aYearAfterR = Get-DiskFieldState $hA 'year'
+    $aYearUnchangedR = ($aYearAfterR -eq $preYearAR)
+    $note += "d2RightYear ensure=($visR) preB=$preYearBR preA=$preYearAR how=$rightYearHow diskB=$(Get-DiskFieldState $hB 'year') diskA=$aYearAfterR aUnchanged=$aYearUnchangedR"
+    try { Save-FullScreenshot (Shot 'task19-14c-details2-right-year.png') } catch {}
+    $gateDetails2RightYear = if ($rightYearOk -and $aYearUnchangedR) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'details2-right-year-disk' $gateDetails2RightYear "in Details2 RIGHT column, typed [$RightYearVal] into B's ROW year editor ($rightYearHow; ensureAnchor=$visR) + Enter; disk re-read by hash B year=$(Get-DiskFieldState $hB 'year') pollOk=$rightYearOk; A year unchanged: pre=$preYearAR now=$aYearAfterR unchanged=$aYearUnchangedR (screenshot task19-14c-details2-right-year.png)"
+
     # ---- Probe (b) fit, Details2 half + combined obs log ----
     try {
-        $fit2 = Get-FitData 'Details2'
+        Move-MouseNeutral
+        Start-Sleep -Milliseconds 600
+        $fit2 = Get-FitData 'Details2' $Details2RowH
         $script:FitDetails2 = $fit2.Text
         $script:FitDetails2Ok = [bool]$fit2.AllFit
         $note += "probeB-fit-details2 allFit=$($script:FitDetails2Ok) $($script:FitDetails2)"
@@ -1589,7 +1761,7 @@ try {
         $note += "probeB-fit-details2 exception: $_"
     }
     $gateProbeB = if ($script:FitDetailsOk -and $script:FitDetails2Ok) { 'PASS' } else { 'FAIL' }
-    Log-Obs 'probe-b-300px-fit' $gateProbeB "300px (CSS) row-band fit by UIA rects (element bottom vs bandBottom=bandTop+300*dpi, tolerance 3 physical px; bandTop approx from row rename edit minus 5 CSS px) + screenshots task19-05 (Details) / task19-14 (Details2 half-width). PASS requires stars row, year, tag input and notes (when present) unclipped in BOTH modes. Compact rows hide the open/replace buttons by design (Task 2), so 'buttons reachable' is judged on the stars buttons. DETAILS: $($script:FitDetails) || DETAILS2: $($script:FitDetails2)"
+    Log-Obs 'probe-b-row-fit' $gateProbeB "per-mode row-band fit by UIA rects (element bottom vs bandBottom=bandTop+bandHCss*dpi, tolerance 3 physical px; bandTop wrapper-derived from the row thumbnail image top minus 5 CSS px border+padding, rename-edit fallback; Details bandHCss=$DetailsRowH, Details2 bandHCss=$Details2RowH CSS px, synced with home.rs) + screenshots task19-05 (Details) / task19-14 (Details2 half-width). PASS requires stars row, year, tag input and notes (when present) unclipped in BOTH modes/columns incl. the long-path Details2 right column, whose operability is additionally proven by the details2-right-star/year core gates (real mouse/keyboard at rect centers). Compact rows hide the open/replace buttons by design (Task 2), so 'buttons reachable' is judged on the stars buttons. DETAILS: $($script:FitDetails) || DETAILS2: $($script:FitDetails2)"
 
     # ================= Probe (d): collision rename in ROW editor =================
     $probeDDetail = ''
@@ -1605,11 +1777,30 @@ try {
         $visD = Ensure-AnchorVisible $fileBD
         Move-MouseNeutral
         Start-Sleep -Milliseconds 600
-        # Select B by clicking its row thumbnail block.
+        # Select B by clicking its row thumbnail block. Retry
+        # with the mouse parked over the pane: a hovered row's
+        # <img> is replaced by the scrub div and temporarily
+        # vanishes from Get-TileImages (fix-wave run-3 failure).
         $idxD = Get-RowDisplayIndex $fileBD
-        $imgsD = @(Get-TileImages)
-        if ($idxD -lt 0 -or $idxD -ge $imgsD.Count) { throw "probeD B thumb image not found idx=$idxD imgs=$($imgsD.Count) snapshot=$(Describe-RowSnapshot)" }
-        $clickThumbD = Click-ElementCenter $imgsD[$idxD]
+        $imgsD = @()
+        $clickThumbD = 'never'
+        for ($td = 0; $td -lt 6; $td++) {
+            Move-MouseNeutral
+            Start-Sleep -Milliseconds 400
+            $imgsD = @(Get-TileImages)
+            if ($idxD -ge 0 -and $imgsD.Count -gt $idxD) { $clickThumbD = Click-ElementCenter $imgsD[$idxD]; break }
+            $clickThumbD = "try$td imgs=$($imgsD.Count) idx=$idxD"
+            Start-Sleep -Milliseconds 600
+        }
+        if ($clickThumbD -notlike 'click=*') {
+            # Fallback: click B's file-name anchor text (wrapper
+            # click selects; verified via paneShowsB below).
+            $anchorD = $null
+            foreach ($a in @(Get-FileAnchorsGrid (Get-CurrentFileNames))) { if ("$($a.Name)" -eq $fileBD) { $anchorD = $a; break } }
+            if ($null -eq $anchorD) { throw "probeD B thumb image not found and anchor missing idx=$idxD imgs=$($imgsD.Count) snapshot=$(Describe-RowSnapshot)" }
+            $anchorClickD = Click-ElementCenter $anchorD.El
+            $clickThumbD = "anchorFallback($anchorClickD)"
+        }
         Start-Sleep -Milliseconds 900
         $paneLeftD = Get-PaneLeftX
         $paneShowsB = $false
@@ -1739,7 +1930,7 @@ try {
     $note += "afterCloseDiskImages=$(if ($null -ne $hubFinal) { @($hubFinal.images).Count } else { 'unreadable' }) finalA file=$(Get-DiskFieldState $hA 'fileName') stars=$(Get-DiskFieldState $hA 'stars') year=$(Get-DiskFieldState $hA 'year') tags=$(Get-DiskTagsStr $hA); finalB file=$(Get-DiskFieldState $hB 'fileName') tags=$(Get-DiskTagsStr $hB)"
     Log-Step 'clean-close' 'PASS' "clean X exit after all legs"
 
-    $allCore = @($gateInputDirs,$gateSetupRename,$gateDetailsToolbar,$gateCtrl4,$gateRowStars,$gateProbeA,$gateCtrl5,$gateDetails2Cols,$gateThumbReturn,$gatePaneYear)
+    $allCore = @($gateInputDirs,$gateSetupRename,$gateDetailsToolbar,$gateCtrl4,$gateRowStars,$gateProbeA,$gateCtrl5,$gateDetails2Cols,$gateDetails2RightStar,$gateDetails2RightYear,$gateThumbReturn,$gatePaneYear)
     $corePass = ($allCore -notcontains 'FAIL') -and ($allCore -notcontains 'FAIL-DEAD')
     $pass = $corePass
 } catch {
