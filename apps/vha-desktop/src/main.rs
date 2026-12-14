@@ -15,6 +15,7 @@ mod persons;
 mod protocol;
 mod settings;
 mod sink;
+mod tags;
 mod wizard;
 
 use std::sync::{Arc, Mutex};
