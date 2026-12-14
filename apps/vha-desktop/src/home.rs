@@ -36,7 +36,7 @@ use crate::query::{
 };
 use crate::statistics::{format_file_size_mb, format_length_folder};
 use crate::tags::{
-    TagMutation, TagSort, TagSource, display_tags, item_matches_tag_filters,
+    TagChip, TagMutation, TagSort, TagSource, display_tags, item_matches_tag_filters,
     manual_tag_suggestion, tag_text_color,
 };
 
@@ -141,6 +141,8 @@ pub enum ViewMode {
     Clips,
     Files,
     Full,
+    Details,
+    Details2,
 }
 
 fn str_field(obj: &serde_json::Map<String, Value>, key: &str) -> String {
@@ -912,6 +914,21 @@ const FULL_ROW_PAD: f64 = 30.0;
 /// (140 + 30). Only the placeholder fixed-row tuple value for
 /// Full — the variable prefix sums are authoritative there.
 const FULL_NOMINAL_ROW_H: usize = 170;
+/// Details/Details2 fixed row height (Phase 3 Slice 11, Task 1):
+/// a compact-spacing budget for the MetaEditor blocks at
+/// ~18px-per-line (12px meta text): rename input row 30 +
+/// file-name/path and default-on meta rows (duration/size/
+/// resolution/times-played) 6 lines × 18 = 108 + year input
+/// row 30 + stars row 24 + tags block (chips line + add-tag
+/// input) 48 + notes textarea (min-height 60, border-box) 60
+/// = 300. Optional rows (bitrate/fps), the rename error note,
+/// the play/replace buttons, and any pane-default paragraph
+/// margins are NOT in this budget: in row context they overflow
+/// the fixed height and clip (overflow hidden — the recorded
+/// deviation from Angular's auto height, spec Goal 3); Task 2
+/// owns any compact-spacing adjustments for row rendering. The
+/// details pane is auto-height, so the pane is unaffected.
+const DETAILS_ROW_H: usize = 300;
 /// Full scroll viewport height (px): `VISIBLE_ROWS` nominal
 /// blocks (5 * 170), mirroring the fixed modes' 5-row window.
 const FULL_VIEWPORT_H: f64 = 850.0;
@@ -926,12 +943,16 @@ const FULL_WRAPPER_PAD: f64 = 4.0;
 /// are single-column row lists (Files rows are short text rows).
 /// Full is single-column with the nominal minimum block height;
 /// its real heights are variable (see `full_prefix_heights`).
+/// Details/Details2 are the meta-editor rows (Slice 11): one
+/// column, or two at half width, at the fixed `DETAILS_ROW_H`.
 pub(crate) fn grid_geometry(mode: ViewMode) -> (usize, usize) {
     match mode {
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
         ViewMode::Filmstrip => (1, FILM_ROW_H),
         ViewMode::Files => (1, FILES_ROW_H),
         ViewMode::Full => (1, FULL_NOMINAL_ROW_H),
+        ViewMode::Details => (1, DETAILS_ROW_H),
+        ViewMode::Details2 => (2, DETAILS_ROW_H),
     }
 }
 
@@ -1301,11 +1322,13 @@ fn FolderTile(
                         }
                     },
                     // Unreachable: the folder stage never runs in
-                    // Filmstrip or Full, and Files mode renders
-                    // `FolderFilesRow` instead of this tile. Kept as
-                    // a name-only fallback so the match stays
-                    // exhaustive if that ever changes.
-                    ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full => rsx! {
+                    // Filmstrip, Full, or Details/Details2, and
+                    // Files mode renders `FolderFilesRow` instead
+                    // of this tile. Kept as a name-only fallback so
+                    // the match stays exhaustive if that ever
+                    // changes.
+                    ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full | ViewMode::Details
+                    | ViewMode::Details2 => rsx! {
                         div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: #ffffff;",
                             "{folder.name}"
                         }
@@ -1323,7 +1346,8 @@ fn FolderTile(
                 ViewMode::Clips => rsx! {
                     p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{clips_title}" }
                 },
-                ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full => rsx! {
+                ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full | ViewMode::Details
+                | ViewMode::Details2 => rsx! {
                     p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
                 },
             }
@@ -1419,6 +1443,568 @@ fn UpFilesRow(
             },
             style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
             span { "⌃" }
+        }
+    }
+}
+
+/// Reusable metadata editor for one hub item (Phase 3 Slice 11,
+/// Task 1: extracted from the slice-9 details pane with no
+/// behavior change). Renders, in pane order: rename input (+
+/// local error note), file-name/path lines, the toggle-gated
+/// meta visibility rows, the year input, the stars widget, the
+/// tag chips + add-tag input, the notes textarea, the open
+/// (play/photo) button, and the thumbnail-replace button. The
+/// slice-9 pane renders no face strip, so none is added here
+/// (extraction only; Task 2 decides).
+///
+/// Props carry the editor state exactly as the pane held it: the
+/// item clone, the caller-derived display strings (`path_text`,
+/// `chips`, `tag_suggestion`), the shared index-keyed WIP
+/// Signals (`year_wip`/`notes_wip`/`rename_wip` — `editor_display`
+/// shows a WIP only for its own index, so switching items
+/// re-seeds every editor with no render-time sync writes), the
+/// shared tag-editor Signals, the App mutation callbacks, and
+/// the meta-toggle bools. Item-local display text (stars label,
+/// rename error note, tag input/note values) is derived here
+/// from the item/prop Signals exactly as the pane derived it
+/// before the extraction.
+#[component]
+fn MetaEditor(
+    item: GridItem,
+    path_text: String,
+    chips: Vec<TagChip>,
+    tag_suggestion: Option<String>,
+    batch_on: bool,
+    selection_indices: Vec<usize>,
+    tag_input: Signal<String>,
+    tag_note: Signal<String>,
+    picker_tag: Signal<Option<String>>,
+    picker_pos: Signal<(f64, f64)>,
+    tag_intersection: Signal<Vec<String>>,
+    tag_exclusion: Signal<Vec<String>>,
+    year_wip: Signal<Option<(usize, String)>>,
+    notes_wip: Signal<Option<(usize, String)>>,
+    rename_wip: Signal<Option<(usize, String)>>,
+    rename_note_cleared: Signal<String>,
+    rename_attempts: Signal<u64>,
+    status_note: Signal<String>,
+    on_meta_mutate: EventHandler<MetaMutation>,
+    on_tag_mutate: EventHandler<TagMutation>,
+    on_tag_filter_autoset: EventHandler<TagSort>,
+    on_open: EventHandler<usize>,
+    manual_tags_on: bool,
+    show_video_notes_on: bool,
+    meta_show_duration_on: bool,
+    meta_show_size_on: bool,
+    meta_show_resolution_on: bool,
+    meta_show_bitrate_on: bool,
+    meta_show_fps_on: bool,
+    meta_show_times_played_on: bool,
+    meta_show_year_on: bool,
+) -> Element {
+    // Item-local display derivations moved verbatim from the pane.
+    let status_note_now = status_note.read().clone();
+    let rename_error_display = match rename_error_from_status(&status_note_now) {
+        Some(message) if *rename_note_cleared.read() != status_note_now => message,
+        _ => String::new(),
+    };
+    let selected_stars_text = if item.stars >= 5.5 {
+        "\u{2665} (\u{304a}\u{6c17}\u{306b}\u{5165}\u{308a})".to_string()
+    } else {
+        item.stars.to_string()
+    };
+    let tag_input_now = tag_input.read().clone();
+    let tag_note_now = tag_note.read().clone();
+    // `display: contents` wrapper (rsx fragments are not
+    // available in this Dioxus version): the wrapper generates
+    // no box, so the editor's children lay out exactly as they
+    // did directly inside the pane div before the extraction.
+    rsx! {
+        div {
+            style: "display: contents;",
+            {
+                // Rename input (Slice 9, Task 2; Angular
+                // meta.component rename field): seeded
+                // from cleanName (focus shows the stored
+                // value via `editor_display`), Enter sends
+                // the FULL new file name (extension
+                // preserved by `rename_new_file_name` —
+                // never re-appended here), Esc/blur
+                // revert with no callback. Click/keydown
+                // stop_propagation follows the persons
+                // rename precedent.
+                let rename_index = item.index;
+                let rename_stored = item.clean_name.clone();
+                let rename_file_name = item.file_name.clone();
+                let rename_display = editor_display(&rename_wip.read(), rename_index, &rename_stored);
+                let rename_error_text = rename_error_display.clone();
+                let mut rename_input_wip = rename_wip;
+                let mut rename_input_cleared = rename_note_cleared;
+                let rename_input_status = status_note_now.clone();
+                let mut rename_key_wip = rename_wip;
+                let mut rename_key_cleared = rename_note_cleared;
+                let mut rename_key_attempts = rename_attempts;
+                let rename_key_status = status_note_now.clone();
+                let rename_key_stored = rename_stored.clone();
+                let rename_key_file = rename_file_name.clone();
+                let rename_key_meta = on_meta_mutate;
+                let mut rename_blur_wip = rename_wip;
+                let mut rename_blur_cleared = rename_note_cleared;
+                let rename_blur_status = status_note_now.clone();
+                let mut rename_focus_cleared = rename_note_cleared;
+                let rename_focus_status = status_note_now.clone();
+                rsx! {
+                    div { style: "margin-bottom: 4px;",
+                        input {
+                            key: "rename-{rename_index}",
+                            "aria-label": "名前を変更",
+                            title: "Enter: ファイル名を変更 / Esc・フォーカス外し: キャンセル",
+                            r#type: "text",
+                            value: "{rename_display}",
+                            onclick: move |e: MouseEvent| e.stop_propagation(),
+                            onfocus: move |_| rename_focus_cleared.set(rename_focus_status.clone()),
+                            oninput: move |e: FormEvent| {
+                                rename_input_wip.set(Some((rename_index, e.value())));
+                                rename_input_cleared.set(rename_input_status.clone());
+                            },
+                            onkeydown: move |e: KeyboardEvent| {
+                                e.stop_propagation();
+                                match e.key() {
+                                    Key::Enter => {
+                                        let current = editor_display(&rename_key_wip.read(), rename_index, &rename_key_stored);
+                                        let trimmed = current.trim().to_string();
+                                        if !trimmed.is_empty() && trimmed != rename_key_stored {
+                                            let new_file_name = rename_new_file_name(&trimmed, &rename_key_file);
+                                            let next_attempt = *rename_key_attempts.read() + 1;
+                                            rename_key_attempts.set(next_attempt);
+                                            // Sentinel token (never equal to a
+                                            // status string): the reply failure
+                                            // note shows afresh even when it
+                                            // repeats the same errMsg key.
+                                            rename_key_cleared.set(format!("\u{1}rename-attempt-{next_attempt}"));
+                                            rename_key_wip.set(Some((rename_index, trimmed)));
+                                            rename_key_meta.call(MetaMutation::Rename {
+                                                index: rename_index,
+                                                new_file_name,
+                                            });
+                                        }
+                                    }
+                                    Key::Escape => {
+                                        rename_key_wip.set(None);
+                                        rename_key_cleared.set(rename_key_status.clone());
+                                    }
+                                    _ => {}
+                                }
+                            },
+                            onblur: move |_| {
+                                rename_blur_wip.set(None);
+                                rename_blur_cleared.set(rename_blur_status.clone());
+                            },
+                            style: "width: 100%; box-sizing: border-box; padding: 4px; font-weight: bold;",
+                        }
+                        if !rename_error_text.is_empty() {
+                            div { style: "color: #b00020; font-size: 12px; margin-top: 2px;", "{rename_error_text}" }
+                        }
+                    }
+                }
+            }
+            p { strong { "ファイル名: " } "{item.file_name}" }
+            p { strong { "パス: " } "{path_text}" }
+            if meta_show_duration_on && show_duration_row(&item) {
+                p { strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
+            }
+            if meta_show_size_on {
+                p { strong { "サイズ: " } "{format_file_size(item.file_size)}" }
+            }
+            if meta_show_resolution_on {
+                p { strong { "解像度: " } "{item.width}×{item.height}" }
+            }
+            if meta_show_bitrate_on {
+                p { strong { "ビットレート: " } "{bitrate_label(item.bitrate)}" }
+            }
+            if meta_show_fps_on && item.fps != 0.0 {
+                p { strong { "FPS: " } "{item.fps} fps" }
+            }
+            if meta_show_times_played_on && item.times_played > 0 {
+                p { strong { "再生回数: " } "{item.times_played}" }
+            }
+            if meta_show_year_on {
+                {
+                    // Year input (Slice 9, Task 2; Angular
+                    // meta.ts validateYear/preventUnwanted-
+                    // Keypress/autoFillYear): click on empty
+                    // fills "2000" into the input ONLY (not
+                    // committed — carry-forward ruling);
+                    // `. e - +` keys are prevented; Enter/
+                    // blur commit via `validate_year_input`;
+                    // Esc reverts to the stored value.
+                    let year_index = item.index;
+                    let year_stored = item.year.map(|y| y.to_string()).unwrap_or_default();
+                    let year_display = editor_display(&year_wip.read(), year_index, &year_stored);
+                    let mut year_click_wip = year_wip;
+                    let year_click_display = year_display.clone();
+                    let mut year_input_wip = year_wip;
+                    let mut year_key_wip = year_wip;
+                    let year_key_stored = year_stored.clone();
+                    let year_key_meta = on_meta_mutate;
+                    let mut year_blur_wip = year_wip;
+                    let year_blur_meta = on_meta_mutate;
+                    rsx! {
+                        p { strong { "年: " }
+                            input {
+                                key: "year-{year_index}",
+                                "aria-label": "年",
+                                r#type: "text",
+                                placeholder: "YYYY",
+                                value: "{year_display}",
+                                onclick: move |e: MouseEvent| {
+                                    e.stop_propagation();
+                                    if year_click_display.is_empty() {
+                                        year_click_wip.set(Some((year_index, "2000".to_string())));
+                                    }
+                                },
+                                oninput: move |e: FormEvent| {
+                                    year_input_wip.set(Some((year_index, e.value())));
+                                },
+                                onkeydown: move |e: KeyboardEvent| {
+                                    if year_key_is_blocked(&e.key()) {
+                                        e.prevent_default();
+                                        return;
+                                    }
+                                    match e.key() {
+                                        Key::Enter => {
+                                            let current = editor_display(&year_key_wip.read(), year_index, &year_key_stored);
+                                            year_key_meta.call(MetaMutation::SetYear {
+                                                index: year_index,
+                                                year: validate_year_input(&current),
+                                            });
+                                            year_key_wip.set(None);
+                                        }
+                                        Key::Escape => year_key_wip.set(None),
+                                        _ => {}
+                                    }
+                                },
+                                onblur: move |_| {
+                                    let snapshot = year_blur_wip.read().clone();
+                                    if let Some((wip_index, text)) = snapshot {
+                                        if wip_index == year_index {
+                                            year_blur_meta.call(MetaMutation::SetYear {
+                                                index: year_index,
+                                                year: validate_year_input(&text),
+                                            });
+                                            year_blur_wip.set(None);
+                                        }
+                                    }
+                                },
+                                style: "width: 80px; padding: 4px;",
+                            }
+                        }
+                    }
+                }
+            }
+            {
+                // Stars widget (Slice 9, Task 2; Angular
+                // meta.html star buttons 1.5..5.5): lit at
+                // `stars > 1..5`; clicking the current
+                // rating sends 0.5 (`star_rating_for_click`).
+                let stars_index = item.index;
+                let stars_current = item.stars;
+                let stars_meta = on_meta_mutate;
+                let stars_text = selected_stars_text.clone();
+                rsx! {
+                    div { style: "display: flex; align-items: center; gap: 2px; margin: 4px 0;",
+                        strong { "スター: " }
+                        for (button_value, threshold) in [(1.5, 1.0), (2.5, 2.0), (3.5, 3.0), (4.5, 4.0), (5.5, 5.0)] {
+                            {
+                                let lit = star_button_lit(stars_current, threshold);
+                                let glyph = if lit { "★" } else { "☆" };
+                                let click_value = button_value;
+                                let click_current = stars_current;
+                                let click_index = stars_index;
+                                let mutate = stars_meta;
+                                let button_style = if lit { "background: transparent; border: none; cursor: pointer; color: #e6a817; font-size: 16px; padding: 0 2px;" } else { "background: transparent; border: none; cursor: pointer; color: #999; font-size: 16px; padding: 0 2px;" };
+                                rsx! {
+                                    button {
+                                        key: "star-{click_value}",
+                                        title: "{click_value}",
+                                        "aria-label": "スター {click_value}",
+                                        style: "{button_style}",
+                                        onclick: move |e: MouseEvent| {
+                                            e.stop_propagation();
+                                            mutate.call(MetaMutation::SetStars {
+                                                index: click_index,
+                                                stars: star_rating_for_click(click_current, click_value),
+                                            });
+                                        },
+                                        "{glyph}"
+                                    }
+                                }
+                            }
+                        }
+                        span { style: "font-size: 12px; margin-left: 4px;", "{stars_text}" }
+                    }
+                }
+            }
+            if !chips.is_empty() {
+                div {
+                    style: "margin-top: 4px;",
+                    strong { "タグ: " }
+                    for chip in chips {
+                        {
+                            let is_manual = chip.source == TagSource::Manual;
+                            let chip_title = if is_manual {
+                                "クリック: フィルターに追加 / Shift+クリック: 除外に追加 / 右クリック・色ボタン: 色を変更"
+                            } else {
+                                "クリック: フィルターに追加 / Shift+クリック: 除外に追加"
+                            };
+                            let removable = chip.removable;
+                            let chip_bg = chip.color.clone();
+                            let chip_fg = tag_text_color(&chip.color);
+                            let chip_name = chip.name.clone();
+                            let click_name = chip.name.clone();
+                            let context_name = chip.name.clone();
+                            let palette_name = chip.name.clone();
+                            let remove_name = chip.name.clone();
+                            let displayed_index = item.index;
+                            let chip_batch = batch_on;
+                            let chip_selection = selection_indices.clone();
+                            let chip_mutate = on_tag_mutate;
+                            let chip_mutate_remove = on_tag_mutate;
+                            let chip_autoset = on_tag_filter_autoset;
+                            let mut chip_intersection = tag_intersection;
+                            let mut chip_exclusion = tag_exclusion;
+                            let mut context_picker = picker_tag;
+                            let mut context_pos = picker_pos;
+                            let mut palette_picker = picker_tag;
+                            let mut palette_pos = picker_pos;
+                            rsx! {
+                                span {
+                                    key: "{chip_name}",
+                                    title: "{chip_title}",
+                                    style: format!("display: inline-flex; align-items: center; gap: 2px; background: {chip_bg}; color: {chip_fg}; border-radius: 10px; padding: 2px 8px; margin: 2px 4px 2px 0; cursor: pointer; font-size: 12px;"),
+                                    onclick: move |e: MouseEvent| {
+                                        e.stop_propagation();
+                                        let modifiers = e.modifiers();
+                                        // Gesture precedence: batch > Alt-remove-batch >
+                                        // Shift-exclusion > plain. In batch mode the
+                                        // mutation targets the SELECTION indices.
+                                        if chip_batch {
+                                            if chip_selection.is_empty() {
+                                                return;
+                                            }
+                                            let mutation = if modifiers.contains(Modifiers::ALT) {
+                                                TagMutation::RemoveTag {
+                                                    indices: chip_selection.clone(),
+                                                    tag: click_name.clone(),
+                                                }
+                                            } else {
+                                                TagMutation::AddTag {
+                                                    indices: chip_selection.clone(),
+                                                    tag: click_name.clone(),
+                                                }
+                                            };
+                                            chip_mutate.call(mutation);
+                                        } else if modifiers.contains(Modifiers::SHIFT) {
+                                            chip_autoset.call(TagSort::Exclusion);
+                                            let mut set = chip_exclusion.write();
+                                            if !set.iter().any(|tag| tag == &click_name) {
+                                                set.push(click_name.clone());
+                                            }
+                                        } else {
+                                            chip_autoset.call(TagSort::Intersection);
+                                            let mut set = chip_intersection.write();
+                                            if !set.iter().any(|tag| tag == &click_name) {
+                                                set.push(click_name.clone());
+                                            }
+                                        }
+                                    },
+                                    oncontextmenu: move |e: MouseEvent| {
+                                        if is_manual {
+                                            e.prevent_default();
+                                            e.stop_propagation();
+                                            context_pos.set((e.client_coordinates().x, e.client_coordinates().y));
+                                            context_picker.set(Some(context_name.clone()));
+                                        }
+                                    },
+                                    "{chip_name}"
+                                    if removable {
+                                        button {
+                                            title: "タグを削除",
+                                            style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                chip_mutate_remove.call(TagMutation::RemoveTag {
+                                                    indices: vec![displayed_index],
+                                                    tag: remove_name.clone(),
+                                                });
+                                            },
+                                            "×"
+                                        }
+                                    }
+                                    if is_manual {
+                                        button {
+                                            title: "タグ色を変更",
+                                            style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                let point = e.client_coordinates();
+                                                if palette_picker.read().as_deref() == Some(palette_name.as_str()) {
+                                                    palette_picker.set(None);
+                                                } else {
+                                                    palette_pos.set((point.x, point.y));
+                                                    palette_picker.set(Some(palette_name.clone()));
+                                                }
+                                            },
+                                            "色"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if manual_tags_on {
+                {
+                    let input_value = tag_input_now.clone();
+                    let mut input_signal = tag_input;
+                    let mut input_note_signal = tag_note;
+                    let key_mutate = on_tag_mutate;
+                    let key_batch = batch_on;
+                    let key_selection = selection_indices.clone();
+                    let key_index = item.index;
+                    let key_manual = item.tags.clone();
+                    let mut key_input = tag_input;
+                    let mut key_note = tag_note;
+                    let key_suggestion = tag_suggestion.clone();
+                    let note_text = tag_note_now.clone();
+                    let suggestion_text = tag_suggestion.clone().unwrap_or_default();
+                    let has_suggestion = tag_suggestion.is_some();
+                    rsx! {
+                        div {
+                            style: "margin-top: 6px;",
+                            div {
+                                style: "display: flex; gap: 6px; align-items: center;",
+                                input {
+                                    r#type: "text",
+                                    placeholder: "タグを追加",
+                                    value: "{input_value}",
+                                    oninput: move |e: FormEvent| {
+                                        input_signal.set(e.value());
+                                        input_note_signal.set(String::new());
+                                    },
+                                    onkeydown: move |e: KeyboardEvent| {
+                                        match e.key() {
+                                            Key::Enter => {
+                                                let typed = key_input.read().clone();
+                                                submit_tag_input(key_mutate, &typed, key_batch, &key_selection, key_index, &key_manual, key_input, key_note);
+                                            }
+                                            Key::Tab => {
+                                                if let Some(suggestion) = &key_suggestion {
+                                                    e.prevent_default();
+                                                    let suggestion = suggestion.clone();
+                                                    submit_tag_input(key_mutate, &suggestion, key_batch, &key_selection, key_index, &key_manual, key_input, key_note);
+                                                }
+                                            }
+                                            Key::Escape => {
+                                                key_input.set(String::new());
+                                                key_note.set(String::new());
+                                            }
+                                            _ => {}
+                                        }
+                                    },
+                                    style: "flex: 1; max-width: 200px; padding: 4px;",
+                                }
+                                if has_suggestion {
+                                    span {
+                                        style: "color: #666; font-size: 12px;",
+                                        "{suggestion_text}"
+                                    }
+                                }
+                            }
+                            if !note_text.is_empty() {
+                                div {
+                                    style: "color: #b00020; font-size: 12px; margin-top: 2px;",
+                                    "{note_text}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if show_video_notes_on {
+                {
+                    // Notes textarea (Slice 9, Task 2;
+                    // Angular meta saveVideoNotes): seeded
+                    // from `notes`, blur commits verbatim.
+                    let notes_index = item.index;
+                    let notes_stored = item.notes.clone();
+                    let notes_display = editor_display(&notes_wip.read(), notes_index, &notes_stored);
+                    let mut notes_input_wip = notes_wip;
+                    let mut notes_blur_wip = notes_wip;
+                    let notes_blur_meta = on_meta_mutate;
+                    rsx! {
+                        div { style: "margin-top: 6px;",
+                            textarea {
+                                key: "notes-{notes_index}",
+                                "aria-label": "メモ",
+                                placeholder: "メモ",
+                                value: "{notes_display}",
+                                oninput: move |e: FormEvent| {
+                                    notes_input_wip.set(Some((notes_index, e.value())));
+                                },
+                                onblur: move |_| {
+                                    let snapshot = notes_blur_wip.read().clone();
+                                    if let Some((wip_index, text)) = snapshot {
+                                        if wip_index == notes_index {
+                                            notes_blur_meta.call(MetaMutation::SetNotes {
+                                                index: notes_index,
+                                                notes: text,
+                                            });
+                                            notes_blur_wip.set(None);
+                                        }
+                                    }
+                                },
+                                style: "width: 100%; min-height: 60px; box-sizing: border-box; padding: 4px;",
+                            }
+                        }
+                    }
+                }
+            }
+            button {
+                onclick: {
+                    let idx = item.index;
+                    move |_| on_open.call(idx)
+                },
+                style: "padding: 8px 16px; font-size: 14px;",
+                // Same on_open for both: for photos the
+                // App routes it to the photo viewer
+                // (no timesPlayed increment, no player).
+                if item.is_photo {
+                    "写真を表示"
+                } else {
+                    "再生 / 開く"
+                }
+            }
+            button {
+                // Thumbnail replace (Slice 9 spec Goal 6;
+                // Task 2 brief's Produces list omits the
+                // trigger, but the Task 1 plumbing exists
+                // and Task 4's GUI journey needs it): the
+                // App callback opens the async image
+                // picker and routes the pick to core
+                // `replace_thumbnail`.
+                onclick: {
+                    let idx = item.index;
+                    let replace_meta = on_meta_mutate;
+                    move |e: MouseEvent| {
+                        e.stop_propagation();
+                        replace_meta.call(MetaMutation::ReplaceThumbnail { index: idx });
+                    }
+                },
+                style: "margin-top: 6px; padding: 6px 12px; font-size: 12px;",
+                "サムネイルを置き換える"
+            }
         }
     }
 }
@@ -1686,7 +2272,8 @@ pub fn HomeView(
     let tag_note = use_signal(String::new);
     let picker_tag = use_signal(|| None::<String>);
     let picker_pos = use_signal(|| (0.0f64, 0.0f64));
-    // Details-pane metadata editor WIPs (Slice 9, Task 2): each is
+    // Metadata editor WIPs (Slice 9 details pane, Task 2; passed
+    // into `MetaEditor` since Slice 11, Task 1): each is
     // `Some((hub index, text))` only while that item is being
     // edited; the displayed text derives from the stored field
     // otherwise (`editor_display`), so switching the selection
@@ -2001,27 +2588,14 @@ pub fn HomeView(
             .map(|person| person.display_name.clone())
             .unwrap_or_else(|| person_filter_now.clone())
     };
-    let selected_stars_text = selected
-        .as_ref()
-        .map(|item| {
-            if item.stars >= 5.5 {
-                "♥ (お気に入り)".to_string()
-            } else {
-                item.stars.to_string()
-            }
-        })
-        .unwrap_or_default();
-    // Rename local error note (Slice 9, Task 2): derived from the
-    // App status note the bridge arm sets on rename failure,
-    // mapped from raw RIGHTCLICK.* keys to friendly Japanese, and
-    // suppressed once the user interacts with the rename input
-    // (the cleared token equals the status it came from). Kept in
-    // the rename input area, not only in the global status line.
-    let status_note_now = status_note.read().clone();
-    let rename_error_display = match rename_error_from_status(&status_note_now) {
-        Some(message) if *rename_note_cleared.read() != status_note_now => message,
-        _ => String::new(),
-    };
+    // (Slice 11, Task 1: the selected item's stars label, the
+    // rename local error note — derived from the App status note
+    // the bridge arm sets on rename failure, mapped from raw
+    // RIGHTCLICK.* keys and suppressed once the user interacts
+    // with the rename input — and the tag input/note values are
+    // now derived inside `MetaEditor` from the item and the prop
+    // Signals passed down below, exactly as computed here before
+    // the extraction.)
 
     // Details-pane tag editor state (Task 3): chips for the selected
     // item, the typeahead suggestion over ALL hub manual tags
@@ -2047,7 +2621,6 @@ pub fn HomeView(
         .flat_map(|item| item.tags.iter().cloned())
         .collect();
     let tag_suggestion = manual_tag_suggestion(&all_manual_tags, tag_input_now.trim());
-    let tag_note_now = tag_note.read().clone();
     let batch_on = *batch_mode.read();
     let selection_indices: Vec<usize> = {
         let mut indices: Vec<usize> = tag_selection.read().iter().copied().collect();
@@ -2796,7 +3369,15 @@ pub fn HomeView(
                                         "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px);",
                                         first * row_h
                                     ),
-                                    ViewMode::Filmstrip | ViewMode::Files => format!(
+                                    // Details/Details2 share the
+                                    // single-column flex stack for
+                                    // now (Slice 11, Task 1: geometry
+                                    // only — Task 2 replaces this
+                                    // with the real 1-/2-column row
+                                    // layout; unreachable until the
+                                    // mode dispatch lands there).
+                                    ViewMode::Filmstrip | ViewMode::Files | ViewMode::Details
+                                    | ViewMode::Details2 => format!(
                                         "position:absolute; top:{}px; left:0; right:0; display:flex; flex-direction:column;",
                                         first * row_h
                                     ),
@@ -3172,6 +3753,12 @@ pub fn HomeView(
                                                             }
                                                         }
                                                     },
+                                                    // Details/Details2 rows are
+                                                    // Task 2; this empty arm only
+                                                    // keeps the match exhaustive
+                                                    // (unreachable until the mode
+                                                    // dispatch/toolbar lands there).
+                                                    ViewMode::Details | ViewMode::Details2 => rsx! {},
                                                 }
                                                 if mode != ViewMode::Files && mode != ViewMode::Full {
                                                     p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
@@ -3236,490 +3823,38 @@ pub fn HomeView(
                     h3 { style: "margin-top: 0;", "詳細" }
                     match selected.as_ref() {
                         Some(item) => rsx! {
-                            div {
-                                {
-                                    // Rename input (Slice 9, Task 2; Angular
-                                    // meta.component rename field): seeded
-                                    // from cleanName (focus shows the stored
-                                    // value via `editor_display`), Enter sends
-                                    // the FULL new file name (extension
-                                    // preserved by `rename_new_file_name` —
-                                    // never re-appended here), Esc/blur
-                                    // revert with no callback. Click/keydown
-                                    // stop_propagation follows the persons
-                                    // rename precedent.
-                                    let rename_index = item.index;
-                                    let rename_stored = item.clean_name.clone();
-                                    let rename_file_name = item.file_name.clone();
-                                    let rename_display = editor_display(&rename_wip.read(), rename_index, &rename_stored);
-                                    let rename_error_text = rename_error_display.clone();
-                                    let mut rename_input_wip = rename_wip;
-                                    let mut rename_input_cleared = rename_note_cleared;
-                                    let rename_input_status = status_note_now.clone();
-                                    let mut rename_key_wip = rename_wip;
-                                    let mut rename_key_cleared = rename_note_cleared;
-                                    let mut rename_key_attempts = rename_attempts;
-                                    let rename_key_status = status_note_now.clone();
-                                    let rename_key_stored = rename_stored.clone();
-                                    let rename_key_file = rename_file_name.clone();
-                                    let rename_key_meta = on_meta_mutate;
-                                    let mut rename_blur_wip = rename_wip;
-                                    let mut rename_blur_cleared = rename_note_cleared;
-                                    let rename_blur_status = status_note_now.clone();
-                                    let mut rename_focus_cleared = rename_note_cleared;
-                                    let rename_focus_status = status_note_now.clone();
-                                    rsx! {
-                                        div { style: "margin-bottom: 4px;",
-                                            input {
-                                                key: "rename-{rename_index}",
-                                                "aria-label": "名前を変更",
-                                                title: "Enter: ファイル名を変更 / Esc・フォーカス外し: キャンセル",
-                                                r#type: "text",
-                                                value: "{rename_display}",
-                                                onclick: move |e: MouseEvent| e.stop_propagation(),
-                                                onfocus: move |_| rename_focus_cleared.set(rename_focus_status.clone()),
-                                                oninput: move |e: FormEvent| {
-                                                    rename_input_wip.set(Some((rename_index, e.value())));
-                                                    rename_input_cleared.set(rename_input_status.clone());
-                                                },
-                                                onkeydown: move |e: KeyboardEvent| {
-                                                    e.stop_propagation();
-                                                    match e.key() {
-                                                        Key::Enter => {
-                                                            let current = editor_display(&rename_key_wip.read(), rename_index, &rename_key_stored);
-                                                            let trimmed = current.trim().to_string();
-                                                            if !trimmed.is_empty() && trimmed != rename_key_stored {
-                                                                let new_file_name = rename_new_file_name(&trimmed, &rename_key_file);
-                                                                let next_attempt = *rename_key_attempts.read() + 1;
-                                                                rename_key_attempts.set(next_attempt);
-                                                                // Sentinel token (never equal to a
-                                                                // status string): the reply failure
-                                                                // note shows afresh even when it
-                                                                // repeats the same errMsg key.
-                                                                rename_key_cleared.set(format!("\u{1}rename-attempt-{next_attempt}"));
-                                                                rename_key_wip.set(Some((rename_index, trimmed)));
-                                                                rename_key_meta.call(MetaMutation::Rename {
-                                                                    index: rename_index,
-                                                                    new_file_name,
-                                                                });
-                                                            }
-                                                        }
-                                                        Key::Escape => {
-                                                            rename_key_wip.set(None);
-                                                            rename_key_cleared.set(rename_key_status.clone());
-                                                        }
-                                                        _ => {}
-                                                    }
-                                                },
-                                                onblur: move |_| {
-                                                    rename_blur_wip.set(None);
-                                                    rename_blur_cleared.set(rename_blur_status.clone());
-                                                },
-                                                style: "width: 100%; box-sizing: border-box; padding: 4px; font-weight: bold;",
-                                            }
-                                            if !rename_error_text.is_empty() {
-                                                div { style: "color: #b00020; font-size: 12px; margin-top: 2px;", "{rename_error_text}" }
-                                            }
-                                        }
-                                    }
-                                }
-                                p { strong { "ファイル名: " } "{item.file_name}" }
-                                p { strong { "パス: " } "{selected_path_text}" }
-                                if meta_show_duration_on && show_duration_row(item) {
-                                    p { strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
-                                }
-                                if meta_show_size_on {
-                                    p { strong { "サイズ: " } "{format_file_size(item.file_size)}" }
-                                }
-                                if meta_show_resolution_on {
-                                    p { strong { "解像度: " } "{item.width}×{item.height}" }
-                                }
-                                if meta_show_bitrate_on {
-                                    p { strong { "ビットレート: " } "{bitrate_label(item.bitrate)}" }
-                                }
-                                if meta_show_fps_on && item.fps != 0.0 {
-                                    p { strong { "FPS: " } "{item.fps} fps" }
-                                }
-                                if meta_show_times_played_on && item.times_played > 0 {
-                                    p { strong { "再生回数: " } "{item.times_played}" }
-                                }
-                                if meta_show_year_on {
-                                    {
-                                        // Year input (Slice 9, Task 2; Angular
-                                        // meta.ts validateYear/preventUnwanted-
-                                        // Keypress/autoFillYear): click on empty
-                                        // fills "2000" into the input ONLY (not
-                                        // committed — carry-forward ruling);
-                                        // `. e - +` keys are prevented; Enter/
-                                        // blur commit via `validate_year_input`;
-                                        // Esc reverts to the stored value.
-                                        let year_index = item.index;
-                                        let year_stored = item.year.map(|y| y.to_string()).unwrap_or_default();
-                                        let year_display = editor_display(&year_wip.read(), year_index, &year_stored);
-                                        let mut year_click_wip = year_wip;
-                                        let year_click_display = year_display.clone();
-                                        let mut year_input_wip = year_wip;
-                                        let mut year_key_wip = year_wip;
-                                        let year_key_stored = year_stored.clone();
-                                        let year_key_meta = on_meta_mutate;
-                                        let mut year_blur_wip = year_wip;
-                                        let year_blur_meta = on_meta_mutate;
-                                        rsx! {
-                                            p { strong { "年: " }
-                                                input {
-                                                    key: "year-{year_index}",
-                                                    "aria-label": "年",
-                                                    r#type: "text",
-                                                    placeholder: "YYYY",
-                                                    value: "{year_display}",
-                                                    onclick: move |e: MouseEvent| {
-                                                        e.stop_propagation();
-                                                        if year_click_display.is_empty() {
-                                                            year_click_wip.set(Some((year_index, "2000".to_string())));
-                                                        }
-                                                    },
-                                                    oninput: move |e: FormEvent| {
-                                                        year_input_wip.set(Some((year_index, e.value())));
-                                                    },
-                                                    onkeydown: move |e: KeyboardEvent| {
-                                                        if year_key_is_blocked(&e.key()) {
-                                                            e.prevent_default();
-                                                            return;
-                                                        }
-                                                        match e.key() {
-                                                            Key::Enter => {
-                                                                let current = editor_display(&year_key_wip.read(), year_index, &year_key_stored);
-                                                                year_key_meta.call(MetaMutation::SetYear {
-                                                                    index: year_index,
-                                                                    year: validate_year_input(&current),
-                                                                });
-                                                                year_key_wip.set(None);
-                                                            }
-                                                            Key::Escape => year_key_wip.set(None),
-                                                            _ => {}
-                                                        }
-                                                    },
-                                                    onblur: move |_| {
-                                                        let snapshot = year_blur_wip.read().clone();
-                                                        if let Some((wip_index, text)) = snapshot {
-                                                            if wip_index == year_index {
-                                                                year_blur_meta.call(MetaMutation::SetYear {
-                                                                    index: year_index,
-                                                                    year: validate_year_input(&text),
-                                                                });
-                                                                year_blur_wip.set(None);
-                                                            }
-                                                        }
-                                                    },
-                                                    style: "width: 80px; padding: 4px;",
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                {
-                                    // Stars widget (Slice 9, Task 2; Angular
-                                    // meta.html star buttons 1.5..5.5): lit at
-                                    // `stars > 1..5`; clicking the current
-                                    // rating sends 0.5 (`star_rating_for_click`).
-                                    let stars_index = item.index;
-                                    let stars_current = item.stars;
-                                    let stars_meta = on_meta_mutate;
-                                    let stars_text = selected_stars_text.clone();
-                                    rsx! {
-                                        div { style: "display: flex; align-items: center; gap: 2px; margin: 4px 0;",
-                                            strong { "スター: " }
-                                            for (button_value, threshold) in [(1.5, 1.0), (2.5, 2.0), (3.5, 3.0), (4.5, 4.0), (5.5, 5.0)] {
-                                                {
-                                                    let lit = star_button_lit(stars_current, threshold);
-                                                    let glyph = if lit { "★" } else { "☆" };
-                                                    let click_value = button_value;
-                                                    let click_current = stars_current;
-                                                    let click_index = stars_index;
-                                                    let mutate = stars_meta;
-                                                    let button_style = if lit { "background: transparent; border: none; cursor: pointer; color: #e6a817; font-size: 16px; padding: 0 2px;" } else { "background: transparent; border: none; cursor: pointer; color: #999; font-size: 16px; padding: 0 2px;" };
-                                                    rsx! {
-                                                        button {
-                                                            key: "star-{click_value}",
-                                                            title: "{click_value}",
-                                                            "aria-label": "スター {click_value}",
-                                                            style: "{button_style}",
-                                                            onclick: move |e: MouseEvent| {
-                                                                e.stop_propagation();
-                                                                mutate.call(MetaMutation::SetStars {
-                                                                    index: click_index,
-                                                                    stars: star_rating_for_click(click_current, click_value),
-                                                                });
-                                                            },
-                                                            "{glyph}"
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            span { style: "font-size: 12px; margin-left: 4px;", "{stars_text}" }
-                                        }
-                                    }
-                                }
-                                if !selected_chips.is_empty() {
-                                    div {
-                                        style: "margin-top: 4px;",
-                                        strong { "タグ: " }
-                                        for chip in selected_chips {
-                                            {
-                                                let is_manual = chip.source == TagSource::Manual;
-                                                let chip_title = if is_manual {
-                                                    "クリック: フィルターに追加 / Shift+クリック: 除外に追加 / 右クリック・色ボタン: 色を変更"
-                                                } else {
-                                                    "クリック: フィルターに追加 / Shift+クリック: 除外に追加"
-                                                };
-                                                let removable = chip.removable;
-                                                let chip_bg = chip.color.clone();
-                                                let chip_fg = tag_text_color(&chip.color);
-                                                let chip_name = chip.name.clone();
-                                                let click_name = chip.name.clone();
-                                                let context_name = chip.name.clone();
-                                                let palette_name = chip.name.clone();
-                                                let remove_name = chip.name.clone();
-                                                let displayed_index = item.index;
-                                                let chip_batch = batch_on;
-                                                let chip_selection = selection_indices.clone();
-                                                let chip_mutate = on_tag_mutate;
-                                                let chip_mutate_remove = on_tag_mutate;
-                                                let chip_autoset = on_tag_filter_autoset;
-                                                let mut chip_intersection = tag_intersection;
-                                                let mut chip_exclusion = tag_exclusion;
-                                                let mut context_picker = picker_tag;
-                                                let mut context_pos = picker_pos;
-                                                let mut palette_picker = picker_tag;
-                                                let mut palette_pos = picker_pos;
-                                                rsx! {
-                                                    span {
-                                                        key: "{chip_name}",
-                                                        title: "{chip_title}",
-                                                        style: format!("display: inline-flex; align-items: center; gap: 2px; background: {chip_bg}; color: {chip_fg}; border-radius: 10px; padding: 2px 8px; margin: 2px 4px 2px 0; cursor: pointer; font-size: 12px;"),
-                                                        onclick: move |e: MouseEvent| {
-                                                            e.stop_propagation();
-                                                            let modifiers = e.modifiers();
-                                                            // Gesture precedence: batch > Alt-remove-batch >
-                                                            // Shift-exclusion > plain. In batch mode the
-                                                            // mutation targets the SELECTION indices.
-                                                            if chip_batch {
-                                                                if chip_selection.is_empty() {
-                                                                    return;
-                                                                }
-                                                                let mutation = if modifiers.contains(Modifiers::ALT) {
-                                                                    TagMutation::RemoveTag {
-                                                                        indices: chip_selection.clone(),
-                                                                        tag: click_name.clone(),
-                                                                    }
-                                                                } else {
-                                                                    TagMutation::AddTag {
-                                                                        indices: chip_selection.clone(),
-                                                                        tag: click_name.clone(),
-                                                                    }
-                                                                };
-                                                                chip_mutate.call(mutation);
-                                                            } else if modifiers.contains(Modifiers::SHIFT) {
-                                                                chip_autoset.call(TagSort::Exclusion);
-                                                                let mut set = chip_exclusion.write();
-                                                                if !set.iter().any(|tag| tag == &click_name) {
-                                                                    set.push(click_name.clone());
-                                                                }
-                                                            } else {
-                                                                chip_autoset.call(TagSort::Intersection);
-                                                                let mut set = chip_intersection.write();
-                                                                if !set.iter().any(|tag| tag == &click_name) {
-                                                                    set.push(click_name.clone());
-                                                                }
-                                                            }
-                                                        },
-                                                        oncontextmenu: move |e: MouseEvent| {
-                                                            if is_manual {
-                                                                e.prevent_default();
-                                                                e.stop_propagation();
-                                                                context_pos.set((e.client_coordinates().x, e.client_coordinates().y));
-                                                                context_picker.set(Some(context_name.clone()));
-                                                            }
-                                                        },
-                                                        "{chip_name}"
-                                                        if removable {
-                                                            button {
-                                                                title: "タグを削除",
-                                                                style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
-                                                                onclick: move |e: MouseEvent| {
-                                                                    e.stop_propagation();
-                                                                    chip_mutate_remove.call(TagMutation::RemoveTag {
-                                                                        indices: vec![displayed_index],
-                                                                        tag: remove_name.clone(),
-                                                                    });
-                                                                },
-                                                                "×"
-                                                            }
-                                                        }
-                                                        if is_manual {
-                                                            button {
-                                                                title: "タグ色を変更",
-                                                                style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
-                                                                onclick: move |e: MouseEvent| {
-                                                                    e.stop_propagation();
-                                                                    let point = e.client_coordinates();
-                                                                    if palette_picker.read().as_deref() == Some(palette_name.as_str()) {
-                                                                        palette_picker.set(None);
-                                                                    } else {
-                                                                        palette_pos.set((point.x, point.y));
-                                                                        palette_picker.set(Some(palette_name.clone()));
-                                                                    }
-                                                                },
-                                                                "色"
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if manual_tags_on {
-                                    {
-                                        let input_value = tag_input_now.clone();
-                                        let mut input_signal = tag_input;
-                                        let mut input_note_signal = tag_note;
-                                        let key_mutate = on_tag_mutate;
-                                        let key_batch = batch_on;
-                                        let key_selection = selection_indices.clone();
-                                        let key_index = item.index;
-                                        let key_manual = item.tags.clone();
-                                        let mut key_input = tag_input;
-                                        let mut key_note = tag_note;
-                                        let key_suggestion = tag_suggestion.clone();
-                                        let note_text = tag_note_now.clone();
-                                        let suggestion_text = tag_suggestion.clone().unwrap_or_default();
-                                        let has_suggestion = tag_suggestion.is_some();
-                                        rsx! {
-                                            div {
-                                                style: "margin-top: 6px;",
-                                                div {
-                                                    style: "display: flex; gap: 6px; align-items: center;",
-                                                    input {
-                                                        r#type: "text",
-                                                        placeholder: "タグを追加",
-                                                        value: "{input_value}",
-                                                        oninput: move |e: FormEvent| {
-                                                            input_signal.set(e.value());
-                                                            input_note_signal.set(String::new());
-                                                        },
-                                                        onkeydown: move |e: KeyboardEvent| {
-                                                            match e.key() {
-                                                                Key::Enter => {
-                                                                    let typed = key_input.read().clone();
-                                                                    submit_tag_input(key_mutate, &typed, key_batch, &key_selection, key_index, &key_manual, key_input, key_note);
-                                                                }
-                                                                Key::Tab => {
-                                                                    if let Some(suggestion) = &key_suggestion {
-                                                                        e.prevent_default();
-                                                                        let suggestion = suggestion.clone();
-                                                                        submit_tag_input(key_mutate, &suggestion, key_batch, &key_selection, key_index, &key_manual, key_input, key_note);
-                                                                    }
-                                                                }
-                                                                Key::Escape => {
-                                                                    key_input.set(String::new());
-                                                                    key_note.set(String::new());
-                                                                }
-                                                                _ => {}
-                                                            }
-                                                        },
-                                                        style: "flex: 1; max-width: 200px; padding: 4px;",
-                                                    }
-                                                    if has_suggestion {
-                                                        span {
-                                                            style: "color: #666; font-size: 12px;",
-                                                            "{suggestion_text}"
-                                                        }
-                                                    }
-                                                }
-                                                if !note_text.is_empty() {
-                                                    div {
-                                                        style: "color: #b00020; font-size: 12px; margin-top: 2px;",
-                                                        "{note_text}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if show_video_notes_on {
-                                    {
-                                        // Notes textarea (Slice 9, Task 2;
-                                        // Angular meta saveVideoNotes): seeded
-                                        // from `notes`, blur commits verbatim.
-                                        let notes_index = item.index;
-                                        let notes_stored = item.notes.clone();
-                                        let notes_display = editor_display(&notes_wip.read(), notes_index, &notes_stored);
-                                        let mut notes_input_wip = notes_wip;
-                                        let mut notes_blur_wip = notes_wip;
-                                        let notes_blur_meta = on_meta_mutate;
-                                        rsx! {
-                                            div { style: "margin-top: 6px;",
-                                                textarea {
-                                                    key: "notes-{notes_index}",
-                                                    "aria-label": "メモ",
-                                                    placeholder: "メモ",
-                                                    value: "{notes_display}",
-                                                    oninput: move |e: FormEvent| {
-                                                        notes_input_wip.set(Some((notes_index, e.value())));
-                                                    },
-                                                    onblur: move |_| {
-                                                        let snapshot = notes_blur_wip.read().clone();
-                                                        if let Some((wip_index, text)) = snapshot {
-                                                            if wip_index == notes_index {
-                                                                notes_blur_meta.call(MetaMutation::SetNotes {
-                                                                    index: notes_index,
-                                                                    notes: text,
-                                                                });
-                                                                notes_blur_wip.set(None);
-                                                            }
-                                                        }
-                                                    },
-                                                    style: "width: 100%; min-height: 60px; box-sizing: border-box; padding: 4px;",
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                button {
-                                    onclick: {
-                                        let idx = item.index;
-                                        move |_| on_open.call(idx)
-                                    },
-                                    style: "padding: 8px 16px; font-size: 14px;",
-                                    // Same on_open for both: for photos the
-                                    // App routes it to the photo viewer
-                                    // (no timesPlayed increment, no player).
-                                    if item.is_photo {
-                                        "写真を表示"
-                                    } else {
-                                        "再生 / 開く"
-                                    }
-                                }
-                                button {
-                                    // Thumbnail replace (Slice 9 spec Goal 6;
-                                    // Task 2 brief's Produces list omits the
-                                    // trigger, but the Task 1 plumbing exists
-                                    // and Task 4's GUI journey needs it): the
-                                    // App callback opens the async image
-                                    // picker and routes the pick to core
-                                    // `replace_thumbnail`.
-                                    onclick: {
-                                        let idx = item.index;
-                                        let replace_meta = on_meta_mutate;
-                                        move |e: MouseEvent| {
-                                            e.stop_propagation();
-                                            replace_meta.call(MetaMutation::ReplaceThumbnail { index: idx });
-                                        }
-                                    },
-                                    style: "margin-top: 6px; padding: 6px 12px; font-size: 12px;",
-                                    "サムネイルを置き換える"
-                                }
+                            MetaEditor {
+                                item: item.clone(),
+                                path_text: selected_path_text.clone(),
+                                chips: selected_chips.clone(),
+                                tag_suggestion: tag_suggestion.clone(),
+                                batch_on,
+                                selection_indices: selection_indices.clone(),
+                                tag_input,
+                                tag_note,
+                                picker_tag,
+                                picker_pos,
+                                tag_intersection,
+                                tag_exclusion,
+                                year_wip,
+                                notes_wip,
+                                rename_wip,
+                                rename_note_cleared,
+                                rename_attempts,
+                                status_note,
+                                on_meta_mutate,
+                                on_tag_mutate,
+                                on_tag_filter_autoset,
+                                on_open,
+                                manual_tags_on,
+                                show_video_notes_on,
+                                meta_show_duration_on,
+                                meta_show_size_on,
+                                meta_show_resolution_on,
+                                meta_show_bitrate_on,
+                                meta_show_fps_on,
+                                meta_show_times_played_on,
+                                meta_show_year_on,
                             }
                         },
                         None => rsx! {
@@ -4243,6 +4378,8 @@ mod tests {
         assert!(folder_stage_active(true, ViewMode::Files));
         assert!(folder_stage_active(true, ViewMode::Clips));
         assert!(!folder_stage_active(true, ViewMode::Filmstrip));
+        assert!(!folder_stage_active(true, ViewMode::Details));
+        assert!(!folder_stage_active(true, ViewMode::Details2));
         assert!(!folder_stage_active(false, ViewMode::Thumbnail));
         assert!(!folder_stage_active(false, ViewMode::Files));
         assert!(!folder_stage_active(false, ViewMode::Clips));
@@ -4258,6 +4395,10 @@ mod tests {
         assert_eq!(grid_geometry(ViewMode::Clips), (GRID_COLUMNS, GRID_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Filmstrip), (1, FILM_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Files), (1, 30));
+        // Details/Details2 (Slice 11): the meta-editor rows at
+        // the fixed DETAILS_ROW_H, one column vs two.
+        assert_eq!(grid_geometry(ViewMode::Details), (1, DETAILS_ROW_H));
+        assert_eq!(grid_geometry(ViewMode::Details2), (2, DETAILS_ROW_H));
     }
 
     #[test]
