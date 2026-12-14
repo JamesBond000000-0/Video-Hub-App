@@ -2388,7 +2388,7 @@ exe 横に種付けする（複写側のみ `appState.currentVhaFile` を `""` �
   外形高 797→772→747）。本タスクではアプリを変更せず欠陥として
   記録する。最大化往復（非コア観測）は PASS（`IsZoomed` も外形も
   完全に復元）。
-- **(e) インストーラ: SKIP-ENV（検査のみ PASS）**。makensis は
+- **(e) インストーラ: SKIP-ENV（未検証・検査のみ）**。makensis は
   PATH にも通常の NSIS 配置場所にも存在しないため、インストール
   は一切行っていない（Task 2 の確認と一致）。代わりに
   `packaging/VideoHubApp.nsi` の検査を行い、全項目 True を確認
@@ -2473,7 +2473,7 @@ restore with the old derivation once, then upgrade on capture.
   Maximized is now a core gate `d-window-maximized`: PASS —
   IsZoomed true before/after, outer −9,−9-1929,1029 and client
   0,54-1920,1020 restored at 0px.
-- (e) installer: PASS as SKIP-ENV (inspection only, makensis
+- (e) installer: SKIP-ENV — NOT verified (inspection only, makensis
   absent; no tools installed). Controller waiver recorded:
   **installer never exercised on this machine; NSIS script
   inspection-only** — Phase 4 known gap.
@@ -2484,3 +2484,36 @@ restore with the old derivation once, then upgrade on capture.
 Baselines after the fix: desktop tests 311 passed (306 + 5 new
 clamp/builder/legacy tests), workspace 65 passed / 2 ignored,
 exactly the 2 pre-existing warnings.
+
+**Known gaps (recorded in fix wave round 2, final review):**
+
+- **Exe icon resource absent.** The ProgID `DefaultIcon`, the
+  Start-menu shortcut icon, and the uninstall `DisplayIcon` all
+  point at `"<exe>",0`, but the payload `vha-desktop.exe` carries
+  no icon resource, so Explorer / file-association / shortcut /
+  Add-Remove-Programs views show generic icons. The shipped
+  `src-tauri/icons/icon.ico` is not included in the payload; it
+  feeds only the NSIS installer wizard icons (build-time
+  `MUI_ICON`) and, via the embedded copy, the working runtime
+  window/tray icons.
+- **Portable `portable` marker is a manual zip step.** No script
+  in the branch writes the marker into the portable zip:
+  `packaging/build-payload.ps1`'s header asserts "the zip step
+  adds the marker", but no zip step exists (no `Compress-Archive`
+  anywhere under `apps/vha-desktop`); the task21 gate added the
+  marker only to its throwaway test copy. Without the marker a
+  fresh zip (no beside-exe `settings.json` either) does not
+  trigger portable detection and falls back to installed mode
+  (APPDATA settings); portable locality for the zip edition
+  depends on that manual marker step or on a seeded beside-exe
+  `settings.json`.
+- **Installer never verified** (SKIP-ENV above): makensis absent;
+  the NSIS build/install/uninstall path has never been exercised
+  on this machine. The waiver above stands.
+- **Single-instance exit-code change (fix wave round 2) is
+  unit-covered only.** The duplicate branch's hard-failure and
+  failed-forward paths (exit 1, logged) changed after GUI
+  verification; no GUI rerun was done in that wave — the Task 5
+  GUI evidence stands for the happy-path forward (exit 0). The
+  decision logic is covered by unit tests
+  (`classify_mutex_outcome` / `duplicate_exit_code`).
