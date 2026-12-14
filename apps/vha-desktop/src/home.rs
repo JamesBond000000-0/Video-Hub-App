@@ -19,9 +19,11 @@
 //! metadata editing, sorting UI. (Files view and folder synthetics
 //! landed in Phase 3 Slice 8; Filmstrip-row hover pan scrub landed
 //! in Phase 3 Slice 12 — its fraction divides the wrapper-relative
-//! mouse x by the row width measured via `get_client_rect` at row
-//! mount, with the nominal fallback in `pan_fraction_from_x`
-//! before/without a measurement.)
+//! mouse x by the row width pushed by the wrapper's
+//! ResizeObserver (fix wave; the awaited rect query is
+//! unreachable here since `onmounted` is never delivered),
+//! with the nominal fallback in `pan_fraction_from_x` only as
+//! a transient guard.)
 
 use std::path::{Path, PathBuf};
 
@@ -581,14 +583,15 @@ const FILM_ROW_FALLBACK_W: f64 = 1000.0;
 /// mouse x: the fraction derivation is `x / row_width`, clamped
 /// to 0..1, where `x` is `MouseEvent::element_coordinates().x`
 /// relative to the row wrapper element the handlers attach to
-/// and `row_width` is that wrapper's measured client-rect width
-/// (captured via `get_client_rect` at row mount into the
-/// `film_row_w` Signal). Percentage `background-position-x`
-/// tolerates the pre-measurement window: until the measurement
-/// resolves `row_width` reads 0 and the fraction divides by
-/// [`FILM_ROW_FALLBACK_W`] instead, so the strip still pans in
-/// the right direction (and saturates gracefully) rather than
-/// staying pinned. A non-positive/non-finite measured width
+/// and `row_width` is that wrapper's measured width (pushed
+/// by its ResizeObserver `onresize` entry on activation and
+/// every resize — see the measurement note by `trace_film`).
+/// Until a
+/// measurement resolves `row_width` reads 0 and the fraction
+/// divides by [`FILM_ROW_FALLBACK_W`] instead (transient guard
+/// only), so the strip still pans in the right direction (and
+/// saturates gracefully) rather than staying pinned. A
+/// non-positive/non-finite measured width
 /// likewise falls back; a non-finite `x` reads as the strip
 /// start (0), matching `scrub_thumb_index`'s NaN guard. Recorded
 /// deviation from Angular's pixel formula
@@ -601,22 +604,63 @@ pub(crate) fn pan_fraction_from_x(x: f64, row_width: f64) -> f64 {
     if !x.is_finite() {
         return 0.0;
     }
-    let width = if row_width.is_finite() && row_width > 0.0 {
+    (x / effective_film_row_width(row_width)).clamp(0.0, 1.0)
+}
+
+/// Effective Filmstrip row width (px): the measured width when
+/// finite and positive, else the nominal fallback. Single
+/// choke point for the fallback so the fraction, the pixel-pan
+/// container width, and the click index always divide by the
+/// same denominator.
+pub(crate) fn effective_film_row_width(row_width: f64) -> f64 {
+    if row_width.is_finite() && row_width > 0.0 {
         row_width
     } else {
         FILM_ROW_FALLBACK_W
-    };
-    (x / width).clamp(0.0, 1.0)
+    }
 }
 
-/// Filmstrip background-size width percent (Slice 12):
-/// `screens * 100`, floored at one frame so `screens == 0`
-/// still renders a single-frame strip. Photo rows carry
-/// `screens == 1` (100%): percentage pan over a container-sized
-/// background is a no-op, exactly the desired single-frame
-/// behavior.
-pub(crate) fn filmstrip_bg_size_pct(screens: u64) -> u64 {
-    screens.max(1) * 100
+/// Filmstrip strip image height (px): the rendered row image
+/// height (the pre-Slice-12 `<img>` box height, Angular's
+/// `imgHeight` for this view). The strip composite is
+/// `screens` frames of 16:9 side by side (core extracts
+/// 512x288 frames), so at this height each frame renders
+/// `FILM_IMG_H * 16/9` px wide.
+pub(crate) const FILM_IMG_H: f64 = 140.0;
+
+/// One filmstrip frame's rendered width (px) at
+/// [`FILM_IMG_H`]: `140 * 16/9` (Angular's hardcoded 16:9).
+pub(crate) fn film_frame_w() -> f64 {
+    FILM_IMG_H * 16.0 / 9.0
+}
+
+/// Filmstrip pixel pan (Slice 12 fix wave): the CSS
+/// `background-position-x` (px, always ≤ 0) for hover fraction
+/// `frac` over a strip container `container_w` px wide:
+/// `-clamp(frac, 0, 1) * max(0, totalW - containerW)` with
+/// `totalW = max(screens, 1) * film_frame_w()` (the composite
+/// is aspect-preserved by `background-size: auto 140px`, so
+/// its rendered width is exactly that). frac=0 aligns frame
+/// 1's left edge with the container left; frac=1 aligns the
+/// last frame's right edge with the container right — no
+/// blank overscroll. `totalW <= containerW` (photo
+/// screens=1 in a wide row, screens=0 floored to one frame,
+/// short strips) never pans. Non-finite `frac` reads as the
+/// strip start; a non-finite/negative container reads as 0
+/// (callers pass the effective measured width minus wrapper
+/// chrome, so this is only a guard).
+pub(crate) fn filmstrip_bg_pos_x_px(frac: f64, screens: u64, container_w: f64) -> f64 {
+    if !frac.is_finite() {
+        return 0.0;
+    }
+    let total_w = screens.max(1) as f64 * film_frame_w();
+    let container_w = if container_w.is_finite() && container_w > 0.0 {
+        container_w
+    } else {
+        0.0
+    };
+    let travel = (total_w - container_w).max(0.0);
+    -(frac.clamp(0.0, 1.0) * travel)
 }
 
 /// Filmstrip click thumb index (Slice 12): the pan fraction of
@@ -630,6 +674,51 @@ pub(crate) fn filmstrip_bg_size_pct(screens: u64) -> u64 {
 pub(crate) fn filmstrip_thumb_index_from_x(x: f64, row_width: f64, screens: u64) -> usize {
     thumb_index_from_frac(pan_fraction_from_x(x, row_width), screens)
 }
+
+/// Env-gated filmstrip-width trace (Slice 12 fix wave, mirror
+/// of the Slice 6 `VHA_KEY_TRACE` pattern in app.rs): when
+/// `VHA_FILM_TRACE` names a file, every width-measurement
+/// attempt and every Filmstrip index derivation appends one
+/// line there, separating "the webview never answered the rect
+/// query" from "the query answered but the handler misused
+/// it" in GUI probes. Inert (one OnceLock env read) when unset.
+static FILM_TRACE_PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn trace_film(line: String) {
+    let path = FILM_TRACE_PATH.get_or_init(|| {
+        std::env::var("VHA_FILM_TRACE")
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+    if let Some(path) = path {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+// Filmstrip row-width measurement (Slice 12 fix wave): the
+// row wrapper's `onresize` handler stores the ResizeObserver
+// border-box width pushed by the interpreter for THAT element
+// (the same wrapper whose `element_coordinates().x` the
+// handlers read) into `film_row_w`, traced via `trace_film`.
+// The observer's initial callback lands on Filmstrip
+// activation and every window resize re-pushes, so the width
+// is fresh at hover/click time. The query-based alternative
+// (`MountedData::get_client_rect` awaited in-handler) is
+// unreachable in this stack: `onmounted` is never delivered
+// to these row divs under dioxus-desktop 0.7.10 (traced in
+// the fix-wave GUI runs — zero mount-handler firings, so no
+// element handle ever exists to query), which is also why
+// the Task 2 mount-time measurement silently fell back to
+// 1000px. Only finite positive widths land (same-value
+// guarded); until the first push the nominal fallback in
+// `effective_film_row_width` governs (transient guard).
 
 /// Initial hover scrub fraction for a tile (Angular
 /// thumbnail.ts): `defaultScreenOffset` is
@@ -2537,14 +2626,14 @@ pub fn HomeView(
     // thumb reads.
     let mut scrub = use_signal(|| 0.0f64);
     // Measured Filmstrip row-wrapper width (px, Slice 12):
-    // written by each Filmstrip row's `onmounted` client-rect
-    // query (all rows share the full column width, so the last
-    // writer wins harmlessly). 0 until the first measurement
-    // resolves — `pan_fraction_from_x` substitutes its nominal
-    // fallback for any non-positive width. A window resize
-    // leaves the value stale until a row remounts (scroll /
-    // mode switch); recorded deviation, same class as the Full
-    // view's fixed gallery width.
+    // pushed by each Filmstrip row wrapper's ResizeObserver
+    // (`onresize`, fix wave — initial callback on activation
+    // plus every resize; all rows share the full column
+    // width, so the last writer wins harmlessly). 0 until the
+    // first push lands — `pan_fraction_from_x` substitutes
+    // its nominal fallback for any non-positive width
+    // (transient guard only; pushes and derivations are
+    // traced under `VHA_FILM_TRACE`).
     let film_row_w = use_signal(|| 0.0f64);
     let mut first_row = use_signal(|| 0usize);
     // Full-view pixel scroll (Slice 10, Task 1): variable row
@@ -3747,7 +3836,7 @@ pub fn HomeView(
                                         let film_w_move = film_row_w;
                                         let film_w_click = film_row_w;
                                         let film_w_dbl = film_row_w;
-                                        let film_w_mount = film_row_w;
+                                        let mut film_w_resize = film_row_w;
                                         let dbl_screens = item_screens;
                                         let dbl_is_thumbnail = mode == ViewMode::Thumbnail;
                                         let gesture_meta = on_meta_mutate;
@@ -3838,6 +3927,19 @@ pub fn HomeView(
                                             "1px solid #ccc;"
                                         };
                                         let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
+                                        // Filmstrip pixel pan (fix wave):
+                                        // container = strip content width
+                                        // (effective measured row width
+                                        // minus wrapper chrome: borders
+                                        // 2*full_border_px + padding 8).
+                                        let film_container_w = effective_film_row_width(
+                                            *film_row_w.read(),
+                                        ) - (2.0 * full_border_px + 8.0);
+                                        let film_pos_px = filmstrip_bg_pos_x_px(
+                                            *scrub.read(),
+                                            item.screens,
+                                            film_container_w,
+                                        );
                                         rsx! {
                                             div {
                                                 key: "{item.hash}",
@@ -3847,29 +3949,43 @@ pub fn HomeView(
                                                 },
                                                 onmouseleave: move |_| hovered.set(None),
                                                 // Filmstrip row-width
-                                                // measurement (Slice 12;
-                                                // Filmstrip rows only —
-                                                // the handler no-ops in
+                                                // measurement (Slice 12,
+                                                // fix wave; Filmstrip
+                                                // rows only — no-op in
                                                 // every other mode): the
-                                                // wrapper's client rect
-                                                // is the denominator the
-                                                // pan fraction divides by.
-                                                // Failure (unsupported /
-                                                // stale element) keeps
-                                                // the previous value and
-                                                // the nominal fallback.
-                                                onmounted: move |e: MountedEvent| {
+                                                // ResizeObserver push for
+                                                // THIS wrapper element
+                                                // lands its border-box
+                                                // width on activation and
+                                                // every resize, keeping
+                                                // `film_row_w` fresh for
+                                                // the hover/click
+                                                // derivations (traced
+                                                // under `VHA_FILM_TRACE`).
+                                                // The awaited-query
+                                                // alternative is
+                                                // unreachable here —
+                                                // `onmounted` is never
+                                                // delivered to these divs
+                                                // in this stack, so no
+                                                // element handle exists
+                                                // to query (see the
+                                                // measurement note by
+                                                // `trace_film`).
+                                                onresize: move |e: ResizeEvent| {
                                                     if row_is_filmstrip {
-                                                        let data = e.data();
-                                                        let mut width_signal = film_w_mount;
-                                                        spawn(async move {
-                                                            if let Ok(rect) = data.get_client_rect().await {
-                                                                let width = rect.size.width;
-                                                                if width.is_finite() && width > 0.0 {
-                                                                    width_signal.set(width);
-                                                                }
+                                                        if let Ok(size) = e.data().get_border_box_size() {
+                                                            let width = size.width;
+                                                            trace_film(format!(
+                                                                "resize-push width={width}"
+                                                            ));
+                                                            if width.is_finite()
+                                                                && width > 0.0
+                                                                && (*film_w_resize.read() - width).abs() > 0.5
+                                                            {
+                                                                film_w_resize.set(width);
                                                             }
-                                                        });
+                                                        }
                                                     }
                                                 },
                                                 onmousemove: move |e: MouseEvent| {
@@ -3933,15 +4049,33 @@ pub fn HomeView(
                                                         // than the hover Signal.
                                                         e.stop_propagation();
                                                         let fraction = if row_is_filmstrip {
-                                                            pan_fraction_from_x(
-                                                                e.element_coordinates().x,
-                                                                *film_w_click.read(),
-                                                            )
+                                                            // Width from the
+                                                            // wrapper's own
+                                                            // ResizeObserver
+                                                            // pushes (fix
+                                                            // wave; refreshed
+                                                            // on activation
+                                                            // and resize).
+                                                            let click_x = e.element_coordinates().x;
+                                                            let stored_w = *film_w_click.read();
+                                                            let frac = pan_fraction_from_x(
+                                                                click_x, stored_w,
+                                                            );
+                                                            trace_film(format!(
+                                                                "derive gesture index={item_index} x={click_x} widthStored={stored_w} widthUsed={} frac={frac} screens={item_screens}",
+                                                                effective_film_row_width(stored_w)
+                                                            ));
+                                                            frac
                                                         } else {
                                                             *scrub_click.read()
                                                         };
                                                         let thumb_index =
                                                             thumb_index_from_frac(fraction, item_screens);
+                                                        if row_is_filmstrip {
+                                                            trace_film(format!(
+                                                                "derive gesture-result index={item_index} thumb={thumb_index}"
+                                                            ));
+                                                        }
                                                         gesture_meta.call(MetaMutation::SetDefaultScreen {
                                                             index: item_index,
                                                             thumb_index,
@@ -3978,11 +4112,25 @@ pub fn HomeView(
                                                                 dbl_screens,
                                                             ))
                                                         } else if row_is_filmstrip {
-                                                            Some(filmstrip_thumb_index_from_x(
-                                                                e.element_coordinates().x,
-                                                                *film_w_dbl.read(),
+                                                            // Width from the
+                                                            // wrapper's
+                                                            // ResizeObserver
+                                                            // pushes (fix
+                                                            // wave; see the
+                                                            // gesture branch
+                                                            // above).
+                                                            let click_x = e.element_coordinates().x;
+                                                            let stored_w = *film_w_dbl.read();
+                                                            let derived = filmstrip_thumb_index_from_x(
+                                                                click_x,
+                                                                stored_w,
                                                                 dbl_screens,
-                                                            ))
+                                                            );
+                                                            trace_film(format!(
+                                                                "derive dblclick index={item_index} x={click_x} widthStored={stored_w} widthUsed={} thumb={derived} screens={dbl_screens}",
+                                                                effective_film_row_width(stored_w)
+                                                            ));
+                                                            Some(derived)
                                                         } else {
                                                             None
                                                         };
@@ -4032,26 +4180,37 @@ pub fn HomeView(
                                                         }
                                                     }
                                                     // Filmstrip row (Slice 12;
-                                                    // Angular `filmstrip.component`):
-                                                    // with `hoverScrub` on, the
-                                                    // row image is a background
-                                                    // div panning by hover
-                                                    // fraction — `background-size:
-                                                    // {screens*100}% 100%` +
-                                                    // `background-position-x:
-                                                    // {frac*100}%`, the Thumbnail
-                                                    // hover trick over the same
-                                                    // `filmstrips/<hash>.jpg`. The
-                                                    // box is exactly the old
-                                                    // `<img>` box (100% x 140px),
-                                                    // so the fixed row budget is
+                                                    // Angular `filmstrip.component`;
+                                                    // aspect/pixel-pan reworked in
+                                                    // the fix wave): with
+                                                    // `hoverScrub` on, the row
+                                                    // image is a background div
+                                                    // over the same
+                                                    // `filmstrips/<hash>.jpg`,
+                                                    // sized `auto {FILM_IMG_H}px`
+                                                    // so the composite keeps its
+                                                    // aspect (each 16:9 frame
+                                                    // renders ~249px wide) and
+                                                    // panned by PIXEL
+                                                    // `background-position-x`
+                                                    // (`film_pos_px`, clamped so
+                                                    // frac=1 puts the last
+                                                    // frame's right edge at the
+                                                    // container right — no blank
+                                                    // overscroll). The box is
+                                                    // exactly the old `<img>`
+                                                    // box (100% x 140px), so the
+                                                    // fixed row budget is
                                                     // unchanged; like Angular, the
                                                     // offset persists after the
                                                     // cursor leaves (mousemove
                                                     // is the only writer, plus
                                                     // the enter reset above).
                                                     // Photo rows (screens=1)
-                                                    // pan no-op naturally.
+                                                    // pan no-op naturally (the
+                                                    // single frame is narrower
+                                                    // than a wide container, so
+                                                    // travel clamps to 0).
                                                     // `hoverScrub` off keeps the
                                                     // static first-frame `<img>`
                                                     // verbatim. The epoch key
@@ -4064,8 +4223,7 @@ pub fn HomeView(
                                                                 div {
                                                                     key: "film-{media_epoch}-{item.hash}",
                                                                     style: format!(
-                                                                        "width:100%; height:140px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
-                                                                        filmstrip_bg_size_pct(item.screens)
+                                                                        "width:100%; height:{FILM_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FILM_IMG_H}px; background-position-x:{film_pos_px:.2}px; background-color:#111;",
                                                                     ),
                                                                 }
                                                             }
@@ -5476,12 +5634,28 @@ mod tests {
         // Non-finite mouse x reads as the strip start.
         assert_eq!(pan_fraction_from_x(f64::NAN, 800.0), 0.0);
         assert_eq!(pan_fraction_from_x(f64::INFINITY, 800.0), 0.0);
-        // Background-size percent: screens*100, floored at one
-        // frame (screens 0 and photo screens=1 both take 100%,
-        // where percentage pan is a no-op).
-        assert_eq!(filmstrip_bg_size_pct(0), 100);
-        assert_eq!(filmstrip_bg_size_pct(1), 100);
-        assert_eq!(filmstrip_bg_size_pct(10), 1000);
+        // Pixel pan (fix wave): background-position-x =
+        // -clamp(frac,0,1) * max(0, totalW - containerW) with
+        // totalW = screens * (140*16/9). frac=0 aligns frame 1;
+        // frac=1 aligns the last frame's right edge with the
+        // container right (no blank overscroll).
+        let frame_w = FILM_IMG_H * 16.0 / 9.0;
+        let total10 = 10.0 * frame_w;
+        assert_eq!(filmstrip_bg_pos_x_px(0.0, 10, 1000.0), 0.0);
+        assert_eq!(filmstrip_bg_pos_x_px(1.0, 10, 1000.0), -(total10 - 1000.0));
+        assert_eq!(filmstrip_bg_pos_x_px(0.5, 10, 1000.0), -((total10 - 1000.0) / 2.0));
+        // Fraction clamps at both ends.
+        assert_eq!(filmstrip_bg_pos_x_px(1.5, 10, 1000.0), -(total10 - 1000.0));
+        assert_eq!(filmstrip_bg_pos_x_px(-0.5, 10, 1000.0), 0.0);
+        assert_eq!(filmstrip_bg_pos_x_px(f64::NAN, 10, 1000.0), 0.0);
+        // totalW <= containerW never pans (screens 1 photo, and
+        // screens 0 floored to one frame inside a wide row).
+        assert_eq!(filmstrip_bg_pos_x_px(1.0, 1, 1000.0), 0.0);
+        assert_eq!(filmstrip_bg_pos_x_px(1.0, 0, 1000.0), 0.0);
+        assert_eq!(filmstrip_bg_pos_x_px(0.75, 2, 1000.0), 0.0);
+        // One frame in a narrow container pans by frameW-container.
+        assert_eq!(filmstrip_bg_pos_x_px(1.0, 1, 100.0), -(frame_w - 100.0));
+        assert_eq!(filmstrip_bg_pos_x_px(1.0, 0, 100.0), -(frame_w - 100.0));
         // Click thumb index = thumb_index_from_frac(pan, screens).
         assert_eq!(filmstrip_thumb_index_from_x(0.0, 800.0, 10), 0);
         assert_eq!(filmstrip_thumb_index_from_x(400.0, 800.0, 10), 5);
@@ -5489,6 +5663,28 @@ mod tests {
         assert_eq!(filmstrip_thumb_index_from_x(800.0, 800.0, 10), 9);
         assert_eq!(filmstrip_thumb_index_from_x(400.0, 800.0, 1), 0);
         assert_eq!(filmstrip_thumb_index_from_x(400.0, 800.0, 0), 0);
+    }
+
+    #[test]
+    fn pixels_rect_deserializes_interpreter_shape() {
+        // The desktop interpreter's getClientRect returns
+        // {type:"GetClientRect", origin:[x,y], size:[w,h]}; the
+        // fork's scripted getter deserializes it as
+        // Option<PixelsRect>. Pin that contract: the Slice 12
+        // fix-wave measurement depends on it (Task 3 GUI run
+        // showed the mount-time query never landing a width).
+        let value = serde_json::json!({
+            "type": "GetClientRect",
+            "origin": [12.0, 34.0],
+            "size": [1089.0, 140.0],
+        });
+        let rect: Option<dioxus::html::geometry::PixelsRect> =
+            serde_json::from_value(value).expect("interpreter rect shape deserializes");
+        let rect = rect.expect("rect present");
+        assert_eq!(rect.size.width, 1089.0);
+        assert_eq!(rect.size.height, 140.0);
+        assert_eq!(rect.origin.x, 12.0);
+        assert_eq!(rect.origin.y, 34.0);
     }
 
     #[test]
