@@ -2326,3 +2326,89 @@ supersede する。修正コミット `1354f845`（`home.rs` のみ）＋
   警告は既存の `vha-core` 2件のみ。`cargo build` OK、空き容量は
   検証開始時点で約41GB。原本ハブ／設定の SHA は前後不変、spike
   一覧・SHA も不変（スクリプト内 assert 済み）。
+
+## Phase 4 完了記録（配布検証、2026-12-15、Task 21）
+
+検証対象はコミット `dfd61878`（window state 永続化）時点のペイロード
+である。`packaging/build-payload.ps1` で release ペイロードを再構築
+（合計 378,415,216 bytes / 360.88 MiB: `vha-desktop.exe` 14,988,800
+bytes SHA-256 `11F7118E…4650F2`、`ffmpeg.exe`、`ffprobe.exe`、
+`onnxruntime.dll`、`onnxruntime_providers_shared.dll`）。検証スクリプト
+`apps/vha-desktop/gate-regression/task21-distribution.ps1` はペイロードを
+`%TEMP%\opencode\task21-dist\payload\` へ複写し、`portable` マーカーを
+exe 横に置き、ガード済み portable 設定の複写を `settings.json` として
+exe 横に種付けする（複写側のみ `appState.currentVhaFile` を `""` に
+消去し、起動時に原本ハブが開かないようにする）。`PORTABLE_EXECUTABLE_DIR`
+はスクリプト環境から除去され、子プロセスにも渡らない（検出自体が
+検証対象のため）。証跡（スクリーンショット／UIA ダンプ／JSONL）は
+`task21-out/`（uncommitted）。実行は2回で、run 1 の観測手段の修正
+（下記 (b)(c) のステータス行→設定ポインタ、(e) の検査リテラル、
+(d) へのクライアント矩形追加）を経て同一の最終結果を得た。
+スクリプトの `SUMMARY pass=false` は (d) の FAIL 1件のみによる。
+
+- **(a) portable ペイロード: PASS**（3ゲート全 PASS）。設定画面の
+  dark mode チェックボックスを UI でトグルすると、実行中にも
+  save-on-change で複写側 `settings.json` の
+  `buttonSettings.darkMode.toggled` が `false→true` になり、クリーン
+  終了後も保持された。`%APPDATA%\video-hub-app-2\settings.json` の
+  SHA-256（`D6B2427C…81A5F`）は実行中・終了後とも不変。ウィザードで
+  指定コピー1件（Jeremy Zucker の mp4 複写、フラットな一時ソース
+  レイアウト）をインポートし、グリッド `rendering 0..1 of 1` を確認。
+  複写ハブは images=1（screens=10）で `inputDirs` は一時ソースと
+  正確に一致し、アセットフォルダに `thumbnails\*.jpg` 1件（34,222
+  bytes）と `filmstrips\*.jpg` 1件（111,870 bytes）が同梱 ffmpeg で
+  生成された。顔設定画面は `Active provider: not started yet
+  (requested: auto). …` を表示し、失敗プロバイダ試行（ORT 解決
+  エラー行）は0件。ORT の2 DLL は exe 横に存在する。なおモデル
+  ファイル（`det_10g.onnx` / `w600k_r50.onnx`）は配置されておらず
+  ✗ 表示である（本検証ではモデル配置は対象外）。
+- **(b) コールドオープン: PASS**。設定がハブ A を指した状態から
+  argv に別の一時複写ハブ B を付けて起動すると、ハブ B が開いた
+  （設定ハブポインタが保存時変更で A→B へ移動、グリッドあり、
+  ハブ A のファイル名は UI のどこにも現れない）。「hub opened:」
+  のステータス行は直後の別ステータス更新で上書きされる過渡行の
+  ため観測できず（run 1 の UIA ダンプに `directory connected:` 行
+  を確認）、ポインタを主観測手段とした。
+- **(c) 単一インスタンス: PASS**。.vha2 argv 付きの第2起動は
+  pid 待機で exit 0 し、ペイロードプロセス数は1のまま、先行
+  プロセスが第1プロセス内でハブ A を開いた（設定ポインタ B→A）。
+  引数なしの第2起動も exit 0 し、先行プロセスは無影響
+  （生存・ポインタ A のまま・プロセス数1）。
+- **(d) ウィンドウ状態: FAIL（アプリ側の欠陥として記録）**。
+  `SetWindowPos` で外形 140,100 の 1280×800 へ移動・リサイズし
+  （クライアント 1262×728）、クリーン終了で
+  `window-state.json` に `{width:1262, height:728, x:140, y:100,
+  maximized:false}` が正確に保存された（取得側は
+  `GetClientRect` と一致）。再起動後の外形は
+  140,100-1420,875、クライアントは 1262×703 で、左・上・右は
+  差0だが下辺が **25px 短い**（許容 4px を超過）。復元側
+  （WindowBuilder の inner size）がクライアント高さを再現なく
+  25px 短くする振る舞いであり、通常サイズの往復を繰り返すと
+  高さが累積で失われる様子もノートに記録された（連続する復元で
+  外形高 797→772→747）。本タスクではアプリを変更せず欠陥として
+  記録する。最大化往復（非コア観測）は PASS（`IsZoomed` も外形も
+  完全に復元）。
+- **(e) インストーラ: SKIP-ENV（検査のみ PASS）**。makensis は
+  PATH にも通常の NSIS 配置場所にも存在しないため、インストール
+  は一切行っていない（Task 2 の確認と一致）。代わりに
+  `packaging/VideoHubApp.nsi` の検査を行い、全項目 True を確認
+  した: `PAYLOAD_DIR` が `..\dist\payload` を指すこと、5ファイルの
+  `File` 行が Task 1 ペイロード配置と一致すること、ProgID 定義
+  `VideoHubApp3.vha2`、`.vha2`→ProgID の登録形、open コマンドの
+  キーと `"%1"` 引数、DefaultIcon、アンインストール時のレジストリ
+  キー／ファイル削除。`HKCU\Software\Classes\.vha2` は前後とも
+  不存在（未登録のまま）。
+- **ガード: PASS**。原本ハブ SHA `2BBF4BD6…04B`、原本 portable 設定
+  SHA `49386FF0…24F`、`%APPDATA%\video-hub-app-2\settings.json` の
+  SHA は前後不変で、APPDATA 側に `window-state.json` は作成され
+  なかった。spike フォルダの一覧（mp4 2件・jpg 0件）と各 SHA も
+  不変。Downloads 版のガード対象は存在せず一時コピー側を
+  使用（パスはログ済み）。全レグともクリーンな × 終了
+  （exit 0）であり、意図的な複製起動の2件も exit 0。検証終了後に
+  残存する `vha-desktop` プロセスはない。
+
+総合: 配布レイアウト（portable 局所性・同梱 ffmpeg/ORT・コールド
+オープン・単一インスタンス転送）は GUI で実証された。未解決は
+(d) の通常サイズ復元における高さ -25px の欠陥（保存は正確、
+復元側の問題、往復で累積）と、(e) の実インストール未検証
+（makensis 不在のため。検査による形式確認のみ）である。
