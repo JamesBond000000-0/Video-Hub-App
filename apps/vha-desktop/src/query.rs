@@ -895,6 +895,7 @@ mod tests {
             width: 0,
             height: 0,
             stars: 0.5,
+            bitrate: 0.0,
             times_played: 0,
             file_size: 0,
             last_played: 0,

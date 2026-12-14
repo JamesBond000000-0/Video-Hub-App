@@ -105,6 +105,9 @@ pub struct GridItem {
     pub width: u64,
     pub height: u64,
     pub stars: f64,
+    /// Element `bitrate` (missing/non-number ⇒ 0.0; Phase 3 Slice 9
+    /// Task 1 mapping for the Task 3 meta-row visibility rows).
+    pub bitrate: f64,
     pub times_played: u64,
     pub file_size: u64,
     pub last_played: u64,
@@ -198,6 +201,7 @@ pub fn map_images(hub_object: &Value) -> Vec<GridItem> {
             width: num_field(obj, "width") as u64,
             height: num_field(obj, "height") as u64,
             stars: num_field(obj, "stars"),
+            bitrate: num_field(obj, "bitrate"),
             times_played: num_field(obj, "timesPlayed") as u64,
             file_size: num_field(obj, "fileSize") as u64,
             last_played: num_field(obj, "lastPlayed") as u64,
@@ -259,6 +263,213 @@ pub(crate) fn photo_indices(images: &Value) -> Vec<usize> {
 /// hidden for them and shown for videos.
 pub(crate) fn show_duration_row(item: &GridItem) -> bool {
     !item.is_photo
+}
+
+/// One App-owned metadata mutation (Phase 3 Slice 9, Task 1): the
+/// details-pane editor (Task 2) emits these; the App callback applies
+/// the JSON variants (`SetStars`/`SetYear`/`SetNotes`/
+/// `SetDefaultScreen`) through the pure helpers below with one
+/// `save_hub_object` per gesture, routes `Rename` through core
+/// `rename_media_file` (handler-direct, shell precedent — the reply
+/// arrives on the `rename-file-response` bridge arm), and opens the
+/// async image picker for `ReplaceThumbnail` before calling core
+/// `replace_thumbnail`.
+///
+/// `Rename::new_file_name` is the FULL target file name including
+/// the preserved extension (as built by [`rename_new_file_name`]),
+/// not the clean-name WIP. The stars reset rule (clicking the
+/// current rating ⇒ 0.5) and the year click-fills-2000 behavior are
+/// UI-side (Task 2); the helpers here store/commit the given value.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MetaMutation {
+    SetStars { index: usize, stars: f64 },
+    SetYear { index: usize, year: Option<i64> },
+    SetNotes { index: usize, notes: String },
+    SetDefaultScreen { index: usize, thumb_index: usize },
+    Rename { index: usize, new_file_name: String },
+    ReplaceThumbnail { index: usize },
+}
+
+/// Mutable view of `hub.images[image_index]` when it is an object;
+/// `None` for a missing/`null`/non-array `images`, an out-of-range
+/// index, or a non-object element. Shared by the metadata mutation
+/// helpers below.
+fn meta_image_object_mut<'a>(
+    hub: &'a mut Value,
+    image_index: usize,
+) -> Option<&'a mut serde_json::Map<String, Value>> {
+    hub.get_mut("images")?
+        .as_array_mut()?
+        .get_mut(image_index)?
+        .as_object_mut()
+}
+
+/// Store `stars` on `hub.images[image_index]` (Angular
+/// `imageElementService.HandleEmission({index, stars})`). Returns
+/// true only when the stored value changed; a missing/non-object
+/// target and a non-finite rating are no-ops (false).
+pub(crate) fn set_stars(hub: &mut Value, image_index: usize, stars: f64) -> bool {
+    if !stars.is_finite() {
+        return false;
+    }
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    if image.get("stars").and_then(Value::as_f64) == Some(stars) {
+        return false;
+    }
+    image.insert("stars".to_string(), Value::from(stars));
+    true
+}
+
+/// Validate one year-input commit, mirroring Angular meta
+/// `validateYear` exactly: the parsed value is `NaN` for empty or
+/// unparseable text (⇒ `None`, the field is removed); a finite
+/// value below 1800 or above 3000 ⇒ `Some(2000)`; anything else
+/// stores as an `i64` year (fractional input truncates, matching
+/// the hub year type). The UI-side key blocklist (`. e - +`) and
+/// click-fills-2000 behavior live in Task 2.
+#[allow(dead_code)]
+pub(crate) fn validate_year_input(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let value: f64 = trimmed.parse().ok()?;
+    if value.is_nan() {
+        return None;
+    }
+    if value < 1800.0 || value > 3000.0 {
+        return Some(2000);
+    }
+    Some(value as i64)
+}
+
+/// Store or remove `year` on `hub.images[image_index]` (Angular
+/// `HandleEmission({index, year})`; `year: undefined` in Angular
+/// drops the key on save). `None` removes the field. Returns true
+/// only when the element changed; bad targets are no-ops.
+pub(crate) fn set_year(hub: &mut Value, image_index: usize, year: Option<i64>) -> bool {
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    match year {
+        Some(year) => {
+            let value = Value::from(year);
+            if image.get("year") == Some(&value) {
+                return false;
+            }
+            image.insert("year".to_string(), value);
+            true
+        }
+        None => image.remove("year").is_some(),
+    }
+}
+
+/// Store `notes` on `hub.images[image_index]` verbatim (Angular
+/// `saveVideoNotes`: `updateElementAt(index, {notes: value})` — the
+/// textarea value is saved as-is, so an empty blur leaves
+/// `notes: ""` present rather than removing the field). Returns
+/// true only when the stored value changed.
+pub(crate) fn set_notes(hub: &mut Value, image_index: usize, notes: &str) -> bool {
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    if image.get("notes").and_then(Value::as_str) == Some(notes) {
+        return false;
+    }
+    image.insert("notes".to_string(), Value::String(notes.to_string()));
+    true
+}
+
+/// Toggle `defaultScreen` on `hub.images[image_index]` (Angular
+/// sheet `setDefaultScreenshot`: emitting the current index clears
+/// the field — `defaultScreen: undefined` — any other index stores
+/// it). Always a change when the target element exists (the other
+/// thumb indices all replace); bad targets are no-ops (false).
+pub(crate) fn set_default_screen(
+    hub: &mut Value,
+    image_index: usize,
+    thumb_index: usize,
+) -> bool {
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    let current = image
+        .get("defaultScreen")
+        .and_then(Value::as_f64)
+        .filter(|value| value.fract() == 0.0)
+        .map(|value| value as i64);
+    if current == Some(thumb_index as i64) {
+        image.remove("defaultScreen");
+    } else {
+        image.insert(
+            "defaultScreen".to_string(),
+            Value::from(thumb_index as u64),
+        );
+    }
+    true
+}
+
+/// Build the full target file name for a rename: the trimmed clean
+/// WIP plus the old file name's exact extension (after the last
+/// dot, case preserved). No extension (or a trailing dot) yields
+/// just the trimmed name. An empty/whitespace WIP yields the old
+/// name unchanged (the caller also guards, mirroring Angular's
+/// non-empty WIP check in `tryRenamingFile`).
+#[allow(dead_code)]
+pub(crate) fn rename_new_file_name(clean_wip: &str, old_file_name: &str) -> String {
+    let trimmed = clean_wip.trim();
+    if trimmed.is_empty() {
+        return old_file_name.to_string();
+    }
+    match old_file_name.rsplit_once('.') {
+        Some((_stem, extension)) if !extension.is_empty() => {
+            format!("{trimmed}.{extension}")
+        }
+        _ => trimmed.to_string(),
+    }
+}
+
+/// Apply a successful core rename response to
+/// `hub.images[image_index]` (Angular `replaceFileNameInFinalArray`):
+/// only when the stored `fileName` still equals `old_file_name` are
+/// `fileName`/`cleanName` replaced with `rename_to` and its
+/// extension-stripped form (text before the last dot; a dot-less
+/// name stays whole). Returns true only when the element changed;
+/// the App arm owns the save.
+pub(crate) fn apply_rename_success(
+    hub: &mut Value,
+    image_index: usize,
+    rename_to: &str,
+    old_file_name: &str,
+) -> bool {
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    if image.get("fileName").and_then(Value::as_str) != Some(old_file_name) {
+        return false;
+    }
+    let clean_name = match rename_to.rfind('.') {
+        Some(position) => &rename_to[..position],
+        None => rename_to,
+    };
+    let file_changed = image.get("fileName").and_then(Value::as_str) != Some(rename_to);
+    let clean_changed =
+        image.get("cleanName").and_then(Value::as_str) != Some(clean_name);
+    if !file_changed && !clean_changed {
+        return false;
+    }
+    image.insert(
+        "fileName".to_string(),
+        Value::String(rename_to.to_string()),
+    );
+    image.insert(
+        "cleanName".to_string(),
+        Value::String(clean_name.to_string()),
+    );
+    true
 }
 
 /// Case-insensitive substring search over cleanName + fileName +
@@ -980,6 +1191,12 @@ pub fn HomeView(
     /// App-owned tag mutation callback (Task 2): applies a
     /// `TagMutation` to the hub and saves once per gesture.
     on_tag_mutate: EventHandler<crate::tags::TagMutation>,
+    /// App-owned metadata mutation callback (Phase 3 Slice 9,
+    /// Task 1): the details-pane editor (Task 2) emits
+    /// `MetaMutation`s here; App applies the JSON variants with
+    /// one save per gesture and routes Rename/ReplaceThumbnail
+    /// through core. Task 1 only plumbs the prop.
+    on_meta_mutate: EventHandler<crate::home::MetaMutation>,
     /// App-owned tag-filter auto-enable callback (Task 2):
     /// persists the matching `buttonSettings` filter toggle on.
     on_tag_filter_autoset: EventHandler<crate::tags::TagSort>,
@@ -1132,6 +1349,9 @@ pub fn HomeView(
     let batch_mode = batch_mode;
     let tag_selection = tag_selection;
     let on_tag_mutate = on_tag_mutate;
+    // Task 2's details-pane editor is the consumer of this callback;
+    // Task 1 plumbs the prop only (underscore binding, no warning).
+    let _on_meta_mutate = on_meta_mutate;
     let on_tag_filter_autoset = on_tag_filter_autoset;
     let mut person_filter = person_filter;
     let folder_path = folder_path;
@@ -3253,5 +3473,151 @@ mod tests {
         ];
         assert_eq!(row_file_indices(&rows), vec![items[0].index, items[1].index]);
         assert!(row_file_indices(&[]).is_empty());
+    }
+
+    #[test]
+    fn map_images_maps_bitrate_missing_and_non_number_default_zero() {
+        let hub = json!({
+            "images": [
+                { "hash": "b1", "fileName": "A.mp4", "bitrate": 1234.5 },
+                { "hash": "b2", "fileName": "B.mp4" },
+                { "hash": "b3", "fileName": "C.mp4", "bitrate": "fast" }
+            ]
+        });
+        let items = map_images(&hub);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].bitrate, 1234.5);
+        assert_eq!(items[1].bitrate, 0.0); // missing ⇒ 0.0
+        assert_eq!(items[2].bitrate, 0.0); // non-number ⇒ 0.0
+    }
+
+    #[test]
+    fn set_stars_sets_overwrites_and_reports_no_change() {
+        let mut hub = json!({ "images": [{ "hash": "h1", "stars": 0.5 }, { "hash": "h2" }] });
+        assert!(set_stars(&mut hub, 0, 4.5));
+        assert_eq!(hub["images"][0]["stars"], json!(4.5));
+        // Reset rule input (0.5) is stored as-is; the click-current
+        // rating decision lives in the Task 2 UI, not this helper.
+        assert!(set_stars(&mut hub, 0, 0.5));
+        assert_eq!(hub["images"][0]["stars"], json!(0.5));
+        assert!(set_stars(&mut hub, 1, 5.5));
+        assert_eq!(hub["images"][1]["stars"], json!(5.5));
+        // Same value stores nothing new.
+        assert!(!set_stars(&mut hub, 1, 5.5));
+        // Bad targets.
+        assert!(!set_stars(&mut hub, 9, 3.0));
+        let mut no_images = json!({ "hubName": "x" });
+        assert!(!set_stars(&mut no_images, 0, 3.0));
+        let mut non_object = json!({ "images": [42] });
+        assert!(!set_stars(&mut non_object, 0, 3.0));
+    }
+
+    #[test]
+    fn validate_year_input_mirrors_angular_matrix() {
+        // Angular meta validateYear: NaN/empty ⇒ undefined (remove);
+        // <1800 or >3000 ⇒ 2000; else the value.
+        assert_eq!(validate_year_input(""), None);
+        assert_eq!(validate_year_input("   "), None);
+        assert_eq!(validate_year_input("NaN"), None);
+        assert_eq!(validate_year_input("abc"), None);
+        assert_eq!(validate_year_input("1799"), Some(2000));
+        assert_eq!(validate_year_input("1800"), Some(1800));
+        assert_eq!(validate_year_input("1999"), Some(1999));
+        assert_eq!(validate_year_input(" 2020 "), Some(2020));
+        assert_eq!(validate_year_input("3000"), Some(3000));
+        assert_eq!(validate_year_input("3001"), Some(2000));
+        assert_eq!(validate_year_input("0"), Some(2000));
+        assert_eq!(validate_year_input("-5"), Some(2000));
+        // Fractional input truncates toward the i64 year type.
+        assert_eq!(validate_year_input("2000.9"), Some(2000));
+    }
+
+    #[test]
+    fn set_year_sets_and_removes_field() {
+        let mut hub = json!({ "images": [{ "hash": "h1" }, { "hash": "h2", "year": 1990 }] });
+        assert!(set_year(&mut hub, 0, Some(2021)));
+        assert_eq!(hub["images"][0]["year"], json!(2021));
+        assert!(!set_year(&mut hub, 0, Some(2021))); // unchanged
+        assert!(set_year(&mut hub, 0, None));
+        assert!(hub["images"][0].get("year").is_none());
+        assert!(!set_year(&mut hub, 0, None)); // already absent
+        assert!(set_year(&mut hub, 1, None));
+        assert!(hub["images"][1].get("year").is_none());
+        assert!(!set_year(&mut hub, 9, Some(2000)));
+    }
+
+    #[test]
+    fn set_notes_stores_text_as_is_including_empty() {
+        // Angular saveVideoNotes writes the textarea value verbatim
+        // (empty string included) via HandleEmission/updateElementAt,
+        // so an empty blur leaves `notes: ""` present rather than
+        // removing the field. Pinned here.
+        let mut hub = json!({ "images": [{ "hash": "h1" }, { "hash": "h2", "notes": "old" }] });
+        assert!(set_notes(&mut hub, 0, "hello"));
+        assert_eq!(hub["images"][0]["notes"], json!("hello"));
+        assert!(set_notes(&mut hub, 1, ""));
+        assert_eq!(hub["images"][1]["notes"], json!(""));
+        assert!(hub["images"][1].get("notes").is_some());
+        assert!(!set_notes(&mut hub, 1, "")); // unchanged
+        assert!(!set_notes(&mut hub, 9, "x"));
+    }
+
+    #[test]
+    fn set_default_screen_toggles_set_replace_clear() {
+        // Angular sheet setDefaultScreenshot: same index ⇒
+        // undefined (field removed), otherwise the index.
+        let mut hub = json!({ "images": [{ "hash": "h1" }] });
+        assert!(set_default_screen(&mut hub, 0, 2));
+        assert_eq!(hub["images"][0]["defaultScreen"], json!(2));
+        assert!(set_default_screen(&mut hub, 0, 2)); // toggle clears
+        assert!(hub["images"][0].get("defaultScreen").is_none());
+        assert!(set_default_screen(&mut hub, 0, 3));
+        assert_eq!(hub["images"][0]["defaultScreen"], json!(3));
+        // Index 0 stores 0 (the thumbnail hover rule treats 0 as
+        // falsy in Angular, but storage/toggle semantics match).
+        assert!(set_default_screen(&mut hub, 0, 0));
+        assert_eq!(hub["images"][0]["defaultScreen"], json!(0));
+        assert!(set_default_screen(&mut hub, 0, 0));
+        assert!(hub["images"][0].get("defaultScreen").is_none());
+        assert!(!set_default_screen(&mut hub, 9, 1));
+    }
+
+    #[test]
+    fn rename_new_file_name_preserves_extension_exactly() {
+        assert_eq!(rename_new_file_name("New Name", "old.mp4"), "New Name.mp4");
+        assert_eq!(rename_new_file_name("  Trimmed  ", "a.MP4"), "Trimmed.MP4");
+        assert_eq!(rename_new_file_name("wip", "archive.tar.gz"), "wip.gz");
+        assert_eq!(rename_new_file_name("my.video", "a.mkv"), "my.video.mkv");
+        // No extension ⇒ just the (trimmed) name, no trailing dot
+        // and no Angular split-pop filename-as-extension artifact.
+        assert_eq!(rename_new_file_name("wip", "noext"), "wip");
+        assert_eq!(rename_new_file_name("wip", "video."), "wip");
+        // Empty/whitespace wip ⇒ old name unchanged (caller also
+        // guards, mirroring Angular's length check).
+        assert_eq!(rename_new_file_name("", "old.mp4"), "old.mp4");
+        assert_eq!(rename_new_file_name("   ", "old.mp4"), "old.mp4");
+    }
+
+    #[test]
+    fn apply_rename_success_updates_names_only_on_old_match() {
+        // Angular replaceFileNameInFinalArray: only when the stored
+        // fileName still equals oldFileName; cleanName drops the
+        // extension at the last dot.
+        let mut hub = json!({
+            "images": [{ "hash": "h1", "fileName": "old.mp4", "cleanName": "old" }]
+        });
+        assert!(apply_rename_success(&mut hub, 0, "new.name.mp4", "old.mp4"));
+        assert_eq!(hub["images"][0]["fileName"], json!("new.name.mp4"));
+        assert_eq!(hub["images"][0]["cleanName"], json!("new.name"));
+        // Stale response (fileName moved on) leaves the element.
+        assert!(!apply_rename_success(&mut hub, 0, "other.mp4", "old.mp4"));
+        assert_eq!(hub["images"][0]["fileName"], json!("new.name.mp4"));
+        assert!(!apply_rename_success(&mut hub, 9, "x.mp4", "new.name.mp4"));
+        // No-dot renameTo keeps the whole name as cleanName.
+        let mut hub2 = json!({
+            "images": [{ "hash": "h2", "fileName": "plain", "cleanName": "plain" }]
+        });
+        assert!(apply_rename_success(&mut hub2, 0, "renamed", "plain"));
+        assert_eq!(hub2["images"][0]["cleanName"], json!("renamed"));
     }
 }

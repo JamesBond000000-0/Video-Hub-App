@@ -520,6 +520,85 @@ fn handle_event(
         "face-get-model-status" => {
             let _ = vha_core::handlers::face_model_status(state, sink);
         }
+        // Core `rename_media_file` reply (handlers.rs): args
+        // [index, success, renameTo, oldFileName, errMsg?] where
+        // errMsg is null on success. The handler is called
+        // handler-direct from the metadata callback below; its emit
+        // travels the loopback ChannelSink back into this recv loop,
+        // which is the only path that updates the hub element. On
+        // success the element's fileName/cleanName update (only when
+        // the stored fileName still equals oldFileName, Angular
+        // `replaceFileNameInFinalArray`) and the hub saves once; on
+        // failure the element is untouched and the error note carries
+        // the core errMsg (a RIGHTCLICK.* localization key).
+        "rename-file-response" => {
+            let image_index = match args.get(0) {
+                Some(Value::Number(number)) => {
+                    number.as_u64().map(|value| value as usize)
+                }
+                Some(Value::String(text)) => text.trim().parse::<usize>().ok(),
+                _ => None,
+            };
+            let success = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+            let rename_to = arg_text(&args, 2);
+            let old_file_name = arg_text(&args, 3);
+            let err_msg = args
+                .get(4)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if success {
+                if let Some(image_index) = image_index {
+                    let mut updated = hub_object.read().clone();
+                    let applied = updated.as_mut().is_some_and(|hub| {
+                        crate::home::apply_rename_success(
+                            hub,
+                            image_index,
+                            &rename_to,
+                            &old_file_name,
+                        )
+                    });
+                    if applied {
+                        let updated = updated.expect("applied implies a hub value");
+                        hub_object.set(Some(updated.clone()));
+                        if hub_path.read().is_empty() {
+                            record_hub_mutation(snapshot, &updated);
+                            status_note.set(
+                                "rename: no hub path recorded; change not saved"
+                                    .to_string(),
+                            );
+                        } else if let Err(error) = save_hub_object(snapshot, &updated)
+                        {
+                            error_dialog.set(Some(ErrorDialog {
+                                title: "Error".to_string(),
+                                content: "ハブへの変更を保存できませんでした".to_string(),
+                                details: error.clone(),
+                            }));
+                            status_note.set(format!(
+                                "rename: save failed (change visible but unsaved): {error}"
+                            ));
+                        } else {
+                            status_note.set(format!(
+                                "renamed: {old_file_name} -> {rename_to}"
+                            ));
+                        }
+                    }
+                }
+            } else if err_msg.is_empty() {
+                status_note.set(format!("rename failed: {old_file_name}"));
+            } else {
+                status_note.set(format!("rename failed: {err_msg}"));
+            }
+        }
+        // Core `replace_thumbnail` completion (handlers.rs emits
+        // with no args from its worker thread through the sink):
+        // bump the media epoch so thumbnails re-request with the
+        // replaced pixels. No hub JSON changes for this action.
+        "thumbnail-replaced" => {
+            let mut epoch = media_epoch.write();
+            *epoch += 1;
+            status_note.set("thumbnail replaced".to_string());
+        }
         other => {
             eprintln!("vha-desktop: unhandled event channel '{other}' (dropped)");
         }
@@ -796,6 +875,10 @@ pub fn App() -> Element {
     // True while the header open-hub file dialog is up (the dialog
     // runs async off the UI thread; see the onclick below).
     let mut hub_dialog_open = use_signal(|| false);
+    // Same open-guard for the metadata thumbnail-replace picker
+    // (Phase 3 Slice 9, Task 1): a second gesture while the dialog
+    // is up is dropped instead of stacking dialogs.
+    let thumb_dialog_open = use_signal(|| false);
     // Bumped when a scan reports "done"; HomeView keys its media
     // elements by this so post-import thumbnails re-request.
     let media_epoch = use_signal(|| 0u64);
@@ -1323,6 +1406,177 @@ pub fn App() -> Element {
             }));
             status_for_tag_mutate.set(format!(
                 "tag: save failed (change visible but unsaved): {error}"
+            ));
+        }
+    });
+
+    // Metadata mutation callback (Phase 3 Slice 9, Task 1): the
+    // JSON variants (stars/year/notes/defaultScreen) clone the hub
+    // Signal value, apply the `home.rs` pure helper, and save once
+    // per gesture through `save_hub_object` — the same shape as the
+    // tag callback above (before/after no-op detection, optimistic
+    // Signal kept on save failure with the snapshot dirty for
+    // close-retry). `Rename` goes handler-direct to core
+    // `rename_media_file` (verified handlers.rs signature:
+    // `(sink, args)` with args [sourceFolder, partialPath,
+    // fileName, newFileName, index]; the reply emit loops back
+    // through the ChannelSink into the `rename-file-response` arm
+    // above, which owns the element update + save). The source
+    // folder is `inputDirs[inputSource].path` read from the hub
+    // object — the same base `home::full_path_for` joins. A
+    // same-name or empty target never reaches core (Angular
+    // tryRenamingFile guard). `ReplaceThumbnail` spawns the async
+    // rfd picker (open-hub pattern: never a sync dialog on the UI
+    // thread) and, on a pick, calls core `replace_thumbnail`
+    // handler-direct (verified signature: `(state, sink, args)`
+    // with args [pickedPath, itemJson]; core reads `item.hash`,
+    // converts on its worker thread, and emits
+    // `thumbnail-replaced`, whose arm bumps `media_epoch`).
+    let mut hub_for_meta_mutate = hub_object;
+    let hub_path_for_meta_mutate = hub_path;
+    let mut error_dialog_for_meta_mutate = error_dialog;
+    let mut status_for_meta_mutate = status_note;
+    let snapshot_for_meta_mutate = snapshot.clone();
+    let sink_for_meta_mutate = sink.clone();
+    let state_for_meta_mutate = state.clone();
+    let mut thumb_dialog_open_for_meta = thumb_dialog_open;
+    let on_meta_mutate = EventHandler::new(move |mutation: crate::home::MetaMutation| {
+        use crate::home::MetaMutation;
+        match &mutation {
+            MetaMutation::Rename {
+                index,
+                new_file_name,
+            } => {
+                let index = *index;
+                let new_file_name = new_file_name.clone();
+                let Some(hub) = hub_for_meta_mutate.read().clone() else {
+                    return;
+                };
+                let Some(item) = crate::home::map_images(&hub)
+                    .into_iter()
+                    .find(|item| item.index == index)
+                else {
+                    return;
+                };
+                if new_file_name.is_empty() || new_file_name == item.file_name {
+                    return;
+                }
+                let source_folder = hub
+                    .get("inputDirs")
+                    .and_then(|dirs| dirs.get(item.input_source.to_string().as_str()))
+                    .and_then(|source| source.get("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                if source_folder.is_empty() {
+                    status_for_meta_mutate
+                        .set("rename failed: source folder not found".to_string());
+                    return;
+                }
+                let result = vha_core::handlers::rename_media_file(
+                    &sink_for_meta_mutate,
+                    vec![
+                        Value::String(source_folder),
+                        Value::String(item.partial_path.clone()),
+                        Value::String(item.file_name.clone()),
+                        Value::String(new_file_name),
+                        Value::from(index as u64),
+                    ],
+                );
+                if let Err(error) = result {
+                    status_for_meta_mutate.set(format!("rename failed: {error}"));
+                }
+                return;
+            }
+            MetaMutation::ReplaceThumbnail { index } => {
+                let index = *index;
+                if *thumb_dialog_open_for_meta.read() {
+                    return;
+                }
+                let Some(hub) = hub_for_meta_mutate.read().clone() else {
+                    return;
+                };
+                let Some(item_json) = hub
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .and_then(|images| images.get(index))
+                    .cloned()
+                else {
+                    return;
+                };
+                thumb_dialog_open_for_meta.set(true);
+                let state_for_thumb = state_for_meta_mutate.clone();
+                let sink_for_thumb = sink_for_meta_mutate.clone();
+                let mut thumb_open = thumb_dialog_open_for_meta;
+                let mut status_for_thumb = status_for_meta_mutate;
+                spawn(async move {
+                    let dialog = rfd::AsyncFileDialog::new()
+                        .add_filter(
+                            "Images",
+                            &["jpg", "jpeg", "png", "gif", "bmp", "webp"],
+                        );
+                    let picked = dialog.pick_file().await;
+                    thumb_open.set(false);
+                    if let Some(handle) = picked {
+                        let picked_path =
+                            handle.path().to_string_lossy().to_string();
+                        if let Err(error) = vha_core::handlers::replace_thumbnail(
+                            &state_for_thumb,
+                            &sink_for_thumb,
+                            vec![Value::String(picked_path), item_json],
+                        ) {
+                            status_for_thumb
+                                .set(format!("thumbnail replace failed: {error}"));
+                        }
+                    }
+                });
+                return;
+            }
+            MetaMutation::SetStars { .. }
+            | MetaMutation::SetYear { .. }
+            | MetaMutation::SetNotes { .. }
+            | MetaMutation::SetDefaultScreen { .. } => {}
+        }
+        let Some(mut updated) = hub_for_meta_mutate.read().clone() else {
+            return;
+        };
+        let before = updated.clone();
+        match mutation {
+            MetaMutation::SetStars { index, stars } => {
+                crate::home::set_stars(&mut updated, index, stars);
+            }
+            MetaMutation::SetYear { index, year } => {
+                crate::home::set_year(&mut updated, index, year);
+            }
+            MetaMutation::SetNotes { index, notes } => {
+                crate::home::set_notes(&mut updated, index, &notes);
+            }
+            MetaMutation::SetDefaultScreen {
+                index,
+                thumb_index,
+            } => {
+                crate::home::set_default_screen(&mut updated, index, thumb_index);
+            }
+            MetaMutation::Rename { .. } | MetaMutation::ReplaceThumbnail { .. } => {
+                return;
+            }
+        }
+        if updated == before {
+            return;
+        }
+        hub_for_meta_mutate.set(Some(updated.clone()));
+        if hub_path_for_meta_mutate.read().is_empty() {
+            record_hub_mutation(&snapshot_for_meta_mutate, &updated);
+            status_for_meta_mutate
+                .set("meta: no hub path recorded; change not saved".to_string());
+        } else if let Err(error) = save_hub_object(&snapshot_for_meta_mutate, &updated) {
+            error_dialog_for_meta_mutate.set(Some(ErrorDialog {
+                title: "Error".to_string(),
+                content: "ハブへの変更を保存できませんでした".to_string(),
+                details: error.clone(),
+            }));
+            status_for_meta_mutate.set(format!(
+                "meta: save failed (change visible but unsaved): {error}"
             ));
         }
     });
@@ -1933,6 +2187,7 @@ pub fn App() -> Element {
                                 batch_mode,
                                 tag_selection,
                                 on_tag_mutate,
+                                on_meta_mutate,
                                 on_tag_filter_autoset,
                                 manual_tags_on,
                                 auto_file_on,
