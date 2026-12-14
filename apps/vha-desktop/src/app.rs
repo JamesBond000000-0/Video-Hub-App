@@ -1460,11 +1460,10 @@ pub fn App() -> Element {
     // Token-set / sort gates for the Task 3 Home controls, read
     // with the `settings-buttons.ts` defaults (folder/file
     // intersection on, the other token sets + videoNotes off).
-    // `sortOptionFolderSize` is intentionally not read here: its
-    // dropdown entries are deferred to the folder-view slice (the
-    // Settings toggle row still exists). There is no
-    // `sortOptionHash` key in Angular, so `Hash` has no dropdown
-    // entry either.
+    // There is no `sortOptionHash` key in Angular, so `Hash` has
+    // no dropdown entry. (`sortOptionFolderSize` is read below:
+    // its gated dropdown entries landed with the folder-view
+    // slice, Phase 3 Slice 8 fix wave.)
     let folder_union_on = crate::settings::get_tag_toggle(&settings_now, "folderUnion", false);
     let folder_intersection_on =
         crate::settings::get_tag_toggle(&settings_now, "folderIntersection", true);
@@ -1482,6 +1481,8 @@ pub fn App() -> Element {
         crate::settings::get_tag_toggle(&settings_now, "sortOptionAlphabetical2", false);
     let sort_opt_aspect_ratio =
         crate::settings::get_tag_toggle(&settings_now, "sortOptionAspectRatio", false);
+    let sort_opt_folder_size =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionFolderSize", false);
     let sort_opt_created = crate::settings::get_tag_toggle(&settings_now, "sortOptionCreated", false);
     let sort_opt_fps = crate::settings::get_tag_toggle(&settings_now, "sortOptionFps", false);
     let sort_opt_last_played =
@@ -1497,14 +1498,13 @@ pub fn App() -> Element {
     let sort_opt_times_played =
         crate::settings::get_tag_toggle(&settings_now, "sortOptionTimesPlayed", false);
     let sort_opt_year = crate::settings::get_tag_toggle(&settings_now, "sortOptionYear", false);
-    // Folder-view preview randomization (Slice 8, Task 2):
+    // Folder-view preview randomization (Slice 8, Task 2; the
+    // Settings-screen toggle row landed in Task 3):
     // `buttonSettings.randomizeFoldersScreenshots.toggled`,
     // default true (settings-buttons.ts). Read here in App (the
     // settings Signal lives here) and passed to HomeView as a bool
     // prop, like every other toggle above — HomeView never reads
-    // settings itself. The Settings-screen toggle row for this
-    // key arrives in Task 3; until then it is settings-file /
-    // persisted-value driven.
+    // settings itself.
     let randomize_folders_screenshots =
         crate::settings::get_tag_toggle(&settings_now, "randomizeFoldersScreenshots", true);
     let root_style = if dark_now {
@@ -1989,6 +1989,7 @@ pub fn App() -> Element {
                                 sort_opt_alphabetical,
                                 sort_opt_alphabetical2,
                                 sort_opt_aspect_ratio,
+                                sort_opt_folder_size,
                                 sort_opt_created,
                                 sort_opt_fps,
                                 sort_opt_last_played,

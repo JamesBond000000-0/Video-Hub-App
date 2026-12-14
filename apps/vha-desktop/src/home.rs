@@ -901,7 +901,7 @@ fn FolderFilesRow(
                 folder_path.set(target_path.clone());
                 first_row.set(0);
             },
-            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:baseline; gap:8px; overflow:hidden; white-space:nowrap; font-size:12px;",
+            style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:baseline; gap:8px; overflow:hidden; white-space:nowrap; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
             span { style: "flex: none;", "▸" }
             span { style: "flex: none; font-family: monospace; font-size: 10px;", "{count_label}" }
             span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;", "{folder.name}" }
@@ -930,7 +930,7 @@ fn UpFilesRow(
                 folder_path.set(target_path.clone());
                 first_row.set(0);
             },
-            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; font-size:12px;",
+            style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
             span { "⌃" }
         }
     }
@@ -1085,11 +1085,14 @@ pub fn HomeView(
     sort_order_on: bool,
     /// Per-mode `sortOption*` gates for dropdown entries
     /// (defaults: alphabetical/modified/size/time true, others
-    /// false; `FolderSize` deferred with the folder-view slice,
-    /// `Hash` has no Angular dropdown entry).
+    /// false; `Hash` has no Angular dropdown entry).
     sort_opt_alphabetical: bool,
     sort_opt_alphabetical2: bool,
     sort_opt_aspect_ratio: bool,
+    /// `buttonSettings.sortOptionFolderSize.toggled` (default
+    /// false): gates the `folderSizeAsc/Desc` dropdown entries
+    /// (sort-order.component.html position, after AspectRatio).
+    sort_opt_folder_size: bool,
     sort_opt_created: bool,
     sort_opt_fps: bool,
     sort_opt_last_played: bool,
@@ -1514,11 +1517,10 @@ pub fn HomeView(
     // --- Filters panel data (Phase 3 Slice 7, Task 3) ---
     // Sort dropdown entries in Angular `sort-order.component.html`
     // order, gated by the `sortOption*` toggles; `default` and
-    // `random` are always present. `folderSize*` is deferred to
-    // the folder-view slice and `hash` has no Angular dropdown
-    // entry, so neither appears. If the persisted/current mode
-    // has no entry (gated off or hash), it is appended so the
-    // select never misreports the active sort.
+    // `random` are always present. `hash` has no Angular dropdown
+    // entry, so it never appears as a gated entry. If the
+    // persisted/current mode has no entry (gated off or hash), it
+    // is appended so the select never misreports the active sort.
     let sort_mode_now = *sort_mode.read();
     let mut sort_entries: Vec<(SortMode, &'static str)> =
         vec![(SortMode::Default, "デフォルト")];
@@ -1569,6 +1571,10 @@ pub fn HomeView(
     if sort_opt_aspect_ratio {
         sort_entries.push((SortMode::AspectAsc, "アスペクト比 ▲"));
         sort_entries.push((SortMode::AspectDesc, "アスペクト比 ▼"));
+    }
+    if sort_opt_folder_size {
+        sort_entries.push((SortMode::FolderSizeAsc, "動画数 ▲"));
+        sort_entries.push((SortMode::FolderSizeDesc, "動画数 ▼"));
     }
     if sort_opt_fps {
         sort_entries.push((SortMode::FpsAsc, "FPS ▲"));
@@ -2161,7 +2167,7 @@ pub fn HomeView(
                                         first * row_h
                                     ),
                                     ViewMode::Filmstrip | ViewMode::Files => format!(
-                                        "position:absolute; top:{}px; left:0; right:0;",
+                                        "position:absolute; top:{}px; left:0; right:0; display:flex; flex-direction:column;",
                                         first * row_h
                                     ),
                                 },
@@ -2192,6 +2198,22 @@ pub fn HomeView(
                                         let files_size = file_row_size_label(&item);
                                         let files_duration = file_row_duration_label(&item);
                                         let files_favorite = file_row_is_favorite(&item);
+                                        // Single-column modes (Filmstrip/
+                                        // Files) stack in a flex column, so
+                                        // each row wrapper takes the full
+                                        // container width and exactly the
+                                        // virtualizer row height (the spacer
+                                        // height model assumes row_h per
+                                        // row). Grid modes keep the stretch
+                                        // default at width:100% of the track.
+                                        let row_wrapper_style = if matches!(
+                                            mode,
+                                            ViewMode::Filmstrip | ViewMode::Files
+                                        ) {
+                                            format!("width:100%; height:{row_h}px;")
+                                        } else {
+                                            "width:100%;".to_string()
+                                        };
                                         let border = if is_batch_selected {
                                             "2px solid #2e7d32;"
                                         } else if is_selected {
@@ -2225,7 +2247,7 @@ pub fn HomeView(
                                                         on_open.call(item_index);
                                                     }
                                                 },
-                                                style: format!("border:{border}; padding:4px; box-sizing:border-box; cursor:pointer;"),
+                                                style: format!("border:{border}; padding:4px; box-sizing:border-box; cursor:pointer; {row_wrapper_style}"),
                                                 match mode {
                                                     ViewMode::Thumbnail => {
                                                         if is_hovered {
