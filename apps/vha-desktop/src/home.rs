@@ -1515,6 +1515,8 @@ fn FolderTile(
     let mut folder_path = folder_path;
     let mut first_row = first_row;
     let target_path = folder.partial_path.clone();
+    let target_path_key = target_path.clone();
+    let folder_name_key = folder.name.clone();
     let count_badge = format_folder_count(folder.count);
     let duration_badge = format_duration(folder.total_duration);
     let size_badge = format_file_size(folder.total_size);
@@ -1524,6 +1526,20 @@ fn FolderTile(
             onclick: move |_| {
                 folder_path.set(target_path.clone());
                 first_row.set(0);
+            },
+            // Keyboard path (UI review HIGH, WCAG 2.1.1): Enter/Space
+            // navigate exactly like the pointer click.
+            tabindex: "0",
+            role: "button",
+            "aria-label": "フォルダを開く: {folder_name_key}",
+            onkeydown: move |e: KeyboardEvent| {
+                let activate = matches!(e.key(), Key::Enter)
+                    || matches!(&e.key(), Key::Character(text) if text == " ");
+                if activate {
+                    e.prevent_default();
+                    folder_path.set(target_path_key.clone());
+                    first_row.set(0);
+                }
             },
             style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
             div { style: "position: relative; width: 232px; height: 135px; background: #111;",
@@ -1630,11 +1646,26 @@ fn UpTile(
     let mut folder_path = folder_path;
     let mut first_row = first_row;
     let target_path = parent_path.clone();
+    let target_path_key = target_path.clone();
     rsx! {
         div {
             onclick: move |_| {
                 folder_path.set(target_path.clone());
                 first_row.set(0);
+            },
+            // Keyboard path (UI review HIGH, WCAG 2.1.1): Enter/Space
+            // navigate exactly like the pointer click.
+            tabindex: "0",
+            role: "button",
+            "aria-label": "上のフォルダへ戻る",
+            onkeydown: move |e: KeyboardEvent| {
+                let activate = matches!(e.key(), Key::Enter)
+                    || matches!(&e.key(), Key::Character(text) if text == " ");
+                if activate {
+                    e.prevent_default();
+                    folder_path.set(target_path_key.clone());
+                    first_row.set(0);
+                }
             },
             style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
             div { style: "height: 135px; display: flex; align-items: center; justify-content: center; background: #e8e8e8;",
@@ -1664,6 +1695,8 @@ fn FolderFilesRow(
     let mut folder_path = folder_path;
     let mut first_row = first_row;
     let target_path = folder.partial_path.clone();
+    let target_path_key = target_path.clone();
+    let folder_name_key = folder.name.clone();
     let count_label = format_folder_count(folder.count);
     let size_label = folder_files_size_label(&folder);
     let duration_label = folder_files_duration_label(&folder);
@@ -1672,6 +1705,20 @@ fn FolderFilesRow(
             onclick: move |_| {
                 folder_path.set(target_path.clone());
                 first_row.set(0);
+            },
+            // Keyboard path (UI review HIGH, WCAG 2.1.1): Enter/Space
+            // navigate exactly like the pointer click.
+            tabindex: "0",
+            role: "button",
+            "aria-label": "フォルダを開く: {folder_name_key}",
+            onkeydown: move |e: KeyboardEvent| {
+                let activate = matches!(e.key(), Key::Enter)
+                    || matches!(&e.key(), Key::Character(text) if text == " ");
+                if activate {
+                    e.prevent_default();
+                    folder_path.set(target_path_key.clone());
+                    first_row.set(0);
+                }
             },
             style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:baseline; gap:8px; overflow:hidden; white-space:nowrap; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
             span { style: "flex: none;", "▸" }
@@ -1696,11 +1743,26 @@ fn UpFilesRow(
     let mut folder_path = folder_path;
     let mut first_row = first_row;
     let target_path = parent_path.clone();
+    let target_path_key = target_path.clone();
     rsx! {
         div {
             onclick: move |_| {
                 folder_path.set(target_path.clone());
                 first_row.set(0);
+            },
+            // Keyboard path (UI review HIGH, WCAG 2.1.1): Enter/Space
+            // navigate exactly like the pointer click.
+            tabindex: "0",
+            role: "button",
+            "aria-label": "上のフォルダへ戻る",
+            onkeydown: move |e: KeyboardEvent| {
+                let activate = matches!(e.key(), Key::Enter)
+                    || matches!(&e.key(), Key::Character(text) if text == " ");
+                if activate {
+                    e.prevent_default();
+                    folder_path.set(target_path_key.clone());
+                    first_row.set(0);
+                }
             },
             style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
             span { "⌃" }
@@ -3734,6 +3796,9 @@ pub fn HomeView(
                                 };
                                 let row_id = person.person_id.clone();
                                 let filter_now = person_filter_now.clone();
+                                let row_id_key = row_id.clone();
+                                let filter_now_key = filter_now.clone();
+                                let row_name_key = person.display_name.clone();
                                 rsx! {
                                     div {
                                         key: "{person.person_id}",
@@ -3743,6 +3808,24 @@ pub fn HomeView(
                                                 person_filter.set(String::new());
                                             } else {
                                                 person_filter.set(row_id.clone());
+                                            }
+                                        },
+                                        // Keyboard path (UI review HIGH, WCAG
+                                        // 2.1.1): Enter/Space toggle the same
+                                        // filter as the pointer click.
+                                        tabindex: "0",
+                                        role: "button",
+                                        "aria-label": "人物フィルター: {row_name_key}",
+                                        onkeydown: move |e: KeyboardEvent| {
+                                            let activate = matches!(e.key(), Key::Enter)
+                                                || matches!(&e.key(), Key::Character(text) if text == " ");
+                                            if activate {
+                                                e.prevent_default();
+                                                if filter_now_key == row_id_key {
+                                                    person_filter.set(String::new());
+                                                } else {
+                                                    person_filter.set(row_id_key.clone());
+                                                }
                                             }
                                         },
                                         style: "{row_style}",
@@ -3763,6 +3846,17 @@ pub fn HomeView(
                         if !person_filter_now.is_empty() {
                             div {
                                 onclick: move |_| person_filter.set(String::new()),
+                                // Keyboard path (UI review HIGH, 2.1.1).
+                                tabindex: "0",
+                                role: "button",
+                                onkeydown: move |e: KeyboardEvent| {
+                                    let activate = matches!(e.key(), Key::Enter)
+                                        || matches!(&e.key(), Key::Character(text) if text == " ");
+                                    if activate {
+                                        e.prevent_default();
+                                        person_filter.set(String::new());
+                                    }
+                                },
                                 style: "margin-top: 8px; cursor: pointer; color: #06c;",
                                 "人物フィルターをクリア"
                             }
@@ -3839,6 +3933,16 @@ pub fn HomeView(
                                         let item_index = item.index;
                                         let click_batch = batch_on;
                                         let dbl_batch = batch_on;
+                                        // Keyboard activation (UI review HIGH,
+                                        // WCAG 2.1.1): Enter opens (the
+                                        // double-click action, Play-button
+                                        // semantics with no thumb), Space
+                                        // selects/toggles exactly like the
+                                        // pointer click.
+                                        let item_hash_key_enter = item.hash.clone();
+                                        let item_hash_key_space = item.hash.clone();
+                                        let mut key_selection = tag_selection;
+                                        let key_batch = batch_on;
                                         let mut click_selection = tag_selection;
                                         // Hover start (Slice 9, Task 2; Angular
                                         // thumbnail.ts ngOnInit/mouseLeft
@@ -3999,6 +4103,44 @@ pub fn HomeView(
                                                 // to query (see the
                                                 // measurement note by
                                                 // `trace_film`).
+                                                tabindex: "0",
+                                                role: "button",
+                                                "aria-label": "{title}",
+                                                onkeydown: move |e: KeyboardEvent| {
+                                                    match e.key() {
+                                                        Key::Enter => {
+                                                            e.prevent_default();
+                                                            selected_hash.set(Some(
+                                                                item_hash_key_enter.clone(),
+                                                            ));
+                                                            if key_batch {
+                                                                let mut guard =
+                                                                    key_selection.write();
+                                                                toggle_index_selection(
+                                                                    &mut guard,
+                                                                    item_index,
+                                                                );
+                                                            } else {
+                                                                on_open.call((item_index, None));
+                                                            }
+                                                        }
+                                                        Key::Character(text) if text == " " => {
+                                                            e.prevent_default();
+                                                            selected_hash.set(Some(
+                                                                item_hash_key_space.clone(),
+                                                            ));
+                                                            if key_batch {
+                                                                let mut guard =
+                                                                    key_selection.write();
+                                                                toggle_index_selection(
+                                                                    &mut guard,
+                                                                    item_index,
+                                                                );
+                                                            }
+                                                        }
+                                                        _ => {}
+                                                    }
+                                                },
                                                 onresize: move |e: ResizeEvent| {
                                                     if row_is_filmstrip {
                                                         if let Ok(size) = e.data().get_border_box_size() {

@@ -255,6 +255,22 @@ pub fn PhotoViewer(
                             let next = !*img_zoom_toggle.read();
                             img_zoom_toggle.set(next);
                         },
+                        // Keyboard path (UI review HIGH, WCAG 2.1.1):
+                        // the click-to-zoom image is pointer-only
+                        // otherwise; Enter/Space toggle the same state.
+                        tabindex: "0",
+                        role: "button",
+                        "aria-label": "ズームを切り替える",
+                        onkeydown: move |e: KeyboardEvent| {
+                            let activate = matches!(e.key(), Key::Enter)
+                                || matches!(&e.key(), Key::Character(text) if text == " ");
+                            if activate {
+                                e.prevent_default();
+                                e.stop_propagation();
+                                let next = !*img_zoom_toggle.read();
+                                img_zoom_toggle.set(next);
+                            }
+                        },
                     }
                 }
             }
