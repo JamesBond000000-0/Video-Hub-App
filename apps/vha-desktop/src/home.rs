@@ -541,6 +541,33 @@ pub(crate) fn scrub_thumb_index(fraction: f64, screens: u64) -> usize {
     raw.min(screens - 1) as usize
 }
 
+/// Thumbnail index for a hover/click fraction (Slice 12): the
+/// `floor(frac * screens)` clamped mapping the open path uses to
+/// turn a scrub fraction into the thumb index appended to
+/// `on_open`. Delegates to [`scrub_thumb_index`] (incl. the
+/// frac=1.0 clamp to the last screen) so every fraction→index
+/// consumer shares one boundary rule.
+pub(crate) fn thumb_index_from_frac(frac: f64, screens: u64) -> usize {
+    scrub_thumb_index(frac, screens)
+}
+
+/// Seek time (seconds) for a clicked thumbnail index (Slice 12,
+/// Angular `openVideo` time computation): `None` or thumb 0
+/// (falsy in Angular) ⇒ 0.0; no screens ⇒ 0.0; otherwise
+/// `duration / (screens + 1) * (thumb + 1)`.
+pub(crate) fn seek_time_for_thumb(duration: f64, screens: u64, thumb: Option<usize>) -> f64 {
+    match thumb {
+        None | Some(0) => 0.0,
+        Some(thumb) => {
+            if screens == 0 {
+                0.0
+            } else {
+                duration / (screens as f64 + 1.0) * (thumb as f64 + 1.0)
+            }
+        }
+    }
+}
+
 /// Initial hover scrub fraction for a tile (Angular
 /// thumbnail.ts): `defaultScreenOffset` is
 /// `100 * defaultScreen / screens` percent, observable as the
@@ -1592,7 +1619,7 @@ fn MetaEditor(
     on_meta_mutate: EventHandler<MetaMutation>,
     on_tag_mutate: EventHandler<TagMutation>,
     on_tag_filter_autoset: EventHandler<TagSort>,
-    on_open: EventHandler<usize>,
+    on_open: EventHandler<(usize, Option<usize>)>,
     /// Row compact-spacing variant (Slice 11, Task 2): `true`
     /// only in Details/Details2 rows — `<p>` margins reset
     /// (file-name/path lines also single-line ellipsis-capped,
@@ -2148,7 +2175,8 @@ fn MetaEditor(
                 button {
                     onclick: {
                         let idx = item.index;
-                        move |_| on_open.call(idx)
+                        // Play button: no thumb position (seek time 0).
+                        move |_| on_open.call((idx, None))
                     },
                     style: "padding: 8px 16px; font-size: 14px;",
                     // Same on_open for both: for photos the
@@ -2187,7 +2215,7 @@ fn MetaEditor(
 #[component]
 pub fn HomeView(
     hub_object: Option<Value>,
-    on_open: EventHandler<usize>,
+    on_open: EventHandler<(usize, Option<usize>)>,
     /// Bumped by the bridge when a scan finishes; media elements
     /// are keyed by it so thumbnails extracted after the tile
     /// first rendered (whose initial request 404'd) re-request.
@@ -3620,6 +3648,9 @@ pub fn HomeView(
                                             default_screen_fraction(&item).unwrap_or(0.0);
                                         let item_screens = item.screens;
                                         let scrub_click = scrub;
+                                        let scrub_dbl = scrub;
+                                        let dbl_screens = item_screens;
+                                        let dbl_is_thumbnail = mode == ViewMode::Thumbnail;
                                         let gesture_meta = on_meta_mutate;
                                         let heart_meta = on_meta_mutate;
                                         let files_heart_stars = item.stars;
@@ -3784,7 +3815,20 @@ pub fn HomeView(
                                                     }
                                                     if !dbl_batch {
                                                         selected_hash.set(Some(item_hash_dbl.clone()));
-                                                        on_open.call(item_index);
+                                                        // Thumbnail dblclick carries the
+                                                        // current scrub-derived thumb
+                                                        // index; every other open path
+                                                        // (other modes here, Play
+                                                        // button above) passes None.
+                                                        let thumb = if dbl_is_thumbnail {
+                                                            Some(thumb_index_from_frac(
+                                                                *scrub_dbl.read(),
+                                                                dbl_screens,
+                                                            ))
+                                                        } else {
+                                                            None
+                                                        };
+                                                        on_open.call((item_index, thumb));
                                                     }
                                                 },
                                                 style: format!("border:{border}; padding:4px; box-sizing:border-box; cursor:pointer; {row_wrapper_style}"),
@@ -5204,6 +5248,34 @@ mod tests {
         assert_eq!(scrub_thumb_index(1.0, 10), 9); // clamped to last screen
         assert_eq!(scrub_thumb_index(0.5, 0), 0); // no screens
         assert_eq!(scrub_thumb_index(f64::NAN, 10), 0);
+    }
+
+    #[test]
+    fn thumb_index_from_frac_boundaries() {
+        assert_eq!(thumb_index_from_frac(0.0, 10), 0);
+        assert_eq!(thumb_index_from_frac(0.25, 10), 2);
+        assert_eq!(thumb_index_from_frac(0.99, 10), 9);
+        assert_eq!(thumb_index_from_frac(1.0, 10), 9); // clamped to last screen
+        assert_eq!(thumb_index_from_frac(1.5, 10), 9);
+        assert_eq!(thumb_index_from_frac(-0.5, 10), 0);
+        assert_eq!(thumb_index_from_frac(0.5, 0), 0); // no screens
+        assert_eq!(thumb_index_from_frac(f64::NAN, 10), 0);
+    }
+
+    #[test]
+    fn seek_time_for_thumb_matrix() {
+        // Angular openVideo: thumbIndex 0 is falsy ⇒ time 0; absent
+        // thumb (Play button) also 0.
+        assert_eq!(seek_time_for_thumb(110.0, 10, None), 0.0);
+        assert_eq!(seek_time_for_thumb(110.0, 10, Some(0)), 0.0);
+        // No screens to divide by ⇒ 0.
+        assert_eq!(seek_time_for_thumb(110.0, 0, Some(3)), 0.0);
+        assert_eq!(seek_time_for_thumb(110.0, 0, None), 0.0);
+        // duration / (screens + 1) * (thumb + 1)
+        assert_eq!(seek_time_for_thumb(110.0, 10, Some(4)), 50.0);
+        assert_eq!(seek_time_for_thumb(110.0, 10, Some(9)), 100.0);
+        assert_eq!(seek_time_for_thumb(60.0, 1, Some(1)), 60.0);
+        assert_eq!(seek_time_for_thumb(0.0, 10, Some(4)), 0.0);
     }
 
     #[test]

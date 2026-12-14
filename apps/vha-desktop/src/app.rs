@@ -679,14 +679,36 @@ fn connected_source_set(hub: &Value) -> std::collections::HashSet<i64> {
         .collect()
 }
 
+/// Args string for a preferred-player hub launch (Slice 12):
+/// when `open_at_timestamp` is on, the seek token for `t_secs`
+/// plus the template tokens via the persons helpers (Angular
+/// `getVideoPlayerArgs`); when off, the template verbatim.
+fn preferred_player_args(
+    player: &str,
+    template: &str,
+    t_secs: f64,
+    open_at_timestamp: bool,
+) -> String {
+    if open_at_timestamp {
+        crate::persons::join_player_args(&crate::persons::seek_args_for_player(
+            player, template, t_secs,
+        ))
+    } else {
+        template.to_string()
+    }
+}
+
 /// Open one hub item (double-click / Play button). Photos are
 /// routed FIRST to the photo viewer (no increment, no save, no
 /// player — see the branch inside); videos mirror the
 /// Angular `openVideo` order: increment timesPlayed + lastPlayed in
 /// the hub object, persist immediately via core `hub::save`
 /// (save-on-change early adoption), then launch. The preferred
-/// player branch (settings `preferredVideoPlayer`, timestamp 0 args
-/// only from `videoPlayerArgs`) uses core
+/// player branch (settings `preferredVideoPlayer`) seeks to the
+/// clicked thumbnail position (`thumb`, Slice 12) when the
+/// `openAtTimestamp` toggle is on — args via
+/// [`preferred_player_args`]; toggle off ⇒ `videoPlayerArgs`
+/// template verbatim — and uses core
 /// `open_media_at_timestamp`; otherwise the default-app branch uses
 /// core `open_media_file`. A save failure surfaces the error dialog
 /// for the shell and keeps the visible-but-unsaved increment noted
@@ -695,6 +717,7 @@ fn connected_source_set(hub: &Value) -> std::collections::HashSet<i64> {
 #[allow(clippy::too_many_arguments)]
 fn open_hub_item(
     image_index: usize,
+    thumb: Option<usize>,
     mut hub_object: Signal<Option<Value>>,
     hub_path: Signal<String>,
     settings: Signal<Value>,
@@ -785,12 +808,18 @@ fn open_hub_item(
         .to_string();
     let full_path_string = full_path.to_string_lossy().to_string();
     let result = if !preferred.is_empty() {
-        let player_args = settings_now
+        let template = settings_now
             .pointer("/appState/videoPlayerArgs")
             .or_else(|| settings_now.get("videoPlayerArgs"))
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        let t_secs =
+            crate::home::seek_time_for_thumb(item.duration, item.screens, thumb);
+        let open_at_timestamp =
+            crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
+        let player_args =
+            preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
         vha_core::handlers::open_media_at_timestamp(
             sink,
             vec![
@@ -1338,9 +1367,10 @@ pub fn App() -> Element {
     // Open-item callback for the Home grid/details Play button.
     let open_sink = sink.clone();
     let open_snapshot = snapshot.clone();
-    let on_open_item = EventHandler::new(move |image_index: usize| {
+    let on_open_item = EventHandler::new(move |(image_index, thumb): (usize, Option<usize>)| {
         open_hub_item(
             image_index,
+            thumb,
             hub_object,
             hub_path,
             settings,
@@ -2432,6 +2462,43 @@ mod tests {
             json!({ "hash": "zzz", "fileName": "a.mp4", "partialPath": "", "inputSource": "0" })
         ));
         assert_eq!(hub["images"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn preferred_player_args_gating_matrix() {
+        // Toggle ON: seek token + template (persons helpers).
+        assert_eq!(
+            preferred_player_args("vlc.exe", "--fullscreen", 50.0, true),
+            "--start-time=50 --fullscreen"
+        );
+        // Toggle ON at t=0 still emits the zero seek token (Angular
+        // getVideoPlayerArgs emits whenever the toggle is on).
+        assert_eq!(preferred_player_args("vlc.exe", "", 0.0, true), "--start-time=0");
+        // Toggle OFF: template verbatim (spacing preserved).
+        assert_eq!(
+            preferred_player_args("vlc.exe", "--fullscreen  --x", 50.0, false),
+            "--fullscreen  --x"
+        );
+        assert_eq!(preferred_player_args("vlc.exe", "", 50.0, false), "");
+        // Unknown player: no seek token either way; ON rejoins the
+        // template tokens, OFF keeps it verbatim.
+        assert_eq!(preferred_player_args("wmplayer.exe", "--x", 50.0, true), "--x");
+        assert_eq!(
+            preferred_player_args("wmplayer.exe", "--x  --y", 50.0, false),
+            "--x  --y"
+        );
+    }
+
+    #[test]
+    fn open_at_timestamp_defaults_false_from_settings() {
+        // Absent key reads the default (false) via the shared helper.
+        assert!(!crate::settings::get_tag_toggle(
+            &json!({}),
+            "openAtTimestamp",
+            false
+        ));
+        let on = json!({ "buttonSettings": { "openAtTimestamp": { "toggled": true } } });
+        assert!(crate::settings::get_tag_toggle(&on, "openAtTimestamp", false));
     }
 
     #[test]
