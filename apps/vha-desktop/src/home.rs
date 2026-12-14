@@ -391,6 +391,43 @@ fn regex_pattern_is_invalid(pattern: &str) -> bool {
     !pattern.is_empty() && compile_regex_pattern(pattern).is_none()
 }
 
+/// Render one range bound for its numeric input: infinite bounds
+/// (`∞`, the pipe-field init right edges) render as EMPTY (the
+/// input shows the `∞` placeholder instead); finite bounds render
+/// plainly. NaN also renders empty (defensive; never stored).
+fn format_bound(value: f64) -> String {
+    if value.is_finite() {
+        value.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Parse one range-bound input edit: empty (cleared) restores
+/// `empty_default` (∞ for right bounds, 0 or -1 for left bounds
+/// per ruling (d)); a parseable number sets that bound; anything
+/// else (partialExponent text, NaN) is rejected (`None`, the
+/// controlled input keeps the last stored bound).
+fn parse_bound(raw: &str, empty_default: f64) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(empty_default);
+    }
+    match trimmed.parse::<f64>() {
+        Ok(value) if !value.is_nan() => Some(value),
+        _ => None,
+    }
+}
+
+/// Time-nanos seed for Random-sort reseeding on (re)selection
+/// (same source as the App-side initial seed).
+fn seed_from_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
 /// Full media path for an item: inputDirs[inputSource].path +
 /// partialPath + fileName, joined through core `hub::video_path`
 /// (traversal-safe). `None` when the source is unknown.
@@ -648,7 +685,8 @@ pub fn HomeView(
     file_exclusion: Signal<Vec<String>>,
     /// App-owned notes tokens (intersection mode, Angular filters[9]).
     notes_tokens: Signal<Vec<String>>,
-    /// App-owned range bounds (hub-init in app.rs).
+    /// App-owned range bounds (pipe-field inits in app.rs,
+    /// ruling (d)).
     duration_range: Signal<RangeState>,
     size_range: Signal<RangeState>,
     times_played_range: Signal<RangeState>,
@@ -666,14 +704,23 @@ pub fn HomeView(
     /// App-owned regex compile-error flag (HomeView effect syncs it;
     /// Task 3 styles the note from it).
     regex_error: Signal<bool>,
+    /// App-owned magic search string (its own pipeline stage,
+    /// ruling (a): separate from the main `search_query`, which
+    /// always uses the slice-3 fields).
+    magic_string: Signal<String>,
+    /// App-owned settings-toggle callback for the filters-panel
+    /// checkboxes: `(buttonSettings key, next value)` persisted
+    /// through the App-side settings write (controlled checkboxes
+    /// revert when the save fails).
+    on_query_toggle: EventHandler<(&'static str, bool)>,
     /// `buttonSettings.showOnlyPlaylist.toggled` (default false).
     playlist_only_on: bool,
     /// `buttonSettings.showOnlyFavorites.toggled` (default false).
     favorites_only_on: bool,
     /// `buttonSettings.hideOffline.toggled` (default false).
     hide_offline_on: bool,
-    /// `buttonSettings.magic.toggled` (default true): main search
-    /// box semantics switch.
+    /// `buttonSettings.magic.toggled` (default true): gates the
+    /// separate magic input + pipeline stage (ruling (a)).
     magic_on: bool,
     /// `buttonSettings.regex.toggled` (default false).
     regex_on: bool,
@@ -692,6 +739,37 @@ pub fn HomeView(
     year_filter_on: bool,
     resolution_filter_on: bool,
     star_filter_on: bool,
+    /// Token-set toggles gating the typed rows (defaults:
+    /// folder/file intersection true, the rest false; notes =
+    /// `videoNotes` false).
+    folder_union_on: bool,
+    folder_intersection_on: bool,
+    folder_exclusion_on: bool,
+    file_union_on: bool,
+    file_intersection_on: bool,
+    file_exclusion_on: bool,
+    notes_on: bool,
+    /// `buttonSettings.sortOrder.toggled` (default true): master
+    /// gate for the sort dropdown.
+    sort_order_on: bool,
+    /// Per-mode `sortOption*` gates for dropdown entries
+    /// (defaults: alphabetical/modified/size/time true, others
+    /// false; `FolderSize` deferred with the folder-view slice,
+    /// `Hash` has no Angular dropdown entry).
+    sort_opt_alphabetical: bool,
+    sort_opt_alphabetical2: bool,
+    sort_opt_aspect_ratio: bool,
+    sort_opt_created: bool,
+    sort_opt_fps: bool,
+    sort_opt_last_played: bool,
+    sort_opt_modified: bool,
+    sort_opt_playlist: bool,
+    sort_opt_size: bool,
+    sort_opt_star: bool,
+    sort_opt_tags: bool,
+    sort_opt_time: bool,
+    sort_opt_times_played: bool,
+    sort_opt_year: bool,
 ) -> Element {
     // All tag props are consumed below: the editor (Task 3) uses the
     // mutation/autoset callbacks, intersection/exclusion sets,
@@ -768,55 +846,23 @@ pub fn HomeView(
         .get("tagColors")
         .cloned()
         .unwrap_or(Value::Null);
-    // --- Query pipeline (Phase 3 Slice 7, Task 2) ---
-    // Order: the pre-existing search/person/tag stage first (as
-    // today; the magic toggle switches that stage's search fields,
-    // folding Angular's magic stage into it — pure filters commute,
-    // so the result matches the Angular chain), then in Angular
+    // --- Query pipeline (Phase 3 Slice 7) ---
+    // Order: the pre-existing search/person/tag stage first (the
+    // main search ALWAYS uses the slice-3 fields — ruling (a)
+    // reverted Task 2's magic semantics switch), then in Angular
     // `home.component.html` order: playlistOnly → favoritesOnly →
-    // hideOffline → folder/file token sets → notes tokens → regex
-    // → fuzzy → startsWith → duplicates (Length→Size→Hash) →
-    // ranges → sort. Token sets apply as-is like the tag sets
-    // above (empty = pass; Task 3 clears a set when its settings
-    // toggle goes off — no double-gating here). The regex/fuzzy/
-    // startsWith strings are toggle-gated (spec Goal 6; Angular
-    // clears magic/fuzzy/startsWith strings on toggle-off).
-    // Person display names per video hash for magic matches:
-    // `persons_from_payload` display names (incl. `Person N`
-    // fallback) of every person whose `video_hashes` contains the
-    // item hash — the shell's reverse index for Angular's
-    // per-item `persons` ids. Built only when magic can engage.
-    let magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
-        if magic_on && !query_now.is_empty() {
-            let mut map: std::collections::HashMap<String, Vec<String>> =
-                std::collections::HashMap::new();
-            for person in &persons {
-                for hash in &person.video_hashes {
-                    map.entry(hash.clone())
-                        .or_default()
-                        .push(person.display_name.clone());
-                }
-            }
-            map
-        } else {
-            std::collections::HashMap::new()
-        };
-    let empty_names: Vec<String> = Vec::new();
+    // hideOffline → folder/file token sets → notes tokens → magic
+    // (its own stage + string) → regex → fuzzy → startsWith →
+    // duplicates (Length→Size→Hash) → ranges → sort. Token sets
+    // apply as-is like the tag sets above (empty = pass; the
+    // settings toggle-off gesture clears a set — no
+    // double-gating here). The magic/regex/fuzzy/startsWith
+    // strings are toggle-gated (spec Goal 6; Angular clears
+    // magic/fuzzy/startsWith strings on toggle-off).
     let mut filtered: Vec<GridItem> = items
         .iter()
         .filter(|item| {
-            let search_ok = if magic_on {
-                magic_matches(
-                    &item.partial_path,
-                    &item.file_name,
-                    &item.tags,
-                    magic_names_by_hash.get(&item.hash).unwrap_or(&empty_names),
-                    &query_now,
-                )
-            } else {
-                matches_search(item, &query_now)
-            };
-            search_ok
+            matches_search(item, &query_now)
                 && matches_person_filter(&item.hash, &person_filter_now, &persons)
                 && matches_tag_filters_for_item(
                     item,
@@ -875,9 +921,39 @@ pub fn HomeView(
             )
             && file_notes_token_matches(item, &item.notes, &notes_now, TokenMode::Intersection)
     });
+    // Magic (toggle-gated, ruling (a)): its OWN stage over its own
+    // string, independent of the main search above. Person
+    // display names per video hash: `persons_from_payload` display
+    // names (incl. `Person N` fallback) of every person whose
+    // `video_hashes` contains the item hash — the shell's reverse
+    // index for Angular's per-item `persons` ids. Built only when
+    // magic can engage.
+    let magic_now = magic_string.read().clone();
+    if magic_on && !magic_now.is_empty() {
+        let mut magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for person in &persons {
+            for hash in &person.video_hashes {
+                magic_names_by_hash
+                    .entry(hash.clone())
+                    .or_default()
+                    .push(person.display_name.clone());
+            }
+        }
+        let empty_names: Vec<String> = Vec::new();
+        filtered.retain(|item| {
+            magic_matches(
+                &item.partial_path,
+                &item.file_name,
+                &item.tags,
+                magic_names_by_hash.get(&item.hash).unwrap_or(&empty_names),
+                &magic_now,
+            )
+        });
+    }
     // Regex (toggle-gated): compiled once this render; invalid ⇒
-    // pass-all (compiled stays None) with the error note shown in
-    // the toolbar count area below.
+    // pass-all (compiled stays None) with the error note shown at
+    // the regex input in the filters panel below.
     let regex_now = regex_query.read().clone();
     let regex_compiled = if regex_on {
         compile_regex_pattern(&regex_now)
@@ -1047,6 +1123,152 @@ pub fn HomeView(
     let mut batch_selection_button = tag_selection;
     let batch_button_on = batch_on;
 
+    // --- Filters panel data (Phase 3 Slice 7, Task 3) ---
+    // Sort dropdown entries in Angular `sort-order.component.html`
+    // order, gated by the `sortOption*` toggles; `default` and
+    // `random` are always present. `folderSize*` is deferred to
+    // the folder-view slice and `hash` has no Angular dropdown
+    // entry, so neither appears. If the persisted/current mode
+    // has no entry (gated off or hash), it is appended so the
+    // select never misreports the active sort.
+    let sort_mode_now = *sort_mode.read();
+    let mut sort_entries: Vec<(SortMode, &'static str)> =
+        vec![(SortMode::Default, "デフォルト")];
+    if sort_opt_alphabetical {
+        sort_entries.push((SortMode::AlphabetAsc, "名前順 ▲"));
+        sort_entries.push((SortMode::AlphabetDesc, "名前順 ▼"));
+    }
+    if sort_opt_alphabetical2 {
+        sort_entries.push((SortMode::AlphabetAsc2, "名前順2 ▲"));
+        sort_entries.push((SortMode::AlphabetDesc2, "名前順2 ▼"));
+    }
+    if sort_opt_time {
+        sort_entries.push((SortMode::TimeAsc, "長さ ▲"));
+        sort_entries.push((SortMode::TimeDesc, "長さ ▼"));
+    }
+    if sort_opt_size {
+        sort_entries.push((SortMode::SizeAsc, "サイズ ▲"));
+        sort_entries.push((SortMode::SizeDesc, "サイズ ▼"));
+    }
+    if sort_opt_last_played {
+        sort_entries.push((SortMode::LastPlayedAsc, "最終再生 ▲"));
+        sort_entries.push((SortMode::LastPlayedDesc, "最終再生 ▼"));
+    }
+    if sort_opt_times_played {
+        sort_entries.push((SortMode::TimesPlayedAsc, "再生回数 ▲"));
+        sort_entries.push((SortMode::TimesPlayedDesc, "再生回数 ▼"));
+    }
+    if sort_opt_star {
+        sort_entries.push((SortMode::StarAsc, "スター ▲"));
+        sort_entries.push((SortMode::StarDesc, "スター ▼"));
+    }
+    if sort_opt_year {
+        sort_entries.push((SortMode::YearAsc, "年 ▲"));
+        sort_entries.push((SortMode::YearDesc, "年 ▼"));
+    }
+    if sort_opt_modified {
+        sort_entries.push((SortMode::ModifiedAsc, "更新日 ▲"));
+        sort_entries.push((SortMode::ModifiedDesc, "更新日 ▼"));
+    }
+    if sort_opt_created {
+        sort_entries.push((SortMode::CreatedAsc, "作成日 ▲"));
+        sort_entries.push((SortMode::CreatedDesc, "作成日 ▼"));
+    }
+    if sort_opt_tags {
+        sort_entries.push((SortMode::TagsAsc, "タグ数 ▲"));
+        sort_entries.push((SortMode::TagsDesc, "タグ数 ▼"));
+    }
+    if sort_opt_aspect_ratio {
+        sort_entries.push((SortMode::AspectAsc, "アスペクト比 ▲"));
+        sort_entries.push((SortMode::AspectDesc, "アスペクト比 ▼"));
+    }
+    if sort_opt_fps {
+        sort_entries.push((SortMode::FpsAsc, "FPS ▲"));
+        sort_entries.push((SortMode::FpsDesc, "FPS ▼"));
+    }
+    if sort_opt_playlist {
+        sort_entries.push((SortMode::PlaylistAsc, "プレイリスト ▲"));
+        sort_entries.push((SortMode::PlaylistDesc, "プレイリスト ▼"));
+    }
+    sort_entries.push((SortMode::Random, "ランダム"));
+    if !sort_entries.iter().any(|(mode, _)| *mode == sort_mode_now) {
+        sort_entries.push((sort_mode_now, sort_mode_now.to_setting()));
+    }
+    // Panel handler copies (search-variant inputs bind their
+    // App-owned Signals; the sort select sets `sort_mode` — the
+    // App-side persistence effect writes `appState.currentSort` —
+    // and reseeds the shuffle on Random (re)selection).
+    let mut sort_mode_set = sort_mode;
+    let mut sort_seed_set = sort_shuffle_seed;
+    let mut magic_input = magic_string;
+    let mut regex_input = regex_query;
+    let mut fuzzy_input = fuzzy_query;
+    let mut starts_with_input = starts_with_query;
+    let magic_now_text = magic_now.clone();
+    let regex_now_text = regex_now.clone();
+    let fuzzy_now_text = fuzzy_now.clone();
+    let starts_with_now_text = starts_with_query.read().clone();
+    // Range rows: (input-id prefix, label, toggle-on, current
+    // bounds, left-clear default, Signal). Left-clear defaults
+    // per ruling (d): 0 everywhere except timesPlayed (-1).
+    let range_specs: Vec<(
+        &'static str,
+        &'static str,
+        bool,
+        RangeState,
+        f64,
+        Signal<RangeState>,
+    )> = vec![
+        (
+            "duration",
+            "長さ",
+            duration_filter_on,
+            *duration_range.read(),
+            0.0,
+            duration_range,
+        ),
+        (
+            "size",
+            "サイズ",
+            size_filter_on,
+            *size_range.read(),
+            0.0,
+            size_range,
+        ),
+        (
+            "timesPlayed",
+            "再生回数",
+            times_played_filter_on,
+            *times_played_range.read(),
+            -1.0,
+            times_played_range,
+        ),
+        (
+            "year",
+            "年",
+            year_filter_on,
+            *year_range.read(),
+            0.0,
+            year_range,
+        ),
+        (
+            "resolution",
+            "解像度",
+            resolution_filter_on,
+            *resolution_range.read(),
+            0.0,
+            resolution_range,
+        ),
+        (
+            "star",
+            "スター",
+            star_filter_on,
+            *star_range.read(),
+            0.0,
+            star_range,
+        ),
+    ];
+
     let (columns, row_h) = match mode {
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
         ViewMode::Filmstrip => (1, FILM_ROW_H),
@@ -1079,14 +1301,10 @@ pub fn HomeView(
                         "人物フィルターをクリア: {person_filter_label} ✕"
                     }
                 }
-                // Filtered count (pre-sort; Angular countPipe) +
-                // regex compile-error note (Task 3 styles it; the
-                // local compile result drives both the pipeline
-                // pass-all above and this text this render).
+                // Filtered count (pre-sort; Angular countPipe).
+                // The regex compile-error note renders at the
+                // regex input in the filters panel below.
                 span { style: "font-size: 12px;", "{filtered_count} items" }
-                if regex_is_error {
-                    span { style: "font-size: 12px; color: #b00020;", "regex error: invalid pattern" }
-                }
                 // Inactive branches spell out `font-weight: normal`
                 // (never ""): the interpreter's style setter
                 // restores omitted inline properties, so an empty
@@ -1182,6 +1400,229 @@ pub fn HomeView(
                                         style: "padding: 4px 12px;",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
                                         "Clear"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Filters panel (Slice 7, Task 3): toolbar-adjacent
+            // section under the tag rows. Rows render only while
+            // their settings toggle is on (token/TagFilterRow rows
+            // self-hide while off+empty); the only-views /
+            // duplicate / hide-offline checkboxes always render
+            // (controlled by their settings toggles via
+            // `on_query_toggle`).
+            div { style: "margin-bottom: 8px; border: 1px solid #999; padding: 8px; box-sizing: border-box; text-align: left;",
+                if sort_order_on {
+                    div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 6px;",
+                        label {
+                            "並び替え: "
+                            select {
+                                "aria-label": "sort",
+                                disabled: any_dup_on,
+                                onchange: move |e: FormEvent| {
+                                    let mode = SortMode::from_setting(&e.value());
+                                    sort_mode_set.set(mode);
+                                    if mode == SortMode::Random {
+                                        sort_seed_set.set(seed_from_time());
+                                    }
+                                },
+                                for (entry_mode, entry_label) in sort_entries {
+                                    option {
+                                        value: "{entry_mode.to_setting()}",
+                                        selected: sort_mode_now == entry_mode,
+                                        "{entry_label}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if magic_on {
+                    div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
+                        span { style: "font-weight: bold; font-size: 12px;", "Magic検索" }
+                        input {
+                            "aria-label": "magic",
+                            r#type: "text",
+                            placeholder: "Magic検索 (パス・ファイル名・タグ・人物名)",
+                            value: "{magic_now_text}",
+                            oninput: move |e: FormEvent| magic_input.set(e.value()),
+                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                        }
+                    }
+                }
+                if regex_on {
+                    div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
+                        span { style: "font-weight: bold; font-size: 12px;", "正規表現" }
+                        input {
+                            "aria-label": "regex",
+                            r#type: "text",
+                            placeholder: "正規表現 (ファイル名)",
+                            value: "{regex_now_text}",
+                            oninput: move |e: FormEvent| regex_input.set(e.value()),
+                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                        }
+                        if regex_is_error {
+                            span { style: "font-size: 12px; color: #b00020;", "regex error: invalid pattern" }
+                        }
+                    }
+                }
+                if fuzzy_on {
+                    div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
+                        span { style: "font-weight: bold; font-size: 12px;", "あいまい検索" }
+                        input {
+                            "aria-label": "fuzzy",
+                            r#type: "text",
+                            placeholder: "あいまい検索 (3文字以上)",
+                            value: "{fuzzy_now_text}",
+                            oninput: move |e: FormEvent| fuzzy_input.set(e.value()),
+                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                        }
+                    }
+                }
+                if starts_with_on {
+                    div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
+                        span { style: "font-weight: bold; font-size: 12px;", "前方一致" }
+                        input {
+                            "aria-label": "startsWith",
+                            r#type: "text",
+                            placeholder: "前方一致 (名前の単語)",
+                            value: "{starts_with_now_text}",
+                            oninput: move |e: FormEvent| starts_with_input.set(e.value()),
+                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                        }
+                    }
+                }
+                TagFilterRow {
+                    key: "folderUnion",
+                    label: "フォルダ検索(OR)",
+                    input_id: "folderUnion",
+                    placeholder: "いずれかのフォルダを入力してEnter",
+                    clear_aria: "clear folderUnion",
+                    set: folder_union,
+                    toggle_on: folder_union_on,
+                }
+                TagFilterRow {
+                    key: "folderIntersection",
+                    label: "フォルダ検索(AND)",
+                    input_id: "folderIntersection",
+                    placeholder: "すべてのフォルダを入力してEnter",
+                    clear_aria: "clear folderIntersection",
+                    set: folder_intersection,
+                    toggle_on: folder_intersection_on,
+                }
+                TagFilterRow {
+                    key: "folderExclusion",
+                    label: "除外するフォルダ",
+                    input_id: "folderExclusion",
+                    placeholder: "除外するフォルダを入力してEnter",
+                    clear_aria: "clear folderExclusion",
+                    set: folder_exclusion,
+                    toggle_on: folder_exclusion_on,
+                }
+                TagFilterRow {
+                    key: "fileUnion",
+                    label: "ファイル検索(OR)",
+                    input_id: "fileUnion",
+                    placeholder: "いずれかのファイルを入力してEnter",
+                    clear_aria: "clear fileUnion",
+                    set: file_union,
+                    toggle_on: file_union_on,
+                }
+                TagFilterRow {
+                    key: "fileIntersection",
+                    label: "ファイル検索(AND)",
+                    input_id: "fileIntersection",
+                    placeholder: "すべてのファイルを入力してEnter",
+                    clear_aria: "clear fileIntersection",
+                    set: file_intersection,
+                    toggle_on: file_intersection_on,
+                }
+                TagFilterRow {
+                    key: "fileExclusion",
+                    label: "除外するファイル",
+                    input_id: "exclude",
+                    placeholder: "除外するファイルを入力してEnter",
+                    clear_aria: "clear exclude",
+                    set: file_exclusion,
+                    toggle_on: file_exclusion_on,
+                }
+                TagFilterRow {
+                    key: "videoNotes",
+                    label: "メモ検索(AND)",
+                    input_id: "videoNotes",
+                    placeholder: "メモを入力してEnter",
+                    clear_aria: "clear videoNotes",
+                    set: notes_tokens,
+                    toggle_on: notes_on,
+                }
+                div { style: "display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 6px 0;",
+                    for (toggle_key, toggle_label, toggle_checked) in [
+                        ("showOnlyFavorites", "お気に入りのみ", favorites_only_on),
+                        ("showOnlyPlaylist", "再生リストのみ", playlist_only_on),
+                        ("hideOffline", "オフラインを非表示", hide_offline_on),
+                        ("duplicateLength", "重複(長さ)", dup_length_on),
+                        ("duplicateSize", "重複(サイズ)", dup_size_on),
+                        ("duplicateHash", "重複(ハッシュ)", dup_hash_on),
+                    ] {
+                        {
+                            let next_value = !toggle_checked;
+                            let query_toggle_box = on_query_toggle;
+                            rsx! {
+                                label { style: "font-size: 12px;",
+                                    input {
+                                        r#type: "checkbox",
+                                        "aria-label": "{toggle_key}",
+                                        checked: toggle_checked,
+                                        onclick: move |_| query_toggle_box.call((toggle_key, next_value)),
+                                    }
+                                    " {toggle_label}"
+                                }
+                            }
+                        }
+                    }
+                }
+                for (range_id, range_label, range_on, range_now, left_default, range_sig) in range_specs {
+                    if range_on {
+                        {
+                            let mut min_sig = range_sig;
+                            let mut max_sig = range_sig;
+                            let min_value = format_bound(range_now.left);
+                            let max_value = format_bound(range_now.right);
+                            let left_placeholder = left_default.to_string();
+                            rsx! {
+                                div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
+                                    span { style: "font-weight: bold; font-size: 12px;", "{range_label}" }
+                                    input {
+                                        "aria-label": "{range_id} min",
+                                        r#type: "number",
+                                        step: "any",
+                                        placeholder: "{left_placeholder}",
+                                        value: "{min_value}",
+                                        oninput: move |e: FormEvent| {
+                                            if let Some(value) = parse_bound(&e.value(), left_default) {
+                                                let current = *min_sig.read();
+                                                min_sig.set(RangeState { left: value, right: current.right });
+                                            }
+                                        },
+                                        style: "width: 110px; padding: 4px;",
+                                    }
+                                    span { style: "font-size: 12px;", "〜" }
+                                    input {
+                                        "aria-label": "{range_id} max",
+                                        r#type: "number",
+                                        step: "any",
+                                        placeholder: "∞",
+                                        value: "{max_value}",
+                                        oninput: move |e: FormEvent| {
+                                            if let Some(value) = parse_bound(&e.value(), f64::INFINITY) {
+                                                let current = *max_sig.read();
+                                                max_sig.set(RangeState { left: current.left, right: value });
+                                            }
+                                        },
+                                        style: "width: 110px; padding: 4px;",
                                     }
                                 }
                             }
@@ -1768,6 +2209,38 @@ mod tests {
             &[],
             TokenMode::Intersection
         ));
+    }
+
+    #[test]
+    fn range_bound_format_and_parse_roundtrip_with_infinity() {
+        // Infinity renders empty (the ∞ placeholder); finite
+        // bounds render plainly.
+        assert_eq!(format_bound(f64::INFINITY), "");
+        assert_eq!(format_bound(f64::NEG_INFINITY), "");
+        assert_eq!(format_bound(0.0), "0");
+        assert_eq!(format_bound(-1.0), "-1");
+        assert_eq!(format_bound(0.5), "0.5");
+        assert_eq!(format_bound(9000.0), "9000");
+        // Clearing restores the empty-default: ∞ on the right,
+        // 0 / -1 on the left (ruling (d)).
+        assert_eq!(parse_bound("", f64::INFINITY), Some(f64::INFINITY));
+        assert_eq!(parse_bound("  ", 0.0), Some(0.0));
+        assert_eq!(parse_bound("", -1.0), Some(-1.0));
+        // Finite edits parse (incl. decimals); junk is rejected.
+        assert_eq!(parse_bound("42", 0.0), Some(42.0));
+        assert_eq!(parse_bound("0.5", 0.0), Some(0.5));
+        assert_eq!(parse_bound("-1", 0.0), Some(-1.0));
+        assert_eq!(parse_bound("abc", 0.0), None);
+        assert_eq!(parse_bound("NaN", 0.0), None);
+        // Roundtrip: format then parse is identity for finite
+        // bounds, and the empty ∞ rendering parses back to ∞.
+        for value in [0.0, -1.0, 0.5, 123.25] {
+            assert_eq!(parse_bound(&format_bound(value), 0.0), Some(value));
+        }
+        assert_eq!(
+            parse_bound(&format_bound(f64::INFINITY), f64::INFINITY),
+            Some(f64::INFINITY)
+        );
     }
 
     #[test]

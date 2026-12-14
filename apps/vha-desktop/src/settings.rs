@@ -206,6 +206,65 @@ pub(crate) fn get_tag_toggle(settings: &Value, key: &str, default: bool) -> bool
         .unwrap_or(default)
 }
 
+/// Phase 3 Slice 7 query/sort toggle specs: `(key, label,
+/// Angular default)` for every `buttonSettings` key the slice
+/// adds UI for, defaults copied from
+/// `src/app/common/settings-buttons.ts` (`toggled` fields):
+/// token sets — `folderUnion` F, `folderIntersection` T,
+/// `folderExclusion` F, `fileUnion` F, `fileIntersection` T,
+/// `exclude` (file exclusion) F, `videoNotes` F; search variants —
+/// `magic` T, `regex` F, `fuzzy` T, `startsWith` F; ranges —
+/// `durationFilter`/`sizeFilter`/`timesPlayedFilter`/`yearFilter`/
+/// `resolutionFilter`/`starFilter` all F; `hideOffline` F;
+/// `showOnlyFavorites`/`showOnlyPlaylist` F; duplicates —
+/// `duplicateLength`/`duplicateSize`/`duplicateHash` F;
+/// `sortOrder` T; sort options ×15 — `sortOptionAlphabetical` T,
+/// `sortOptionModified` T, `sortOptionSize` T, `sortOptionTime` T,
+/// all others (`Alphabetical2`, `AspectRatio`, `Created`,
+/// `FolderSize`, `Fps`, `LastPlayed`, `Playlist`, `Star`, `Tags`,
+/// `TimesPlayed`, `Year`) F.
+pub(crate) const QUERY_TOGGLE_SPECS: [(&str, &str, bool); 39] = [
+    ("folderUnion", "フォルダ検索(OR)", false),
+    ("folderIntersection", "フォルダ検索(AND)", true),
+    ("folderExclusion", "フォルダを除外", false),
+    ("fileUnion", "ファイル検索(OR)", false),
+    ("fileIntersection", "ファイル検索(AND)", true),
+    ("exclude", "ファイルを除外", false),
+    ("videoNotes", "メモ検索", false),
+    ("magic", "Magic検索", true),
+    ("regex", "正規表現検索", false),
+    ("fuzzy", "あいまい検索", true),
+    ("startsWith", "前方一致検索", false),
+    ("durationFilter", "長さフィルター", false),
+    ("sizeFilter", "サイズフィルター", false),
+    ("timesPlayedFilter", "再生回数フィルター", false),
+    ("yearFilter", "年フィルター", false),
+    ("resolutionFilter", "解像度フィルター", false),
+    ("starFilter", "スターフィルター", false),
+    ("hideOffline", "オフラインを非表示", false),
+    ("showOnlyFavorites", "お気に入りのみ表示", false),
+    ("showOnlyPlaylist", "再生リストのみ表示", false),
+    ("duplicateLength", "長さが近い重複を表示", false),
+    ("duplicateSize", "サイズが近い重複を表示", false),
+    ("duplicateHash", "ハッシュ重複を表示", false),
+    ("sortOrder", "並び替えメニューを表示", true),
+    ("sortOptionAlphabetical", "並び替えオプション: 名前順", true),
+    ("sortOptionAlphabetical2", "並び替えオプション: 名前順2 (自然順)", false),
+    ("sortOptionAspectRatio", "並び替えオプション: アスペクト比", false),
+    ("sortOptionCreated", "並び替えオプション: 作成日", false),
+    ("sortOptionFolderSize", "並び替えオプション: フォルダ内件数", false),
+    ("sortOptionFps", "並び替えオプション: FPS", false),
+    ("sortOptionLastPlayed", "並び替えオプション: 最終再生", false),
+    ("sortOptionModified", "並び替えオプション: 更新日", true),
+    ("sortOptionPlaylist", "並び替えオプション: プレイリスト", false),
+    ("sortOptionSize", "並び替えオプション: サイズ", true),
+    ("sortOptionStar", "並び替えオプション: スター", false),
+    ("sortOptionTags", "並び替えオプション: タグ数", false),
+    ("sortOptionTime", "並び替えオプション: 長さ", true),
+    ("sortOptionTimesPlayed", "並び替えオプション: 再生回数", false),
+    ("sortOptionYear", "並び替えオプション: 年", false),
+];
+
 /// Set one tag-related `buttonSettings.<key>.toggled` flag,
 /// creating the `buttonSettings`/`<key>` objects when missing or
 /// non-object and preserving sibling keys of both (e.g. `hidden`),
@@ -812,6 +871,57 @@ fn commit_tag_toggle(
     }
 }
 
+/// What a query-toggle commit clears when the toggle goes off
+/// (Phase 3 Slice 7, Task 3): nothing, a token-set Signal (the
+/// seven folder/file/notes sets), or a search-variant string
+/// Signal (`magic`/`fuzzy`/`startsWith` — Angular clears those
+/// strings in the toggle gesture, `home.component.ts` lines
+/// 1959-1967; note Angular clears on either direction, controller
+/// ruling (a) pins the toggle-OFF direction).
+#[derive(Clone, Copy)]
+enum QueryClear {
+    None,
+    Tokens(Signal<Vec<String>>),
+    SearchText(Signal<String>),
+}
+
+/// Commit one Slice 7 query/sort toggle: the same save-on-change
+/// shape as [`commit_tag_toggle`], plus clearing the mapped
+/// token set / search string Signal when the toggle goes OFF.
+/// The clear happens only on a successful save (a failed save
+/// reverts the controlled checkbox, so the set/string must
+/// stay). `regex` passes [`QueryClear::None`]: Angular does not
+/// clear the regex string on toggle (no branch for it), unlike
+/// magic/fuzzy/startsWith.
+fn commit_query_toggle(
+    snapshot: &SharedSnapshot,
+    state: &SharedState,
+    settings: &mut Signal<Value>,
+    error_dialog: &mut Signal<Option<ErrorDialog>>,
+    status_note: &mut Signal<String>,
+    key: &str,
+    toggled: bool,
+    clear_target: QueryClear,
+) {
+    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
+        set_tag_toggle_value(s, key, toggled)
+    }) {
+        Ok(merged) => {
+            if *settings.read() != merged {
+                settings.set(merged);
+            }
+            if !toggled {
+                match clear_target {
+                    QueryClear::None => {}
+                    QueryClear::Tokens(mut target) => target.set(Vec::new()),
+                    QueryClear::SearchText(mut target) => target.set(String::new()),
+                }
+            }
+        }
+        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
+    }
+}
+
 /// Commit one shortcut rebinding (Phase 3 Slice 6, Task 3):
 /// the same save-on-change shape as [`commit_tag_toggle`]
 /// (`shortcuts::set_key_binding` through `save_settings_edit`,
@@ -1011,6 +1121,21 @@ pub fn SettingsView(
     tag_union: Signal<Vec<String>>,
     tag_intersection: Signal<Vec<String>>,
     tag_exclusion: Signal<Vec<String>>,
+    /// App-owned Slice 7 token sets (folder/file ×3 + notes):
+    /// each is cleared in the same gesture that turns its
+    /// settings toggle off (see `commit_query_toggle`).
+    folder_union: Signal<Vec<String>>,
+    folder_intersection: Signal<Vec<String>>,
+    folder_exclusion: Signal<Vec<String>>,
+    file_union: Signal<Vec<String>>,
+    file_intersection: Signal<Vec<String>>,
+    file_exclusion: Signal<Vec<String>>,
+    notes_tokens: Signal<Vec<String>>,
+    /// App-owned search-variant strings cleared when their
+    /// toggle goes off (`magic`/`fuzzy`/`startsWith`).
+    magic_string: Signal<String>,
+    fuzzy_query: Signal<String>,
+    starts_with_query: Signal<String>,
     /// App-owned armed-capture action (fix wave, P3/P4): chips set
     /// it on click; the App root dispatcher's capture branch
     /// consumes the next keydown and clears it.
@@ -1033,6 +1158,16 @@ pub fn SettingsView(
     let mut tag_union = tag_union;
     let mut tag_intersection = tag_intersection;
     let mut tag_exclusion = tag_exclusion;
+    let folder_union = folder_union;
+    let folder_intersection = folder_intersection;
+    let folder_exclusion = folder_exclusion;
+    let file_union = file_union;
+    let file_intersection = file_intersection;
+    let file_exclusion = file_exclusion;
+    let notes_tokens = notes_tokens;
+    let magic_string = magic_string;
+    let fuzzy_query = fuzzy_query;
+    let starts_with_query = starts_with_query;
 
     let settings_now = settings.read().clone();
     let wizard_now = wizard.read().clone();
@@ -1111,6 +1246,37 @@ pub fn SettingsView(
     let tag_union_now = get_tag_toggle(&settings_now, "tagUnion", false);
     let tag_intersection_now = get_tag_toggle(&settings_now, "tagIntersection", false);
     let tag_exclusion_now = get_tag_toggle(&settings_now, "tagExclusion", false);
+    // Slice 7 query/sort toggles (Task 3): rows built from
+    // `QUERY_TOGGLE_SPECS` (Angular defaults in settings-buttons.ts)
+    // with the toggle-off clear mapping — the seven token sets
+    // clear their set Signal; magic/fuzzy/startsWith clear their
+    // string Signal (ruling (a)); everything else clears nothing
+    // (regex included: Angular has no toggle-clear branch for it).
+    let query_toggle_rows: Vec<(&'static str, &'static str, bool, QueryClear)> =
+        QUERY_TOGGLE_SPECS
+            .iter()
+            .map(|&(key, label, default)| {
+                let clear = match key {
+                    "folderUnion" => QueryClear::Tokens(folder_union),
+                    "folderIntersection" => QueryClear::Tokens(folder_intersection),
+                    "folderExclusion" => QueryClear::Tokens(folder_exclusion),
+                    "fileUnion" => QueryClear::Tokens(file_union),
+                    "fileIntersection" => QueryClear::Tokens(file_intersection),
+                    "exclude" => QueryClear::Tokens(file_exclusion),
+                    "videoNotes" => QueryClear::Tokens(notes_tokens),
+                    "magic" => QueryClear::SearchText(magic_string),
+                    "fuzzy" => QueryClear::SearchText(fuzzy_query),
+                    "startsWith" => QueryClear::SearchText(starts_with_query),
+                    _ => QueryClear::None,
+                };
+                (
+                    key,
+                    label,
+                    get_tag_toggle(&settings_now, key, default),
+                    clear,
+                )
+            })
+            .collect();
     // Photo toggle (Phase 3 Slice 5): current value read from core
     // state (seeded from the hub object at hub open), defaults
     // filled (`{enabled: false}`).
@@ -2293,6 +2459,44 @@ pub fn SettingsView(
                     }
                 }
             }
+            // Query/sort toggles (Phase 3 Slice 7, Task 3): one
+            // row per `QUERY_TOGGLE_SPECS` entry, committed via
+            // `commit_query_toggle` (toggle-off clears the mapped
+            // token set / search string on success only). Disabled
+            // while the startup load failed, like the tag toggles.
+            h3 { "フィルターと並び替え" }
+            div { style: "margin-bottom: 12px;",
+                for (key, label, checked_now, clear) in query_toggle_rows {
+                    {
+                        let snap_q = snapshot.clone();
+                        let state_q = state.clone();
+                        let mut settings_q = settings;
+                        let mut error_q = error_dialog;
+                        let mut status_q = status_note;
+                        let next = !checked_now;
+                        rsx! {
+                            div { style: "margin-bottom: 6px;",
+                                label {
+                                    input {
+                                        r#type: "checkbox",
+                                        "aria-label": "{key}",
+                                        checked: checked_now,
+                                        disabled: load_failed,
+                                        onclick: move |_| {
+                                            commit_query_toggle(
+                                                &snap_q, &state_q, &mut settings_q,
+                                                &mut error_q, &mut status_q,
+                                                key, next, clear,
+                                            );
+                                        },
+                                    }
+                                    " {label}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Keyboard shortcuts (Phase 3 Slice 6, Task 3; capture
             // consumption moved to the App root dispatcher in the
             // fix wave): the 23 editable actions in display order,
@@ -2715,6 +2919,72 @@ mod tests {
         assert_eq!(settings["untouched"], json!([1, 2, 3]));
         set_show_persons_sidebar(&mut settings, true);
         assert!(is_show_persons_sidebar(&settings));
+    }
+
+    #[test]
+    fn query_toggle_specs_carry_angular_defaults() {
+        // Defaults copied from settings-buttons.ts `toggled` fields
+        // (see QUERY_TOGGLE_SPECS doc): spot-check every `true`
+        // and the spec-supplied defaults that differ from plain F.
+        assert_eq!(QUERY_TOGGLE_SPECS.len(), 39);
+        let default_of = |key: &str| {
+            QUERY_TOGGLE_SPECS
+                .iter()
+                .find(|(spec_key, _, _)| *spec_key == key)
+                .map(|(_, _, default)| *default)
+        };
+        for key in [
+            "folderIntersection",
+            "fileIntersection",
+            "magic",
+            "fuzzy",
+            "sortOrder",
+            "sortOptionAlphabetical",
+            "sortOptionModified",
+            "sortOptionSize",
+            "sortOptionTime",
+        ] {
+            assert_eq!(default_of(key), Some(true), "{key} must default on");
+        }
+        for key in [
+            "folderUnion",
+            "folderExclusion",
+            "fileUnion",
+            "exclude",
+            "videoNotes",
+            "regex",
+            "startsWith",
+            "durationFilter",
+            "sizeFilter",
+            "timesPlayedFilter",
+            "yearFilter",
+            "resolutionFilter",
+            "starFilter",
+            "hideOffline",
+            "showOnlyFavorites",
+            "showOnlyPlaylist",
+            "duplicateLength",
+            "duplicateSize",
+            "duplicateHash",
+            "sortOptionAlphabetical2",
+            "sortOptionAspectRatio",
+            "sortOptionCreated",
+            "sortOptionFolderSize",
+            "sortOptionFps",
+            "sortOptionLastPlayed",
+            "sortOptionPlaylist",
+            "sortOptionStar",
+            "sortOptionTags",
+            "sortOptionTimesPlayed",
+            "sortOptionYear",
+        ] {
+            assert_eq!(default_of(key), Some(false), "{key} must default off");
+        }
+        assert_eq!(default_of("noSuchKey"), None);
+        // Absent settings read the spec defaults through the
+        // shared getter (the same call SettingsView makes).
+        assert!(get_tag_toggle(&json!({}), "magic", true));
+        assert!(!get_tag_toggle(&json!({}), "videoNotes", false));
     }
 
     #[test]

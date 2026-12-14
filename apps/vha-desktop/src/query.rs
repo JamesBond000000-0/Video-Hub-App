@@ -498,6 +498,12 @@ pub(crate) fn in_strict_range(v: f64, r: &RangeState) -> bool {
 /// `floor(n/4)` and `ceil(n * 3/4)` of the sorted values, per
 /// `home.component.ts` `getOutlierCutoff`). Empty input yields
 /// `{0, ∞}`.
+///
+/// Retained from Task 1 but no longer used for range initialization:
+/// controller ruling (d) for Task 3 sets first-enable bounds to the
+/// Angular pipe-field inits (`{0, ∞}` etc.), not this data-derived
+/// cutoff. Kept (with its unit tests) as the pinned pure helper.
+#[allow(dead_code)]
 pub(crate) fn duration_bounds(durations: &[f64]) -> RangeState {
     if durations.is_empty() {
         return RangeState {

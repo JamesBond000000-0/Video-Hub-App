@@ -290,19 +290,15 @@ fn handle_event(
                 .to_string();
             record_hub_opened(snapshot, hub_value.clone(), &path);
             // Query-pipeline hub-scoped state (Task 2): range bounds
-            // initialized from this hub's items and the connected
-            // source set for hide-offline, both computed from the
-            // hub value before it moves into the Signal. A missing
-            // hub value yields the empty-items defaults / empty set.
-            let (new_ranges, new_connected) = match hub_value.as_ref() {
-                Some(hub) => (
-                    initial_ranges(&crate::home::map_images(hub)),
-                    connected_source_set(hub),
-                ),
-                None => (
-                    initial_ranges(&[]),
-                    std::collections::HashSet::new(),
-                ),
+            // reset to the Angular pipe-field inits (ruling (d):
+            // NOT data-derived) and the connected source set for
+            // hide-offline computed from the hub value before it
+            // moves into the Signal. A missing hub value yields the
+            // empty set.
+            let new_ranges = initial_ranges();
+            let new_connected = match hub_value.as_ref() {
+                Some(hub) => connected_source_set(hub),
+                None => std::collections::HashSet::new(),
             };
             hub_object.set(hub_value);
             if !path.is_empty() {
@@ -360,11 +356,12 @@ fn handle_event(
             batch_mode.set(false);
             tag_selection.set(std::collections::HashSet::new());
             // Query token sets are hub-scoped too (cleared like the
-            // tag sets); the six range bounds re-initialize from
-            // the new hub (computed above) and the connected-source
-            // set refreshes for hide-offline. The search-variant
-            // strings (regex/fuzzy/startsWith) deliberately survive
-            // a hub switch, like the main search query.
+            // tag sets); the six range bounds re-initialize to the
+            // pipe-field inits (computed above) and the
+            // connected-source set refreshes for hide-offline. The
+            // search-variant strings (magic/regex/fuzzy/startsWith)
+            // deliberately survive a hub switch, like the main
+            // search query.
             folder_union.set(Vec::new());
             folder_intersection.set(Vec::new());
             folder_exclusion.set(Vec::new());
@@ -533,45 +530,37 @@ fn photo_viewer_position(images: &Value, image_index: usize) -> Option<usize> {
         .position(|&index| index == image_index)
 }
 
-/// Initial range-filter bounds for a hub's items, in the order
-/// `[duration, size, timesPlayed, year, resolution, star]`
-/// (Phase 3 Slice 7, Task 2; Angular `home.component.ts` setups):
-/// duration via the Task 1 outlier-cutoff helper, size `{0, max
-/// fileSize}`, timesPlayed `{0, max + 3}`, year `{min - 1, max}`
-/// over positive integer years (no positive years ⇒ `{0, ∞}`,
-/// the Angular field init), resolution `{0, 4}`, star `{0, 6}`.
-/// Called on hub open (`final-object-returning`) and by
-/// `clearAllFilters` (re-init from the current hub).
-fn initial_ranges(items: &[crate::home::GridItem]) -> [crate::query::RangeState; 6] {
-    use crate::query::{RangeState, duration_bounds};
-    let durations: Vec<f64> = items.iter().map(|item| item.duration).collect();
-    let size_max = items.iter().map(|item| item.file_size).max().unwrap_or(0) as f64;
-    let times_max = items.iter().map(|item| item.times_played).max().unwrap_or(0) as f64;
-    let years: Vec<i64> = items
-        .iter()
-        .filter_map(|item| item.year.filter(|year| *year > 0))
-        .collect();
-    let year_range = match (years.iter().min(), years.iter().max()) {
-        (Some(min), Some(max)) => RangeState {
-            left: (*min - 1) as f64,
-            right: *max as f64,
-        },
-        _ => RangeState {
+/// Initial range-filter bounds, in the order
+/// `[duration, size, timesPlayed, year, resolution, star]`.
+/// Controller ruling (d) (Task 3): first-enable bounds are the
+/// Angular pipe-field inits, NOT data-derived bounds (Task 2's
+/// hub-data init is reverted): duration `{0, ∞}`, size `{0, ∞}`,
+/// timesPlayed `{-1, ∞}`, year `{0, ∞}`, resolution `{0, 4}`,
+/// star `{0, 6}` (Angular `home.component.ts` field inits;
+/// timesPlayed's `-1` lets zero-play items pass the strict
+/// `v > left` test on first enable). Called on hub open
+/// (`final-object-returning`), at App init, and by
+/// `clearAllFilters`. The Task 1 `duration_bounds` outlier-cutoff
+/// helper is retained in `query.rs` but no longer used here.
+fn initial_ranges() -> [crate::query::RangeState; 6] {
+    use crate::query::RangeState;
+    [
+        RangeState {
             left: 0.0,
             right: f64::INFINITY,
         },
-    };
-    [
-        duration_bounds(&durations),
         RangeState {
             left: 0.0,
-            right: size_max,
+            right: f64::INFINITY,
+        },
+        RangeState {
+            left: -1.0,
+            right: f64::INFINITY,
         },
         RangeState {
             left: 0.0,
-            right: times_max + 3.0,
+            right: f64::INFINITY,
         },
-        year_range,
         RangeState {
             left: 0.0,
             right: 4.0,
@@ -826,14 +815,15 @@ pub fn App() -> Element {
     // `sort_shuffle_seed` seeds Random (Task 3 reseeds on
     // (re)selection; initialized from time-nanos here). The seven
     // token sets clear on hub open (handle_event arm); the six
-    // range bounds initialize from hub data there (empty-items
-    // defaults until the first hub). `connected_sources` holds
+    // range bounds initialize to the pipe-field inits there
+    // (ruling (d)). `connected_sources` holds
     // core-connected `inputDirs` indices (i64 per the Task 2 pin).
-    // Search-variant strings: the main `search_query` Signal above
-    // doubles as the magic input (magic toggle switches its
-    // semantics in the pipeline — no separate magic string);
-    // regex/fuzzy/startsWith get their own App-owned strings plus
-    // the regex compile-error flag HomeView's effect syncs.
+    // Search-variant strings (ruling (a): magic is a SEPARATE
+    // App-owned string applied as its own pipeline stage, Angular
+    // parity — Task 2's main-search semantics switch is reverted,
+    // so `search_query` always uses the slice-3 fields): magic,
+    // regex/fuzzy/startsWith each get their own App-owned string
+    // plus the regex compile-error flag HomeView's effect syncs.
     let initial_sort =
         crate::query::SortMode::from_setting(&crate::settings::app_state_str(
             &initial_settings,
@@ -854,14 +844,15 @@ pub fn App() -> Element {
     let file_intersection = use_signal(Vec::<String>::new);
     let file_exclusion = use_signal(Vec::<String>::new);
     let notes_tokens = use_signal(Vec::<String>::new);
-    let empty_ranges = initial_ranges(&[]);
-    let duration_range = use_signal(|| empty_ranges[0]);
-    let size_range = use_signal(|| empty_ranges[1]);
-    let times_played_range = use_signal(|| empty_ranges[2]);
-    let year_range = use_signal(|| empty_ranges[3]);
-    let resolution_range = use_signal(|| empty_ranges[4]);
-    let star_range = use_signal(|| empty_ranges[5]);
+    let pipe_ranges = initial_ranges();
+    let duration_range = use_signal(|| pipe_ranges[0]);
+    let size_range = use_signal(|| pipe_ranges[1]);
+    let times_played_range = use_signal(|| pipe_ranges[2]);
+    let year_range = use_signal(|| pipe_ranges[3]);
+    let resolution_range = use_signal(|| pipe_ranges[4]);
+    let star_range = use_signal(|| pipe_ranges[5]);
     let connected_sources = use_signal(std::collections::HashSet::<i64>::new);
+    let magic_string = use_signal(String::new);
     let regex_query = use_signal(String::new);
     let fuzzy_query = use_signal(String::new);
     let starts_with_query = use_signal(String::new);
@@ -1302,6 +1293,34 @@ pub fn App() -> Element {
         }
     });
 
+    // Home query-toggle callback (Phase 3 Slice 7, Task 3): the
+    // Home filters panel's only-views / duplicate / hide-offline
+    // checkboxes bind directly to their `buttonSettings` toggles,
+    // persisted through the same guarded settings write (mirror
+    // into the settings Signal only on success, so a failed save
+    // reverts the controlled checkbox; failure is a status note).
+    let mut settings_for_query_toggle = settings;
+    let mut status_for_query_toggle = status_note;
+    let snapshot_for_query_toggle = snapshot.clone();
+    let state_for_query_toggle = state.clone();
+    let on_query_toggle = EventHandler::new(move |arg: (&'static str, bool)| {
+        let (key, toggled) = arg;
+        match save_settings_edit(
+            &snapshot_for_query_toggle,
+            &state_for_query_toggle.settings_file(),
+            |s| crate::settings::set_tag_toggle_value(s, key, toggled),
+        ) {
+            Ok(merged) => {
+                if *settings_for_query_toggle.read() != merged {
+                    settings_for_query_toggle.set(merged);
+                }
+            }
+            Err(error) => {
+                status_for_query_toggle.set(format!("filter setting not saved: {error}"));
+            }
+        }
+    });
+
     // Home sidebar "view all" callback: navigate to the Persons
     // screen (Task 3 placeholder; Task 4 fills the real screen).
     let on_view_persons = EventHandler::new(move |_: ()| {
@@ -1372,6 +1391,46 @@ pub fn App() -> Element {
     let resolution_filter_on =
         crate::settings::get_tag_toggle(&settings_now, "resolutionFilter", false);
     let star_filter_on = crate::settings::get_tag_toggle(&settings_now, "starFilter", false);
+    // Token-set / sort gates for the Task 3 Home controls, read
+    // with the `settings-buttons.ts` defaults (folder/file
+    // intersection on, the other token sets + videoNotes off).
+    // `sortOptionFolderSize` is intentionally not read here: its
+    // dropdown entries are deferred to the folder-view slice (the
+    // Settings toggle row still exists). There is no
+    // `sortOptionHash` key in Angular, so `Hash` has no dropdown
+    // entry either.
+    let folder_union_on = crate::settings::get_tag_toggle(&settings_now, "folderUnion", false);
+    let folder_intersection_on =
+        crate::settings::get_tag_toggle(&settings_now, "folderIntersection", true);
+    let folder_exclusion_on =
+        crate::settings::get_tag_toggle(&settings_now, "folderExclusion", false);
+    let file_union_on = crate::settings::get_tag_toggle(&settings_now, "fileUnion", false);
+    let file_intersection_on =
+        crate::settings::get_tag_toggle(&settings_now, "fileIntersection", true);
+    let file_exclusion_on = crate::settings::get_tag_toggle(&settings_now, "exclude", false);
+    let notes_on = crate::settings::get_tag_toggle(&settings_now, "videoNotes", false);
+    let sort_order_on = crate::settings::get_tag_toggle(&settings_now, "sortOrder", true);
+    let sort_opt_alphabetical =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionAlphabetical", true);
+    let sort_opt_alphabetical2 =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionAlphabetical2", false);
+    let sort_opt_aspect_ratio =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionAspectRatio", false);
+    let sort_opt_created = crate::settings::get_tag_toggle(&settings_now, "sortOptionCreated", false);
+    let sort_opt_fps = crate::settings::get_tag_toggle(&settings_now, "sortOptionFps", false);
+    let sort_opt_last_played =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionLastPlayed", false);
+    let sort_opt_modified =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionModified", true);
+    let sort_opt_playlist =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionPlaylist", false);
+    let sort_opt_size = crate::settings::get_tag_toggle(&settings_now, "sortOptionSize", true);
+    let sort_opt_star = crate::settings::get_tag_toggle(&settings_now, "sortOptionStar", false);
+    let sort_opt_tags = crate::settings::get_tag_toggle(&settings_now, "sortOptionTags", false);
+    let sort_opt_time = crate::settings::get_tag_toggle(&settings_now, "sortOptionTime", true);
+    let sort_opt_times_played =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionTimesPlayed", false);
+    let sort_opt_year = crate::settings::get_tag_toggle(&settings_now, "sortOptionYear", false);
     let root_style = if dark_now {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
     } else {
@@ -1399,10 +1458,9 @@ pub fn App() -> Element {
     let mut tag_union_for_dispatch = tag_union;
     let mut tag_intersection_for_dispatch = tag_intersection;
     let mut tag_exclusion_for_dispatch = tag_exclusion;
-    // Query-pipeline captures for `clearAllFilters` (Task 2): the
-    // seven token sets, the three search-variant strings (+ regex
-    // error flag), the six range bounds, and the hub object (range
-    // re-init reads its items). Signals are Copy handles.
+    // Query-pipeline captures for `clearAllFilters`: the seven
+    // token sets, the four search-variant strings (+ regex error
+    // flag), and the six range bounds. Signals are Copy handles.
     let mut folder_union_for_dispatch = folder_union;
     let mut folder_intersection_for_dispatch = folder_intersection;
     let mut folder_exclusion_for_dispatch = folder_exclusion;
@@ -1410,6 +1468,7 @@ pub fn App() -> Element {
     let mut file_intersection_for_dispatch = file_intersection;
     let mut file_exclusion_for_dispatch = file_exclusion;
     let mut notes_for_dispatch = notes_tokens;
+    let mut magic_for_dispatch = magic_string;
     let mut regex_for_dispatch = regex_query;
     let mut fuzzy_for_dispatch = fuzzy_query;
     let mut starts_with_for_dispatch = starts_with_query;
@@ -1420,7 +1479,6 @@ pub fn App() -> Element {
     let mut year_range_for_dispatch = year_range;
     let mut resolution_range_for_dispatch = resolution_range;
     let mut star_range_for_dispatch = star_range;
-    let hub_for_dispatch = hub_object;
     let mut shortcut_capture_for_dispatch = shortcut_capture;
     let settings_load_failed_for_dispatch = settings_load_failed;
     let snapshot_for_dispatch = snapshot.clone();
@@ -1578,18 +1636,11 @@ pub fn App() -> Element {
                         tag_union_for_dispatch.set(Vec::new());
                         tag_intersection_for_dispatch.set(Vec::new());
                         tag_exclusion_for_dispatch.set(Vec::new());
-                        // Query pipeline (Task 2): token sets and the
-                        // search-variant strings clear; range bounds
-                        // reset to their hub-init values (recomputed
-                        // from the current hub, empty-items defaults
-                        // with no hub). The only-views
-                        // (`showOnlyFavorites`/`showOnlyPlaylist`)
-                        // are settings toggles with no runtime
-                        // Signal, so they deliberately stay as-is
-                        // here (Task 3's checkboxes flip the settings
-                        // themselves) — recorded deviation from
-                        // Angular's clearAllFilters, which untoggles
-                        // them.
+                        // Query pipeline: token sets and the four
+                        // search-variant strings (magic/regex/fuzzy/
+                        // startsWith) clear unconditionally in
+                        // memory; range bounds reset to the
+                        // pipe-field inits (ruling (d)).
                         folder_union_for_dispatch.set(Vec::new());
                         folder_intersection_for_dispatch.set(Vec::new());
                         folder_exclusion_for_dispatch.set(Vec::new());
@@ -1597,21 +1648,57 @@ pub fn App() -> Element {
                         file_intersection_for_dispatch.set(Vec::new());
                         file_exclusion_for_dispatch.set(Vec::new());
                         notes_for_dispatch.set(Vec::new());
+                        magic_for_dispatch.set(String::new());
                         regex_for_dispatch.set(String::new());
                         fuzzy_for_dispatch.set(String::new());
                         starts_with_for_dispatch.set(String::new());
                         regex_error_for_dispatch.set(false);
-                        let hub_now = hub_for_dispatch.read().clone();
-                        let reset_ranges = match hub_now.as_ref() {
-                            Some(hub) => initial_ranges(&crate::home::map_images(hub)),
-                            None => initial_ranges(&[]),
-                        };
+                        let reset_ranges = initial_ranges();
                         duration_range_for_dispatch.set(reset_ranges[0]);
                         size_range_for_dispatch.set(reset_ranges[1]);
                         times_range_for_dispatch.set(reset_ranges[2]);
                         year_range_for_dispatch.set(reset_ranges[3]);
                         resolution_range_for_dispatch.set(reset_ranges[4]);
                         star_range_for_dispatch.set(reset_ranges[5]);
+                        // Ruling (c): also untoggle showOnlyFavorites,
+                        // showOnlyPlaylist, and the six range toggles
+                        // through the settings write path (one
+                        // sibling-preserving edit setting all eight
+                        // false). The in-memory clears above stand
+                        // regardless; a failed write is a status
+                        // note. (Angular's clearAllFilters resets
+                        // range bounds to {0, ∞} for every range;
+                        // per ruling (d) our reset uses the
+                        // pipe-field inits instead.)
+                        match save_settings_edit(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            |s| {
+                                for key in [
+                                    "showOnlyFavorites",
+                                    "showOnlyPlaylist",
+                                    "durationFilter",
+                                    "sizeFilter",
+                                    "timesPlayedFilter",
+                                    "yearFilter",
+                                    "resolutionFilter",
+                                    "starFilter",
+                                ] {
+                                    crate::settings::set_tag_toggle_value(s, key, false);
+                                }
+                            },
+                        ) {
+                            Ok(merged) => {
+                                if *settings_for_dispatch.read() != merged {
+                                    settings_for_dispatch.set(merged);
+                                }
+                            }
+                            Err(error) => {
+                                status_for_dispatch.set(format!(
+                                    "clearAllFilters: settings toggles not saved (filters cleared in memory): {error}"
+                                ));
+                            }
+                        }
                     }
                     // Same close path as tray Quit: show + focus
                     // first so a vetoed close (save failure) leaves
@@ -1790,10 +1877,12 @@ pub fn App() -> Element {
                                 resolution_range,
                                 star_range,
                                 connected_sources,
+                                magic_string,
                                 regex_query,
                                 fuzzy_query,
                                 starts_with_query,
                                 regex_error,
+                                on_query_toggle,
                                 playlist_only_on,
                                 favorites_only_on,
                                 hide_offline_on,
@@ -1810,6 +1899,28 @@ pub fn App() -> Element {
                                 year_filter_on,
                                 resolution_filter_on,
                                 star_filter_on,
+                                folder_union_on,
+                                folder_intersection_on,
+                                folder_exclusion_on,
+                                file_union_on,
+                                file_intersection_on,
+                                file_exclusion_on,
+                                notes_on,
+                                sort_order_on,
+                                sort_opt_alphabetical,
+                                sort_opt_alphabetical2,
+                                sort_opt_aspect_ratio,
+                                sort_opt_created,
+                                sort_opt_fps,
+                                sort_opt_last_played,
+                                sort_opt_modified,
+                                sort_opt_playlist,
+                                sort_opt_size,
+                                sort_opt_star,
+                                sort_opt_tags,
+                                sort_opt_time,
+                                sort_opt_times_played,
+                                sort_opt_year,
                             }
                             p { "status: {status_now}" }
                         }
@@ -1856,6 +1967,16 @@ pub fn App() -> Element {
                             tag_union,
                             tag_intersection,
                             tag_exclusion,
+                            folder_union,
+                            folder_intersection,
+                            folder_exclusion,
+                            file_union,
+                            file_intersection,
+                            file_exclusion,
+                            notes_tokens,
+                            magic_string,
+                            fuzzy_query,
+                            starts_with_query,
                             shortcut_capture,
                             load_failed: *settings_load_failed.read(),
                             load_error: settings_load_error.read().clone(),
@@ -2029,43 +2150,35 @@ mod tests {
     }
 
     #[test]
-    fn initial_ranges_from_items_and_empty_defaults() {
-        // Empty: duration {0,∞}, year {0,∞}, size {0,0}, times {0,3}.
-        let empty = initial_ranges(&[]);
-        assert_eq!(empty[0].left, 0.0);
-        assert!(empty[0].right.is_infinite());
-        assert_eq!(empty[1], crate::query::RangeState { left: 0.0, right: 0.0 });
-        assert_eq!(empty[2], crate::query::RangeState { left: 0.0, right: 3.0 });
-        assert_eq!(empty[3].left, 0.0);
-        assert!(empty[3].right.is_infinite());
-        assert_eq!(empty[4], crate::query::RangeState { left: 0.0, right: 4.0 });
-        assert_eq!(empty[5], crate::query::RangeState { left: 0.0, right: 6.0 });
-
-        let a = crate::home::GridItem {
-            index: 0, hash: "a".into(), file_name: "a.mp4".into(), clean_name: "a".into(),
-            partial_path: String::new(), input_source: 0, duration: 42.0, screens: 0,
-            width: 0, height: 0, stars: 0.5, times_played: 7, file_size: 9000,
-            last_played: 0, tags: Vec::new(), is_photo: false, birthtime: 0.0, mtime: 0.0,
-            fps: 0.0, playlist: None, year: Some(1999), res_bucket: 0.0, notes: String::new(),
-        };
-        let mut b = a.clone();
-        b.hash = "b".into();
-        b.file_size = 1000;
-        b.times_played = 2;
-        b.year = Some(2020);
-        let mut no_year = a.clone();
-        no_year.hash = "c".into();
-        no_year.year = None;
-        let mut zero_year = a.clone();
-        zero_year.hash = "d".into();
-        zero_year.year = Some(0);
-        let ranges = initial_ranges(&[a, b, no_year, zero_year]);
-        assert_eq!(ranges[1].right, 9000.0);
-        assert_eq!(ranges[2].right, 10.0); // max 7 + 3
-        // Positive integer years only: min - 1 / max.
-        assert_eq!(ranges[3], crate::query::RangeState { left: 1998.0, right: 2020.0 });
-        assert_eq!(ranges[4].right, 4.0);
-        assert_eq!(ranges[5].right, 6.0);
+    fn initial_ranges_are_angular_pipe_field_inits() {
+        // Ruling (d): data-independent pipe-field inits —
+        // duration/size/year {0, ∞}, timesPlayed {-1, ∞},
+        // resolution {0, 4}, star {0, 6}.
+        let ranges = initial_ranges();
+        assert_eq!(ranges[0].left, 0.0);
+        assert!(ranges[0].right.is_infinite());
+        assert_eq!(ranges[1].left, 0.0);
+        assert!(ranges[1].right.is_infinite());
+        assert_eq!(ranges[2].left, -1.0);
+        assert!(ranges[2].right.is_infinite());
+        assert_eq!(ranges[3].left, 0.0);
+        assert!(ranges[3].right.is_infinite());
+        assert_eq!(
+            ranges[4],
+            crate::query::RangeState {
+                left: 0.0,
+                right: 4.0
+            }
+        );
+        assert_eq!(
+            ranges[5],
+            crate::query::RangeState {
+                left: 0.0,
+                right: 6.0
+            }
+        );
+        // Pure constants: a second call equals the first.
+        assert_eq!(initial_ranges(), ranges);
     }
 
     #[test]
