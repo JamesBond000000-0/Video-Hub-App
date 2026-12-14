@@ -15,6 +15,7 @@
 //! (no Signal is ever written from the veto handler).
 
 use dioxus::desktop::use_window;
+use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -1955,11 +1956,6 @@ pub fn App() -> Element {
     // no threading here: `open_hub_item` already reads it from
     // the settings Signal for the seek gating, Slice 12 Task 1.)
     let hover_scrub_on = crate::settings::get_tag_toggle(&settings_now, "hoverScrub", true);
-    let root_style = if dark_now {
-        "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
-    } else {
-        "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #ffffff; color: #111111;"
-    };
 
     // Root shortcut dispatcher captures (Task 2; capture plumbing
     // extended in the fix wave): Signal handles are Copy, so these
@@ -2014,7 +2010,10 @@ pub fn App() -> Element {
     let mut root_mounted_for_dispatch = root_mounted;
 
     rsx! {
-        div { style: "{root_style}",
+        document::Stylesheet { href: asset!("/assets/app.css") }
+        div {
+            class: "app",
+            "data-theme": if dark_now { "dark" } else { "light" },
             tabindex: "0",
             autofocus: true,
             onmounted: move |e: MountedEvent| {
@@ -2250,9 +2249,10 @@ pub fn App() -> Element {
                     _ => {}
                 }
             },
-            header { style: "display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #888; padding-bottom: 8px;",
-                span { style: "font-size: 20px; font-weight: bold;", "Video Hub App 3" }
+            header { class: "app-header",
+                span { class: "title-lg", "Video Hub App 3" }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| {
                         // The picker MUST run async (rfd spawns its own
                         // thread for AsyncFileDialog): the synchronous
@@ -2320,10 +2320,12 @@ pub fn App() -> Element {
                     "ハブを開く"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Wizard),
                     "新規ハブ"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| {
                         // Entering Settings records the screen being
                         // left, so `toggleSettings` returns there.
@@ -2337,21 +2339,23 @@ pub fn App() -> Element {
                     "設定"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Persons),
                     "人物"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Statistics),
                     "統計"
                 }
             }
             if !progress_now.is_empty() || importing_now {
-                div { style: "display: flex; align-items: center; gap: 8px;",
-                    p { style: "color: #555; margin: 4px 0;", "{progress_now}" }
+                div { class: "toolbar-row",
+                    p { class: "meta", "{progress_now}" }
                     if importing_now {
                         button {
+                            class: "btn",
                             onclick: move |_| on_cancel.call(()),
-                            style: "padding: 4px 12px;",
                             "取り込みをキャンセル"
                         }
                     }
@@ -2359,7 +2363,7 @@ pub fn App() -> Element {
             }
             if let Some(err) = error_now.as_ref() {
                 div {
-                    style: "border: 1px solid #b00020; background: #fdecea; padding: 12px; margin-top: 12px;",
+                    class: "error-box",
                     h2 { "{err.title}" }
                     p { "{err.content}" }
                     p { "{err.details}" }

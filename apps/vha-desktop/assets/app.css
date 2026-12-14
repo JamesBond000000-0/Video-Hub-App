@@ -105,3 +105,111 @@ html, body {
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--r-pill); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ==========================================================================
+   Primitives
+   Shared building blocks: root surface, header/toolbar rows, the button
+   family, the error banner and small text. Screens compose these; screen
+   specific rules live in their own section below.
+   ========================================================================== */
+
+/* Root surface. min-height (not height) so long screens still scroll, and
+   the background covers the viewport even when html/body stay on the light
+   :root tokens in dark mode (data-theme lives on this element). */
+.app {
+  min-height: 100vh;
+  padding: var(--sp-5);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  padding-bottom: var(--sp-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+}
+
+/* One padding rhythm and radius for every button in the app. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background var(--t-fast), border-color var(--t-fast), filter var(--t-fast);
+}
+
+.btn:hover { background: var(--surface-2); }
+.btn:active { background: var(--border); }
+.btn:disabled { opacity: 0.5; pointer-events: none; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.btn-primary:hover { background: var(--accent); filter: brightness(1.1); }
+.btn-primary:active { background: var(--accent); filter: brightness(0.9); }
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.btn-ghost:hover { background: var(--surface-2); }
+.btn-ghost:active { background: var(--border); }
+
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-accent);
+}
+.btn-danger:hover { background: var(--danger); filter: brightness(1.1); }
+.btn-danger:active { background: var(--danger); filter: brightness(0.9); }
+
+/* Compact square-ish button for icon-only controls. */
+.btn-icon { padding: var(--sp-2); line-height: 1; }
+
+.error-box {
+  margin-top: var(--sp-5);
+  padding: var(--sp-5);
+  border: 1px solid var(--danger);
+  border-radius: var(--r-md);
+  background: var(--danger-weak);
+  color: var(--danger);
+}
+
+.meta {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.title-lg {
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  line-height: 1.2;
+}
