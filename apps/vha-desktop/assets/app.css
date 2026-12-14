@@ -1,0 +1,107 @@
+/* Video Hub App 3 - desktop UI stylesheet.
+   Sections, in order: tokens, base, primitives, screen sections.
+   Token table and intent:
+   docs/superpowers/specs/2026-12-15-desktop-ui-redesign-design.md */
+
+/* ==========================================================================
+   Tokens
+   Light values on :root, dark overrides under [data-theme="dark"].
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* colors - contrast-checked by gate-regression/check-token-contrast.ps1
+     (WCAG AA 4.5:1, both themes) */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --border: #d9dde3;
+  --border-strong: #b6bcc5;
+  --text: #16181c;
+  --text-muted: #5b616b;
+  --text-faint: #6f757e;
+  --accent: #4765e8;
+  --accent-weak: #e4e9ff;
+  --on-accent: #ffffff;
+  --danger: #c62828;
+  --danger-weak: #fdecea;
+  --favorite: #e63757;
+  --star: #b07d00;
+  --ok: #2e7d32;
+  --media-bg: #0d0f12;
+
+  /* spacing */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 12px;
+  --sp-6: 16px;
+  --sp-7: 24px;
+  --sp-8: 32px;
+
+  /* radius */
+  --r-sm: 4px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+
+  /* type */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 24px;
+  --font-ui: system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  /* elevation */
+  --shadow-1: 0 1px 3px rgba(16, 24, 40, 0.12), 0 1px 2px rgba(16, 24, 40, 0.08);
+  --shadow-2: 0 12px 32px rgba(16, 24, 40, 0.18), 0 4px 8px rgba(16, 24, 40, 0.10);
+
+  /* motion */
+  --t-fast: 120ms ease;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #14161a;
+  --surface: #1c1f24;
+  --surface-2: #24282f;
+  --border: #2f343c;
+  --border-strong: #454c56;
+  --text: #e8eaed;
+  --text-muted: #a3a9b3;
+  --text-faint: #858b95;
+  --accent: #7b93ff;
+  --accent-weak: #26304f;
+  --on-accent: #14161a;
+  --danger: #ff6b6b;
+  --danger-weak: #3a1d1d;
+  --favorite: #ff7085;
+  --star: #e0b341;
+  --ok: #6fbf73;
+}
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+::selection { background: var(--accent-weak); }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--r-pill); }
+::-webkit-scrollbar-track { background: transparent; }
