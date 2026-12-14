@@ -1335,3 +1335,99 @@ mp4ちょうど2件のまま不変だった。
 単体テストは desktop 190 passed（+1: 純modifier判定）、workspace
 65 passed / 2 ignored で、警告は既存の2件のみ。原本SHA-256は検証前後とも
 不変（ハブ `2BBF4B…04B`、設定 `49386F…24F`、実行後に独立して再確認済み）。
+
+## Phase 3 スライス7（並び替え・フィルター、2026-12-14）
+
+本章は並び替えドロップダウン・検索バリアント（regex／fuzzy）・
+フォルダトークン・お気に入りのみ・長さレンジ・重複ハッシュ・
+設定トグル（`durationFilter`／`sortOptionSize`）・Ctrl+0クリアの
+GUI検証結果である。検証スクリプトは
+`apps/vha-desktop/gate-regression/task15-sorting-filters.ps1` で、
+最終run（3run目）は `pass=true / corePass=true / guardOk=true`、
+全15ゲートPASS。証跡（JSONL＋スクリーンショット20件＋UIAダンプ）は
+`apps/vha-desktop/gate-regression/task15-out/` に未コミットで残置する。
+アプリ側の欠陥は検出されず、本タスクではアプリコードを変更していない。
+
+### フィクスチャの扱い
+
+- ウィザードで新規ハブを作成した。ソースは指定コピー2本をfreshな
+  tempソースフォルダへ複製したレイアウト（root＝Jeremy Zucker
+  comethruのコピー52,518,888B、sub/＝もう1本51,291,272B）であり、
+  出力はfreshなtempディレクトリ。`dioxus-spike-videos` 自体へは
+  一切書き込まず、一覧（mp4ちょうど2件・jpg 0件）と各ファイルの
+  SHA-256をコピー前後・最終確認でassertし、不変だった。
+- 取り込み後、コピー `.vha2` をディスク再読し、`inputDirs` が
+  シナリオ用tempソースフォルダの文字列ちょうど1件であることを
+  全レグ前にassertした（ゲート `hub-inputdirs-exact` PASS）。
+  ディスク上の `partialPath` は root側 `/`、sub側 `/sub` だった。
+- アプリは原本 `settings.json` から作ったfreshなtemp設定コピーに
+  対して `PORTABLE_EXECUTABLE_DIR` で起動した。
+  `Downloads\aniota` を指すハブは一度も開いていない。
+
+### レグ結果（最終run）
+
+- 並び替え：`sizeAsc` でグリッド順がディスクの `fileSize` 昇順
+  （sub側→comethru側）と一致し、`sizeDesc` でその逆順になることを
+  タイルタイトルで確認（選択はドロップダウン展開＋項目選択で実施し、
+  設定コピーの `appState.currentSort` への永続化も各回確認）。
+  `default`（常に先頭項目）へ戻すと既定順に戻った（両ゲートPASS）。
+- お気に入りのみ：HomeチェックボックスONでグリッド0件・設定コピーへ
+  永続化、OFFで2件へ復帰（PASS）。
+- 設定トグル：設定画面で `regex` ON（前提作業）・`durationFilter` ON・
+  `sortOptionSize` OFF を切り替え、3件とも設定コピーへ永続化された
+  （PASS）。その後ドロップダウンを展開して項目一覧を読み取り、
+  サイズ項目が消えていること（残り8項目）を確認した（PASS）。
+- Regex：`comethru` で1件（comethru側のみ）。不正パターン `[` では
+  全件パス（2件）のまま `regex error: invalid pattern` の注記が
+  入力横に表示されることを確認した（PASS×2）。
+- Fuzzy：`jrmy` で1件に絞られた（PASS）。
+- 長さレンジ：`durationFilter` 有効化後、minに1000を入れてグリッド
+  0件、クリアで2件へ復帰（PASS）。max側は入力値が空で無制限表示と
+  なり、UIAのHelpTextに `∞` が露出していることを確認した
+  （プレースホルダの描画はスクリーンショットでも確認。PASS）。
+- 重複ハッシュ：ONでグリッド0件（2件のhashはディスク上で相違：
+  `c28571fe…58a1`／`0d640034…311b`）、その間ソートドロップダウンは
+  無効化され、OFFで有効化と2件復帰を確認した（PASS）。
+- 件数表示：ツールバー `2 items` ＝ グリッド `rendering` 総数2 ＝
+  可視タイルタイトル2件が一致した（PASS）。
+- Ctrl+0：検索クエリ `zzzqqq` とフォルダトークン `/sub` を設定した
+  状態（グリッド0件・トークンチップ表示）からCtrl+0で、検索値が
+  空に戻りトークンチップが消えグリッドが2件へ復帰した。なお初回の
+  キーコードは作用せず、再試行（2回目）で成功したため、その旨を
+  記録する（最終判定はPASS）。
+- フォルダトークン：`/sub` をフォルダ検索（AND）へ入れるとsub側
+  ファイル1件のみに絞られ（タイトルで確認）、クリアで2件へ復帰した
+  （PASS）。
+- 終了：全レグ後にクリーンな×終了（exit 0）を確認した。
+
+### 自動化側の反復
+
+確定runまでの2runはすべてスクリプト側のoracle要因だった
+（1run目：新しいフィルタパネルのラベルがタイルタイトル抽出へ
+混入し順序判定が誤FAIL、数値入力が `ControlType.Edit` ではなく
+`Spinner` であるため長さ入力が見つからず例外終了、デフォルト
+項目のラベルは `default` ではなく日本語名である点の見落とし、
+ポップアップ探索が他アプリのウィンドウ一覧まで拾っていた点。
+2run目：max入力の再検索でEditのみを対象にしInfinityゲートが
+誤FAIL——証拠自体はHelpText `∞` を示していた）。
+いずれもアプリ側の欠陥ではなく、oracleを修正して再実行した。
+全runのJSONLは `task15-out/` に残置する。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml`
+  成功（検証前に再ビルド。警告は既存の2件のみ。空き容量は約43GB）。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の `portable/settings.json` も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜6
+と同様に `%TEMP%\opencode\visual-check2\gerrardon.vha2` を
+原本（保護対象）として使用した（スクリプトはDownloads側が
+存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
+する）。指定動画フォルダ（`dioxus-spike-videos`）の一覧と
+各mp4のSHA-256も前後で不変だった。
