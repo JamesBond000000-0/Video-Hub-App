@@ -15,6 +15,7 @@ mod persons;
 mod photo_viewer;
 mod protocol;
 mod settings;
+mod shortcuts;
 mod sink;
 mod statistics;
 mod tags;
