@@ -1956,6 +1956,12 @@ pub fn App() -> Element {
                     "showFullView" => {
                         view_mode_for_dispatch.set(crate::home::ViewMode::Full)
                     }
+                    "showDetails" => {
+                        view_mode_for_dispatch.set(crate::home::ViewMode::Details)
+                    }
+                    "showDetails2" => {
+                        view_mode_for_dispatch.set(crate::home::ViewMode::Details2)
+                    }
                     "darkMode" => {
                         // Same write path as the Settings dark-mode
                         // toggle: `set_dark_mode` via the guarded

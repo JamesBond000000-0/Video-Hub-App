@@ -47,7 +47,7 @@ const TAG_PALETTE: [&str; 9] = [
     "#FFFFFF",
 ];
 
-/// Add-tag submit glue for the details-pane input (Enter submits the
+/// Add-tag submit glue for the meta-editor input (Enter submits the
 /// typed tag, Tab submits the typeahead suggestion): trims, rejects
 /// empty input silently, and — outside batch mode — rejects an
 /// exact-case duplicate of the displayed item's manual tags with the
@@ -55,6 +55,13 @@ const TAG_PALETTE: [&str; 9] = [
 /// mutation targets every selected index and per-item duplicates are
 /// skipped silently by the App callback (`add_manual_tag` no-ops per
 /// item). A fired callback clears the input and the note.
+///
+/// The input/note Signals are index-keyed WIPs
+/// (`Option<(hub index, text)>`, the year/notes/rename pattern since
+/// Slice 11, Task 2): only the owning item's editor shows its
+/// in-progress text/note (via `editor_display`), so Details rows +
+/// the pane can share the Signals without leaking one item's draft
+/// into another's editor. Clearing drops the WIP slot entirely.
 fn submit_tag_input(
     on_tag_mutate: EventHandler<TagMutation>,
     raw_tag: &str,
@@ -62,8 +69,8 @@ fn submit_tag_input(
     selection: &[usize],
     displayed_index: usize,
     displayed_manual_tags: &[String],
-    mut tag_input: Signal<String>,
-    mut tag_note: Signal<String>,
+    mut tag_input: Signal<Option<(usize, String)>>,
+    mut tag_note: Signal<Option<(usize, String)>>,
 ) {
     let tag = raw_tag.trim();
     if tag.is_empty() {
@@ -74,7 +81,7 @@ fn submit_tag_input(
             return;
         }
     } else if displayed_manual_tags.iter().any(|existing| existing == tag) {
-        tag_note.set("already exists".to_string());
+        tag_note.set(Some((displayed_index, "already exists".to_string())));
         return;
     }
     let indices = if batch_on {
@@ -86,8 +93,8 @@ fn submit_tag_input(
         indices,
         tag: tag.to_string(),
     });
-    tag_input.set(String::new());
-    tag_note.set(String::new());
+    tag_input.set(None);
+    tag_note.set(None);
 }
 
 /// One hub image mapped for display. `index` is the position in the
@@ -585,6 +592,27 @@ pub(crate) fn rename_error_from_status(status: &str) -> Option<String> {
     }
 }
 
+/// Local rename-error note for ONE editor instance (Slice 11,
+/// Task 2): the pane-era derivation (`rename_error_from_status` +
+/// the cleared-token suppression) PLUS attempt-index scoping —
+/// the failure shows only in the editor whose item attempted the
+/// rename (`attempt_index == item_index`), never in the pane or a
+/// sibling Details row sharing the same status Signal.
+pub(crate) fn rename_error_display_for(
+    status_note: &str,
+    cleared_token: &str,
+    attempt_index: Option<usize>,
+    item_index: usize,
+) -> String {
+    if attempt_index != Some(item_index) {
+        return String::new();
+    }
+    match rename_error_from_status(status_note) {
+        Some(message) if cleared_token != status_note => message,
+        _ => String::new(),
+    }
+}
+
 /// Displayed text for a details-pane editor input (year / notes /
 /// rename): the local WIP while it belongs to the displayed item,
 /// otherwise the stored field — so selecting another item
@@ -925,8 +953,10 @@ const FULL_NOMINAL_ROW_H: usize = 170;
 /// the play/replace buttons, and any pane-default paragraph
 /// margins are NOT in this budget: in row context they overflow
 /// the fixed height and clip (overflow hidden — the recorded
-/// deviation from Angular's auto height, spec Goal 3); Task 2
-/// owns any compact-spacing adjustments for row rendering. The
+/// deviation from Angular's auto height, spec Goal 3). The
+/// Task 2 compact row variant (`MetaEditor` `compact`) resets
+/// the `<p>` margins and hides the play/replace buttons in rows
+/// only, which is what makes the budget above reachable. The
 /// details pane is auto-height, so the pane is unaffected.
 const DETAILS_ROW_H: usize = 300;
 /// Full scroll viewport height (px): `VISIBLE_ROWS` nominal
@@ -1448,26 +1478,42 @@ fn UpFilesRow(
 }
 
 /// Reusable metadata editor for one hub item (Phase 3 Slice 11,
-/// Task 1: extracted from the slice-9 details pane with no
-/// behavior change). Renders, in pane order: rename input (+
-/// local error note), file-name/path lines, the toggle-gated
-/// meta visibility rows, the year input, the stars widget, the
-/// tag chips + add-tag input, the notes textarea, the open
-/// (play/photo) button, and the thumbnail-replace button. The
-/// slice-9 pane renders no face strip, so none is added here
-/// (extraction only; Task 2 decides).
+/// Task 1: extracted from the slice-9 details pane; Task 2 adds
+/// the row `compact` variant). Renders, in pane order: rename
+/// input (+ local error note), file-name/path lines, the
+/// toggle-gated meta visibility rows, the year input, the stars
+/// widget, the tag chips + add-tag input, the notes textarea, the
+/// open (play/photo) button, and the thumbnail-replace button.
+///
+/// FACE STRIP DEVIATION (recorded omission, Slice 11): Angular's
+/// details rows embed each item's face strip (`app-meta-item`);
+/// this slice renders NO face strip — neither in the pane nor in
+/// Details rows (spec Non-goals). Persons remain reachable via
+/// the sidebar/persons screen only.
 ///
 /// Props carry the editor state exactly as the pane held it: the
 /// item clone, the caller-derived display strings (`path_text`,
 /// `chips`, `tag_suggestion`), the shared index-keyed WIP
-/// Signals (`year_wip`/`notes_wip`/`rename_wip` — `editor_display`
-/// shows a WIP only for its own index, so switching items
-/// re-seeds every editor with no render-time sync writes), the
-/// shared tag-editor Signals, the App mutation callbacks, and
-/// the meta-toggle bools. Item-local display text (stars label,
-/// rename error note, tag input/note values) is derived here
-/// from the item/prop Signals exactly as the pane derived it
-/// before the extraction.
+/// Signals (`year_wip`/`notes_wip`/`rename_wip`/`tag_input`/
+/// `tag_note` — `editor_display` shows a WIP only for its own
+/// index, so switching items re-seeds every editor with no
+/// render-time sync writes), the shared tag-editor Signals, the
+/// App mutation callbacks, and the meta-toggle bools. Item-local
+/// display text (stars label, rename error note, tag input/note
+/// values) is derived here from the item/prop Signals exactly as
+/// the pane derived it before the extraction. The rename error
+/// note is additionally scoped to the attempting item
+/// (`rename_attempt_index`, Task 2) so sibling rows/the pane do
+/// not echo the same failure.
+///
+/// `compact` (Task 2 row variant — Details/Details2 rows only;
+/// the pane passes `false` and renders exactly as before):
+/// resets the UA paragraph margins on the `<p>` meta lines (the
+/// fixed 300px row budget has no room for them) and hides the
+/// open (play/photo) + thumbnail-replace buttons — the row's own
+/// click/double-click already selects/opens, and
+/// thumbnail-replace stays pane-only. `on_open` is still passed
+/// in rows but unused while compact.
 #[component]
 fn MetaEditor(
     item: GridItem,
@@ -1476,8 +1522,11 @@ fn MetaEditor(
     tag_suggestion: Option<String>,
     batch_on: bool,
     selection_indices: Vec<usize>,
-    tag_input: Signal<String>,
-    tag_note: Signal<String>,
+    /// Index-keyed tag-input WIP (`Some((index, text))` while
+    /// that item's add-tag input is being typed into).
+    tag_input: Signal<Option<(usize, String)>>,
+    /// Index-keyed add-tag note WIP (same pattern as `tag_input`).
+    tag_note: Signal<Option<(usize, String)>>,
     picker_tag: Signal<Option<String>>,
     picker_pos: Signal<(f64, f64)>,
     tag_intersection: Signal<Vec<String>>,
@@ -1487,11 +1536,19 @@ fn MetaEditor(
     rename_wip: Signal<Option<(usize, String)>>,
     rename_note_cleared: Signal<String>,
     rename_attempts: Signal<u64>,
+    /// Hub index of the item whose rename was last submitted
+    /// (Task 2): scopes `rename_error_display_for` to that item's
+    /// editor only.
+    rename_attempt_index: Signal<Option<usize>>,
     status_note: Signal<String>,
     on_meta_mutate: EventHandler<MetaMutation>,
     on_tag_mutate: EventHandler<TagMutation>,
     on_tag_filter_autoset: EventHandler<TagSort>,
     on_open: EventHandler<usize>,
+    /// Row compact-spacing variant (Slice 11, Task 2): `true`
+    /// only in Details/Details2 rows — `<p>` margins reset and
+    /// the open/replace buttons hidden (see the component doc).
+    compact: bool,
     manual_tags_on: bool,
     show_video_notes_on: bool,
     meta_show_duration_on: bool,
@@ -1502,19 +1559,29 @@ fn MetaEditor(
     meta_show_times_played_on: bool,
     meta_show_year_on: bool,
 ) -> Element {
-    // Item-local display derivations moved verbatim from the pane.
+    // Item-local display derivations moved verbatim from the pane
+    // (rename error additionally attempt-index-scoped, Task 2).
     let status_note_now = status_note.read().clone();
-    let rename_error_display = match rename_error_from_status(&status_note_now) {
-        Some(message) if *rename_note_cleared.read() != status_note_now => message,
-        _ => String::new(),
-    };
+    let rename_error_display = rename_error_display_for(
+        &status_note_now,
+        &*rename_note_cleared.read(),
+        *rename_attempt_index.read(),
+        item.index,
+    );
     let selected_stars_text = if item.stars >= 5.5 {
         "\u{2665} (\u{304a}\u{6c17}\u{306b}\u{5165}\u{308a})".to_string()
     } else {
         item.stars.to_string()
     };
-    let tag_input_now = tag_input.read().clone();
-    let tag_note_now = tag_note.read().clone();
+    // Index-keyed tag WIPs (Task 2): this item sees its own
+    // in-progress input/note only; other items derive "" (the
+    // `editor_display` stored-fallback with an empty stored text).
+    let tag_input_now = editor_display(&tag_input.read(), item.index, "");
+    let tag_note_now = editor_display(&tag_note.read(), item.index, "");
+    // Compact row variant (Task 2): UA `<p>` margins reset in
+    // Details rows only; the pane keeps its default margins
+    // (empty style — pane rendering unchanged).
+    let meta_p_style = if compact { "margin: 0;" } else { "" };
     // `display: contents` wrapper (rsx fragments are not
     // available in this Dioxus version): the wrapper generates
     // no box, so the editor's children lay out exactly as they
@@ -1544,6 +1611,7 @@ fn MetaEditor(
                 let mut rename_key_wip = rename_wip;
                 let mut rename_key_cleared = rename_note_cleared;
                 let mut rename_key_attempts = rename_attempts;
+                let mut rename_key_attempt_index = rename_attempt_index;
                 let rename_key_status = status_note_now.clone();
                 let rename_key_stored = rename_stored.clone();
                 let rename_key_file = rename_file_name.clone();
@@ -1577,6 +1645,9 @@ fn MetaEditor(
                                             let new_file_name = rename_new_file_name(&trimmed, &rename_key_file);
                                             let next_attempt = *rename_key_attempts.read() + 1;
                                             rename_key_attempts.set(next_attempt);
+                                            // Scope the coming failure note
+                                            // to this item's editor (Task 2).
+                                            rename_key_attempt_index.set(Some(rename_index));
                                             // Sentinel token (never equal to a
                                             // status string): the reply failure
                                             // note shows afresh even when it
@@ -1608,25 +1679,25 @@ fn MetaEditor(
                     }
                 }
             }
-            p { strong { "ファイル名: " } "{item.file_name}" }
-            p { strong { "パス: " } "{path_text}" }
+            p { style: "{meta_p_style}", strong { "ファイル名: " } "{item.file_name}" }
+            p { style: "{meta_p_style}", strong { "パス: " } "{path_text}" }
             if meta_show_duration_on && show_duration_row(&item) {
-                p { strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
+                p { style: "{meta_p_style}", strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
             }
             if meta_show_size_on {
-                p { strong { "サイズ: " } "{format_file_size(item.file_size)}" }
+                p { style: "{meta_p_style}", strong { "サイズ: " } "{format_file_size(item.file_size)}" }
             }
             if meta_show_resolution_on {
-                p { strong { "解像度: " } "{item.width}×{item.height}" }
+                p { style: "{meta_p_style}", strong { "解像度: " } "{item.width}×{item.height}" }
             }
             if meta_show_bitrate_on {
-                p { strong { "ビットレート: " } "{bitrate_label(item.bitrate)}" }
+                p { style: "{meta_p_style}", strong { "ビットレート: " } "{bitrate_label(item.bitrate)}" }
             }
             if meta_show_fps_on && item.fps != 0.0 {
-                p { strong { "FPS: " } "{item.fps} fps" }
+                p { style: "{meta_p_style}", strong { "FPS: " } "{item.fps} fps" }
             }
             if meta_show_times_played_on && item.times_played > 0 {
-                p { strong { "再生回数: " } "{item.times_played}" }
+                p { style: "{meta_p_style}", strong { "再生回数: " } "{item.times_played}" }
             }
             if meta_show_year_on {
                 {
@@ -1650,7 +1721,7 @@ fn MetaEditor(
                     let mut year_blur_wip = year_wip;
                     let year_blur_meta = on_meta_mutate;
                     rsx! {
-                        p { strong { "年: " }
+                        p { style: "{meta_p_style}", strong { "年: " }
                             input {
                                 key: "year-{year_index}",
                                 "aria-label": "年",
@@ -1890,13 +1961,13 @@ fn MetaEditor(
                                     placeholder: "タグを追加",
                                     value: "{input_value}",
                                     oninput: move |e: FormEvent| {
-                                        input_signal.set(e.value());
-                                        input_note_signal.set(String::new());
+                                        input_signal.set(Some((key_index, e.value())));
+                                        input_note_signal.set(None);
                                     },
                                     onkeydown: move |e: KeyboardEvent| {
                                         match e.key() {
                                             Key::Enter => {
-                                                let typed = key_input.read().clone();
+                                                let typed = editor_display(&key_input.read(), key_index, "");
                                                 submit_tag_input(key_mutate, &typed, key_batch, &key_selection, key_index, &key_manual, key_input, key_note);
                                             }
                                             Key::Tab => {
@@ -1907,8 +1978,8 @@ fn MetaEditor(
                                                 }
                                             }
                                             Key::Escape => {
-                                                key_input.set(String::new());
-                                                key_note.set(String::new());
+                                                key_input.set(None);
+                                                key_note.set(None);
                                             }
                                             _ => {}
                                         }
@@ -1971,39 +2042,46 @@ fn MetaEditor(
                     }
                 }
             }
-            button {
-                onclick: {
-                    let idx = item.index;
-                    move |_| on_open.call(idx)
-                },
-                style: "padding: 8px 16px; font-size: 14px;",
-                // Same on_open for both: for photos the
-                // App routes it to the photo viewer
-                // (no timesPlayed increment, no player).
-                if item.is_photo {
-                    "写真を表示"
-                } else {
-                    "再生 / 開く"
-                }
-            }
-            button {
-                // Thumbnail replace (Slice 9 spec Goal 6;
-                // Task 2 brief's Produces list omits the
-                // trigger, but the Task 1 plumbing exists
-                // and Task 4's GUI journey needs it): the
-                // App callback opens the async image
-                // picker and routes the pick to core
-                // `replace_thumbnail`.
-                onclick: {
-                    let idx = item.index;
-                    let replace_meta = on_meta_mutate;
-                    move |e: MouseEvent| {
-                        e.stop_propagation();
-                        replace_meta.call(MetaMutation::ReplaceThumbnail { index: idx });
+            // Open + thumbnail-replace buttons (pane only,
+            // Task 2): hidden in compact row editors — the
+            // Details row's own double-click already opens
+            // the item, and thumbnail-replace stays
+            // pane-only (budget + single affordance).
+            if !compact {
+                button {
+                    onclick: {
+                        let idx = item.index;
+                        move |_| on_open.call(idx)
+                    },
+                    style: "padding: 8px 16px; font-size: 14px;",
+                    // Same on_open for both: for photos the
+                    // App routes it to the photo viewer
+                    // (no timesPlayed increment, no player).
+                    if item.is_photo {
+                        "写真を表示"
+                    } else {
+                        "再生 / 開く"
                     }
-                },
-                style: "margin-top: 6px; padding: 6px 12px; font-size: 12px;",
-                "サムネイルを置き換える"
+                }
+                button {
+                    // Thumbnail replace (Slice 9 spec Goal 6;
+                    // Task 2 brief's Produces list omits the
+                    // trigger, but the Task 1 plumbing exists
+                    // and Task 4's GUI journey needs it): the
+                    // App callback opens the async image
+                    // picker and routes the pick to core
+                    // `replace_thumbnail`.
+                    onclick: {
+                        let idx = item.index;
+                        let replace_meta = on_meta_mutate;
+                        move |e: MouseEvent| {
+                            e.stop_propagation();
+                            replace_meta.call(MetaMutation::ReplaceThumbnail { index: idx });
+                        }
+                    },
+                    style: "margin-top: 6px; padding: 6px 12px; font-size: 12px;",
+                    "サムネイルを置き換える"
+                }
             }
         }
     }
@@ -2268,8 +2346,12 @@ pub fn HomeView(
     // Details-pane tag editor (Task 3): add-tag input text, the
     // duplicate inline note, and the color-picker popover state
     // (tag name + client coordinates of the opening right-click).
-    let tag_input = use_signal(String::new);
-    let tag_note = use_signal(String::new);
+    // Since Slice 11, Task 2 the input/note are index-keyed WIPs
+    // (`Some((index, text))`, the year/notes pattern): Details
+    // rows and the pane share them, and each editor derives only
+    // its own item's draft/note via `editor_display`.
+    let tag_input = use_signal(|| None::<(usize, String)>);
+    let tag_note = use_signal(|| None::<(usize, String)>);
     let picker_tag = use_signal(|| None::<String>);
     let picker_pos = use_signal(|| (0.0f64, 0.0f64));
     // Metadata editor WIPs (Slice 9 details pane, Task 2; passed
@@ -2289,6 +2371,11 @@ pub fn HomeView(
     // failure — even one repeating the same errMsg key — shows.
     let rename_note_cleared = use_signal(String::new);
     let rename_attempts = use_signal(|| 0u64);
+    // Rename attempt index (Slice 11, Task 2): hub index of the
+    // last submitted rename; scopes the failure note to that
+    // item's editor (`rename_error_display_for`) now that the
+    // pane + every Details row can be mounted simultaneously.
+    let rename_attempt_index = use_signal(|| None::<usize>);
     // Regex error-flag sync (Task 2): the App-owned `regex_error`
     // Signal mirrors "current pattern is invalid" for Task 3's
     // note styling. The pipeline/toolbar use the same render's
@@ -2615,7 +2702,13 @@ pub fn HomeView(
             )
         })
         .unwrap_or_default();
-    let tag_input_now = tag_input.read().clone();
+    // Selected item's own keyed tag-input draft (Task 2): the
+    // pane suggestion derives from it exactly as before; other
+    // rows derive their own drafts at their row sites below.
+    let tag_input_now = selected
+        .as_ref()
+        .map(|item| editor_display(&tag_input.read(), item.index, ""))
+        .unwrap_or_default();
     let all_manual_tags: Vec<String> = items
         .iter()
         .flat_map(|item| item.tags.iter().cloned())
@@ -2902,6 +2995,21 @@ pub fn HomeView(
                     onclick: move |_| view_mode.set(ViewMode::Full),
                     style: if mode == ViewMode::Full { "font-weight: bold;" } else { "font-weight: normal;" },
                     "全画面"
+                }
+                // Details/Details2 toolbar buttons (Slice 11,
+                // Task 2): labels match the settings shortcut
+                // names (showDetails/showDetails2); same
+                // active-bold / explicit-normal convention as
+                // every other mode button above (slice-6 lesson).
+                button {
+                    onclick: move |_| view_mode.set(ViewMode::Details),
+                    style: if mode == ViewMode::Details { "font-weight: bold;" } else { "font-weight: normal;" },
+                    "詳細表示"
+                }
+                button {
+                    onclick: move |_| view_mode.set(ViewMode::Details2),
+                    style: if mode == ViewMode::Details2 { "font-weight: bold;" } else { "font-weight: normal;" },
+                    "詳細表示（2列）"
                 }
                 button {
                     "aria-label": "batchModeButton",
@@ -3369,16 +3477,20 @@ pub fn HomeView(
                                         "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px);",
                                         first * row_h
                                     ),
-                                    // Details/Details2 share the
-                                    // single-column flex stack for
-                                    // now (Slice 11, Task 1: geometry
-                                    // only — Task 2 replaces this
-                                    // with the real 1-/2-column row
-                                    // layout; unreachable until the
-                                    // mode dispatch lands there).
-                                    ViewMode::Filmstrip | ViewMode::Files | ViewMode::Details
-                                    | ViewMode::Details2 => format!(
+                                    // Details (Slice 11, Task 2): the
+                                    // single-column flex stack (row
+                                    // wrappers below carry the fixed
+                                    // DETAILS_ROW_H). Details2: the
+                                    // same rows in a 2-column grid
+                                    // (`grid_geometry` columns=2 —
+                                    // the spacer/top math above is
+                                    // column-aware already).
+                                    ViewMode::Filmstrip | ViewMode::Files | ViewMode::Details => format!(
                                         "position:absolute; top:{}px; left:0; right:0; display:flex; flex-direction:column;",
+                                        first * row_h
+                                    ),
+                                    ViewMode::Details2 => format!(
+                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat(2, minmax(0, 1fr));",
                                         first * row_h
                                     ),
                                     ViewMode::Full => format!(
@@ -3465,6 +3577,19 @@ pub fn HomeView(
                                             ViewMode::Filmstrip | ViewMode::Files
                                         ) {
                                             format!("width:100%; height:{row_h}px;")
+                                        } else if matches!(
+                                            mode,
+                                            ViewMode::Details | ViewMode::Details2
+                                        ) {
+                                            // Exactly the fixed
+                                            // DETAILS_ROW_H slot
+                                            // (border-box via the
+                                            // wrapper style below);
+                                            // overflow hidden clips
+                                            // any compact-editor
+                                            // excess (recorded
+                                            // deviation, spec Goal 3).
+                                            format!("width:100%; height:{row_h}px; overflow:hidden;")
                                         } else if mode == ViewMode::Full {
                                             // Exactly the prefix-sum block
                                             // height (border-box: border +
@@ -3753,14 +3878,111 @@ pub fn HomeView(
                                                             }
                                                         }
                                                     },
-                                                    // Details/Details2 rows are
-                                                    // Task 2; this empty arm only
-                                                    // keeps the match exhaustive
-                                                    // (unreachable until the mode
-                                                    // dispatch/toolbar lands there).
-                                                    ViewMode::Details | ViewMode::Details2 => rsx! {},
+                                                    // Details/Details2 row
+                                                    // (Slice 11, Task 2; Angular
+                                                    // details row): left thumbnail
+                                                    // block reusing the Thumbnail
+                                                    // tile rendering verbatim
+                                                    // (hover filmstrip scrub;
+                                                    // photos take the same film
+                                                    // URL — core copies the photo
+                                                    // thumbnail into
+                                                    // filmstrips/), right compact
+                                                    // `MetaEditor` for this item.
+                                                    // FACE STRIP DEVIATION
+                                                    // (recorded omission): no
+                                                    // per-item face strip is
+                                                    // rendered in rows (or the
+                                                    // pane) this slice — see the
+                                                    // `MetaEditor` doc. The
+                                                    // tag-color picker popover
+                                                    // stays the single global
+                                                    // HomeView instance (fixed
+                                                    // position; row chip clicks
+                                                    // set the shared picker
+                                                    // Signals through MetaEditor
+                                                    // — never duplicated per row).
+                                                    // Folder stage is inactive
+                                                    // here (`folder_stage_active`
+                                                    // excludes Details/Details2),
+                                                    // so rows are File rows only.
+                                                    ViewMode::Details | ViewMode::Details2 => {
+                                                        let row_path_text = full_path_for(&hub_object, &item)
+                                                            .map(|path| path.display().to_string())
+                                                            .unwrap_or_else(|| "(inputDirs にソースが見つかりません)".to_string());
+                                                        let row_chips = display_tags(
+                                                            &item.tags,
+                                                            &item.clean_name,
+                                                            &item.partial_path,
+                                                            manual_tags_on,
+                                                            auto_file_on,
+                                                            auto_folder_on,
+                                                            &tag_colors,
+                                                        );
+                                                        let row_tag_suggestion = manual_tag_suggestion(
+                                                            &all_manual_tags,
+                                                            editor_display(&tag_input.read(), item.index, "").trim(),
+                                                        );
+                                                        rsx! {
+                                                            div { style: "display: flex; gap: 8px; height: 100%; min-height: 0;",
+                                                                div { style: "flex: none;",
+                                                                    if is_hovered {
+                                                                        div {
+                                                                            style: format!(
+                                                                                "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
+                                                                                (item.screens + 1) * 100
+                                                                            ),
+                                                                        }
+                                                                    } else {
+                                                                        img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                                    }
+                                                                }
+                                                                div { style: "flex: 1; min-width: 0; overflow: hidden;",
+                                                                    MetaEditor {
+                                                                        item: item.clone(),
+                                                                        path_text: row_path_text,
+                                                                        chips: row_chips,
+                                                                        tag_suggestion: row_tag_suggestion,
+                                                                        batch_on,
+                                                                        selection_indices: selection_indices.clone(),
+                                                                        tag_input,
+                                                                        tag_note,
+                                                                        picker_tag,
+                                                                        picker_pos,
+                                                                        tag_intersection,
+                                                                        tag_exclusion,
+                                                                        year_wip,
+                                                                        notes_wip,
+                                                                        rename_wip,
+                                                                        rename_note_cleared,
+                                                                        rename_attempts,
+                                                                        rename_attempt_index,
+                                                                        status_note,
+                                                                        on_meta_mutate,
+                                                                        on_tag_mutate,
+                                                                        on_tag_filter_autoset,
+                                                                        on_open,
+                                                                        compact: true,
+                                                                        manual_tags_on,
+                                                                        show_video_notes_on,
+                                                                        meta_show_duration_on,
+                                                                        meta_show_size_on,
+                                                                        meta_show_resolution_on,
+                                                                        meta_show_bitrate_on,
+                                                                        meta_show_fps_on,
+                                                                        meta_show_times_played_on,
+                                                                        meta_show_year_on,
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                                if mode != ViewMode::Files && mode != ViewMode::Full {
+                                                if mode != ViewMode::Files
+                                                    && mode != ViewMode::Full
+                                                    && mode != ViewMode::Details
+                                                    && mode != ViewMode::Details2
+                                                {
                                                     p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
                                                 }
                                             }
@@ -3841,11 +4063,13 @@ pub fn HomeView(
                                 rename_wip,
                                 rename_note_cleared,
                                 rename_attempts,
+                                rename_attempt_index,
                                 status_note,
                                 on_meta_mutate,
                                 on_tag_mutate,
                                 on_tag_filter_autoset,
                                 on_open,
+                                compact: false,
                                 manual_tags_on,
                                 show_video_notes_on,
                                 meta_show_duration_on,
@@ -4944,5 +5168,40 @@ mod tests {
         assert_eq!(editor_display(&None, 3, "stored"), "stored");
         assert_eq!(editor_display(&Some((3, "wip".into())), 3, "stored"), "wip");
         assert_eq!(editor_display(&Some((4, "other".into())), 3, "stored"), "stored");
+    }
+
+    #[test]
+    fn rename_error_display_scoped_to_attempting_item() {
+        // Slice 11, Task 2: with the pane + Details rows mounted
+        // simultaneously, a rename failure shows ONLY in the item
+        // that attempted it (attempt-index scoping), and the
+        // pre-existing cleared-token suppression still applies.
+        let status = "rename failed: RIGHTCLICK.errorFileNameExists";
+        assert_eq!(
+            rename_error_display_for(status, "", Some(3), 3),
+            "同じ名前のファイルが既に存在します。"
+        );
+        assert_eq!(rename_error_display_for(status, "", Some(3), 4), "");
+        assert_eq!(rename_error_display_for(status, "", None, 3), "");
+        assert_eq!(rename_error_display_for(status, status, Some(3), 3), "");
+        assert_eq!(
+            rename_error_display_for("renamed: a.mp4 -> b.mp4", "", Some(3), 3),
+            ""
+        );
+    }
+
+    #[test]
+    fn tag_wip_display_is_index_keyed_like_other_editors() {
+        // Slice 11, Task 2: tag_input/tag_note share the
+        // index-keyed WIP pattern — an editor derives only its
+        // own item's in-progress text/note (empty stored fallback),
+        // never a sibling row's or the pane's draft.
+        assert_eq!(editor_display(&Some((3, "music".into())), 3, ""), "music");
+        assert_eq!(editor_display(&Some((3, "music".into())), 4, ""), "");
+        assert_eq!(editor_display(&None, 3, ""), "");
+        assert_eq!(
+            editor_display(&Some((4, "already exists".into())), 3, ""),
+            ""
+        );
     }
 }
