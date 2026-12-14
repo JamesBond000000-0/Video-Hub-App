@@ -213,3 +213,98 @@ html, body {
   font-weight: 700;
   line-height: 1.2;
 }
+
+/* ==========================================================================
+   Screens
+   Screen-specific rules only: each screen composes the primitives above
+   and adds what a primitive genuinely cannot express.
+   ========================================================================== */
+
+/* --- Wizard ------------------------------------------------------------ */
+
+/* The app's main slot centers its children; the wizard reads left. */
+.screen-narrow {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  text-align: left;
+}
+
+/* Text and number inputs. */
+.field {
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-md);
+}
+.field:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Compact numeric field inline with its label text. */
+.field--sm {
+  width: 64px;
+  margin: 0 var(--sp-2);
+}
+
+/* Folder button + chosen path on one line; long paths wrap anywhere. */
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  word-break: break-all;
+}
+
+/* Option rows that follow the previous block without a wrapper. */
+.wizard-row { margin-top: var(--sp-4); }
+
+.wizard-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-top: var(--sp-6);
+}
+
+/* --- Photo viewer ------------------------------------------------------ */
+
+.photo-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.85);
+}
+
+/* Panel is chrome (theme tokens); the stage below it is media. */
+.photo-panel {
+  width: min(1000px, 96vw);
+  height: 92vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+
+.photo-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  flex: none;
+}
+
+/* Pushes the action buttons to the right edge of the toolbar. */
+.photo-spacer { flex: 1; }
+
+.photo-stage {
+  flex: 1;
+  min-height: 0;
+  background: var(--media-bg);
+}

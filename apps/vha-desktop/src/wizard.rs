@@ -366,7 +366,7 @@ pub fn WizardView(
     let create_enabled = can_create(&opts, is_importing);
 
     rsx! {
-        div { style: "width: 100%; max-width: 640px; margin: 0 auto; text-align: left;",
+        div { class: "screen-narrow",
             h2 { "新しいハブを作成" }
             // Step 1: hub name
             p { "1. ハブ名" }
@@ -375,7 +375,7 @@ pub fn WizardView(
                 "aria-label": "ハブ名",
                 placeholder: "ハブ名 (英数字とスペースのみ)",
                 value: "{opts.future_hub_name}",
-                style: "width: 100%; padding: 6px; box-sizing: border-box;",
+                class: "field",
                 oninput: move |e: FormEvent| {
                     let clean = sanitize_hub_name(&e.value());
                     wizard.write().future_hub_name = clean;
@@ -383,49 +383,53 @@ pub fn WizardView(
             }
             // Step 2: source folder
             p { "2. ビデオの入ったフォルダ" }
-            button {
-                disabled: name_empty,
-                style: "padding: 6px 12px;",
-                onclick: move |_| {
-                    if *folder_dialog_open.read() {
-                        return;
-                    }
-                    folder_dialog_open.set(true);
-                    spawn(async move {
-                        let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-                        folder_dialog_open.set(false);
-                        if let Some(handle) = picked {
-                            wizard.write().apply_source_chosen(
-                                handle.path().to_string_lossy().to_string(),
-                            );
+            div { class: "folder-row",
+                button {
+                    disabled: name_empty,
+                    class: "btn",
+                    onclick: move |_| {
+                        if *folder_dialog_open.read() {
+                            return;
                         }
-                    });
-                },
-                if source_empty { "フォルダを選択" } else { "フォルダを変更" }
+                        folder_dialog_open.set(true);
+                        spawn(async move {
+                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+                            folder_dialog_open.set(false);
+                            if let Some(handle) = picked {
+                                wizard.write().apply_source_chosen(
+                                    handle.path().to_string_lossy().to_string(),
+                                );
+                            }
+                        });
+                    },
+                    if source_empty { "フォルダを選択" } else { "フォルダを変更" }
+                }
+                span { "{source_path}" }
             }
-            span { style: "margin-left: 8px; word-break: break-all;", "{source_path}" }
             // Step 3: output folder
             p { "3. ハブファイルの保存先フォルダ" }
-            button {
-                disabled: name_empty || source_empty,
-                style: "padding: 6px 12px;",
-                onclick: move |_| {
-                    if *folder_dialog_open.read() {
-                        return;
-                    }
-                    folder_dialog_open.set(true);
-                    spawn(async move {
-                        let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-                        folder_dialog_open.set(false);
-                        if let Some(handle) = picked {
-                            wizard.write().selected_output_folder =
-                                handle.path().to_string_lossy().to_string();
+            div { class: "folder-row",
+                button {
+                    disabled: name_empty || source_empty,
+                    class: "btn",
+                    onclick: move |_| {
+                        if *folder_dialog_open.read() {
+                            return;
                         }
-                    });
-                },
-                if output_empty { "フォルダを選択" } else { "フォルダを変更" }
+                        folder_dialog_open.set(true);
+                        spawn(async move {
+                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+                            folder_dialog_open.set(false);
+                            if let Some(handle) = picked {
+                                wizard.write().selected_output_folder =
+                                    handle.path().to_string_lossy().to_string();
+                            }
+                        });
+                    },
+                    if output_empty { "フォルダを選択" } else { "フォルダを変更" }
+                }
+                span { "{opts.selected_output_folder}" }
             }
-            span { style: "margin-left: 8px; word-break: break-all;", "{opts.selected_output_folder}" }
             // Step 4: screenshot count + size
             p { "4. スクリーンショット設定" }
             div {
@@ -446,7 +450,7 @@ pub fn WizardView(
                     max: "30",
                     value: "{opts.ss_constant}",
                     disabled: !steps_ready || !opts.is_fixed_number_of_screenshots,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     oninput: move |e: FormEvent| {
                         let mut w = wizard.write();
                         w.ss_constant = parse_count(&e.value(), w.ss_constant);
@@ -476,7 +480,7 @@ pub fn WizardView(
                     max: "20",
                     value: "{opts.ss_variable}",
                     disabled: !steps_ready || opts.is_fixed_number_of_screenshots,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     oninput: move |e: FormEvent| {
                         let mut w = wizard.write();
                         w.ss_variable = parse_count(&e.value(), w.ss_variable);
@@ -488,7 +492,7 @@ pub fn WizardView(
                 }
                 " 分ごと"
             }
-            div { style: "margin-top: 8px;",
+            div { class: "wizard-row",
                 "サイズ: "
                 select {
                     "aria-label": "スクリーンショットサイズ",
@@ -523,7 +527,7 @@ pub fn WizardView(
                     " クリップを抽出する"
                 }
             }
-            div { style: "margin-top: 6px;",
+            div { class: "wizard-row",
                 input {
                     r#type: "number",
                     "aria-label": "クリップスニペット数",
@@ -531,7 +535,7 @@ pub fn WizardView(
                     max: "15",
                     value: "{opts.clip_snippets}",
                     disabled: !steps_ready || !opts.extract_clips,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     oninput: move |e: FormEvent| {
                         let mut w = wizard.write();
                         w.clip_snippets = parse_count(&e.value(), w.clip_snippets);
@@ -549,7 +553,7 @@ pub fn WizardView(
                     max: "5",
                     value: "{opts.clip_snippet_length}",
                     disabled: !steps_ready || !opts.extract_clips,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     oninput: move |e: FormEvent| {
                         let mut w = wizard.write();
                         w.clip_snippet_length = parse_count(&e.value(), w.clip_snippet_length);
@@ -578,23 +582,23 @@ pub fn WizardView(
                 }
             }
             // Step 6: create / cancel
-            div { style: "margin-top: 16px; display: flex; gap: 8px; align-items: center;",
+            div { class: "wizard-actions",
                 button {
                     disabled: !create_enabled,
-                    style: "padding: 10px 20px; font-size: 14px;",
+                    class: "btn btn-primary",
                     onclick: move |_| on_create.call(()),
                     "ハブを作成"
                 }
                 if is_importing {
                     button {
-                        style: "padding: 10px 20px; font-size: 14px;",
+                        class: "btn",
                         onclick: move |_| on_cancel.call(()),
                         "取り込みをキャンセル"
                     }
                 }
             }
             if is_importing || !progress_text.is_empty() {
-                p { style: "color: #555;", "{progress_text}" }
+                p { class: "meta", "{progress_text}" }
             }
         }
     }
