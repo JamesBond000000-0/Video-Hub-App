@@ -1815,6 +1815,14 @@ pub fn App() -> Element {
     // one-read-per-render bool threading as the metaShow* gates.
     let show_more_info_on =
         crate::settings::get_tag_toggle(&settings_now, "showMoreInfo", true);
+    // Filmstrip pan gate (Slice 12; `buttonSettings.hoverScrub.
+    // toggled`, default true). Same threading: read here from
+    // the settings Signal each render and passed to HomeView,
+    // which gates ONLY the Filmstrip background-pan rendering
+    // (off keeps the static `<img>`). (`openAtTimestamp` needs
+    // no threading here: `open_hub_item` already reads it from
+    // the settings Signal for the seek gating, Slice 12 Task 1.)
+    let hover_scrub_on = crate::settings::get_tag_toggle(&settings_now, "hoverScrub", true);
     let root_style = if dark_now {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
     } else {
@@ -2332,6 +2340,7 @@ pub fn App() -> Element {
                                 meta_show_year_on,
                                 show_video_notes_on,
                                 show_more_info_on,
+                                hover_scrub_on,
                             }
                             p { "status: {status_now}" }
                         }

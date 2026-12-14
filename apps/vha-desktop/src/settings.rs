@@ -62,6 +62,14 @@
 //! passes plain bools to HomeView, so the success-gated Signal
 //! mirror here is the whole flow — no extra plumbing.
 //!
+//! Seek/preview toggles ARE included (Phase 3 Slice 12): the
+//! `openAtTimestamp` (default false) and `hoverScrub` (default
+//! true) rows under the playback/preview heading commit through
+//! `commit_tag_toggle` (no clear target). The App reads
+//! `openAtTimestamp` in `open_hub_item` (Slice 12, Task 1) and
+//! threads `hoverScrub` to HomeView to gate Filmstrip-row pan
+//! rendering; both read the same settings Signal here.
+//!
 //! Deferred with reasons (recorded): remote server settings,
 //! resetSettings, vhaFileHistory editing, and applying the selected
 //! language's translations (Phase 3 i18n; the dropdown only persists
@@ -293,6 +301,20 @@ pub(crate) const META_TOGGLE_SPECS: [(&str, &str, bool); 8] = [
     ("metaShowTimesPlayed", "再生回数を表示", true),
     ("metaShowYear", "年を表示", true),
     ("showVideoNotes", "動画のメモを表示", false),
+];
+
+/// Phase 3 Slice 12 seek/preview toggle specs: `(key, label,
+/// Angular default)` for `openAtTimestamp` (default false) and
+/// `hoverScrub` (default true), defaults and labels copied from
+/// `src/app/common/settings-buttons.ts` (`toggled` fields;
+/// `BUTTONS.openAtTimestampHint` / `BUTTONS.hoverScrubHint` in
+/// `i18n/ja.json`). The App reads the same keys/defaults from
+/// the settings Signal each render (`openAtTimestamp` in
+/// `open_hub_item`, `hoverScrub` threaded to HomeView) — these
+/// rows only write.
+pub(crate) const SEEK_TOGGLE_SPECS: [(&str, &str, bool); 2] = [
+    ("openAtTimestamp", "クリックした位置から動画を再生する", false),
+    ("hoverScrub", "マウスを重ねたときにプレビュー", true),
 ];
 
 /// Set one tag-related `buttonSettings.<key>.toggled` flag,
@@ -1323,6 +1345,18 @@ pub fn SettingsView(
     // bools to HomeView (Task 2), so a successful commit here
     // updates the details pane with no extra plumbing.
     let meta_toggle_rows: Vec<(&'static str, &'static str, bool)> = META_TOGGLE_SPECS
+        .iter()
+        .map(|&(key, label, default)| (key, label, get_tag_toggle(&settings_now, key, default)))
+        .collect();
+    // Seek/preview toggles (Phase 3 Slice 12): rows built from
+    // `SEEK_TOGGLE_SPECS` (Angular defaults in
+    // settings-buttons.ts) and committed via `commit_tag_toggle`
+    // with no clear target. The App reads the same Signal each
+    // render — `openAtTimestamp` gates preferred-player seek
+    // args in `open_hub_item`, `hoverScrub` is threaded to
+    // HomeView to gate Filmstrip pan rendering — so toggling
+    // here takes effect with no extra wiring.
+    let seek_toggle_rows: Vec<(&'static str, &'static str, bool)> = SEEK_TOGGLE_SPECS
         .iter()
         .map(|&(key, label, default)| (key, label, get_tag_toggle(&settings_now, key, default)))
         .collect();
@@ -2618,6 +2652,49 @@ pub fn SettingsView(
                     }
                 }
             }
+            // Seek/preview toggles (Phase 3 Slice 12): one row per
+            // `SEEK_TOGGLE_SPECS` entry — `openAtTimestamp`
+            // (default false; the App gates preferred-player
+            // seek args by it) and `hoverScrub` (default true;
+            // gates Filmstrip-row pan rendering in HomeView) —
+            // committed via `commit_tag_toggle` (the generic
+            // `buttonSettings.<key>.toggled` save-on-change path;
+            // success-gated Signal mirror, no set to clear
+            // on toggle-off). Disabled while the startup load
+            // failed, like every other settings.json control.
+            h3 { "プレビューと再生" }
+            div { style: "margin-bottom: 12px;",
+                for (key, label, checked_now) in seek_toggle_rows {
+                    {
+                        let snap_seek = snapshot.clone();
+                        let state_seek = state.clone();
+                        let mut settings_seek = settings;
+                        let mut error_seek = error_dialog;
+                        let mut status_seek = status_note;
+                        let next = !checked_now;
+                        rsx! {
+                            div { style: "margin-bottom: 6px;",
+                                label {
+                                    input {
+                                        r#type: "checkbox",
+                                        "aria-label": "{key}",
+                                        checked: checked_now,
+                                        disabled: load_failed,
+                                        onclick: move |_| {
+                                            commit_tag_toggle(
+                                                &snap_seek, &state_seek, &mut settings_seek,
+                                                &mut error_seek, &mut status_seek,
+                                                key, next, None,
+                                            );
+                                        },
+                                    }
+                                    " {label}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Keyboard shortcuts (Phase 3 Slice 6, Task 3; capture
             // consumption moved to the App root dispatcher in the
             // fix wave): the 23 editable actions in display order,
@@ -3218,6 +3295,55 @@ mod tests {
             settings["buttonSettings"]["metaShowSize"]["hidden"],
             json!(true)
         );
+    }
+
+    #[test]
+    fn seek_toggle_specs_carry_angular_defaults() {
+        // Defaults copied from settings-buttons.ts `toggled`
+        // fields (see SEEK_TOGGLE_SPECS doc): openAtTimestamp off,
+        // hoverScrub on.
+        assert_eq!(SEEK_TOGGLE_SPECS.len(), 2);
+        let default_of = |key: &str| {
+            SEEK_TOGGLE_SPECS
+                .iter()
+                .find(|(spec_key, _, _)| *spec_key == key)
+                .map(|(_, _, default)| *default)
+        };
+        assert_eq!(default_of("openAtTimestamp"), Some(false));
+        assert_eq!(default_of("hoverScrub"), Some(true));
+        assert_eq!(default_of("noSuchKey"), None);
+        // Absent settings read the spec defaults through the
+        // shared getter (the same call SettingsView and the App
+        // reads make).
+        assert!(!get_tag_toggle(&json!({}), "openAtTimestamp", false));
+        assert!(get_tag_toggle(&json!({}), "hoverScrub", true));
+        // Present bools win over the defaults, in both directions.
+        assert!(get_tag_toggle(
+            &json!({ "buttonSettings": { "openAtTimestamp": { "toggled": true } } }),
+            "openAtTimestamp",
+            false
+        ));
+        assert!(!get_tag_toggle(
+            &json!({ "buttonSettings": { "hoverScrub": { "toggled": false } } }),
+            "hoverScrub",
+            true
+        ));
+        // The commit path (`set_tag_toggle_value`, via
+        // `commit_tag_toggle`) flips the stored bool while
+        // preserving sibling toggle keys (e.g. `hidden`).
+        let mut settings = json!({
+            "buttonSettings": {
+                "hoverScrub": { "hidden": true, "toggled": true }
+            }
+        });
+        set_tag_toggle_value(&mut settings, "hoverScrub", false);
+        assert!(!get_tag_toggle(&settings, "hoverScrub", true));
+        assert_eq!(
+            settings["buttonSettings"]["hoverScrub"]["hidden"],
+            json!(true)
+        );
+        set_tag_toggle_value(&mut settings, "openAtTimestamp", true);
+        assert!(get_tag_toggle(&settings, "openAtTimestamp", false));
     }
 
     #[test]

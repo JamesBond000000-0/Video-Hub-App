@@ -15,10 +15,13 @@
 //! click selects (details update), double click opens. The details
 //! pane's Play button is the single-click accessible open path.
 //!
-//! Deferred (recorded in the Task 4 report): filmstrip scrubbing in
-//! Filmstrip rows (full-width rows have no cheap element width),
-//! Full/Details2 views, metadata editing, sorting UI. (Files view
-//! and folder synthetics landed in Phase 3 Slice 8.)
+//! Deferred (recorded in the Task 4 report): Full/Details2 views,
+//! metadata editing, sorting UI. (Files view and folder synthetics
+//! landed in Phase 3 Slice 8; Filmstrip-row hover pan scrub landed
+//! in Phase 3 Slice 12 — its fraction divides the wrapper-relative
+//! mouse x by the row width measured via `get_client_rect` at row
+//! mount, with the nominal fallback in `pan_fraction_from_x`
+//! before/without a measurement.)
 
 use std::path::{Path, PathBuf};
 
@@ -566,6 +569,66 @@ pub(crate) fn seek_time_for_thumb(duration: f64, screens: u64, thumb: Option<usi
             }
         }
     }
+}
+
+/// Nominal Filmstrip-row width (px) used only until a row's
+/// measured width lands (see [`pan_fraction_from_x`]): the same
+/// nominal family as `FULL_GALLERY_W` (1000px), the shell's
+/// standing no-measurement-yet constant for full-width galleries.
+const FILM_ROW_FALLBACK_W: f64 = 1000.0;
+
+/// Filmstrip-row pan fraction (Slice 12) from an element-relative
+/// mouse x: the fraction derivation is `x / row_width`, clamped
+/// to 0..1, where `x` is `MouseEvent::element_coordinates().x`
+/// relative to the row wrapper element the handlers attach to
+/// and `row_width` is that wrapper's measured client-rect width
+/// (captured via `get_client_rect` at row mount into the
+/// `film_row_w` Signal). Percentage `background-position-x`
+/// tolerates the pre-measurement window: until the measurement
+/// resolves `row_width` reads 0 and the fraction divides by
+/// [`FILM_ROW_FALLBACK_W`] instead, so the strip still pans in
+/// the right direction (and saturates gracefully) rather than
+/// staying pinned. A non-positive/non-finite measured width
+/// likewise falls back; a non-finite `x` reads as the strip
+/// start (0), matching `scrub_thumb_index`'s NaN guard. Recorded
+/// deviation from Angular's pixel formula
+/// (`filmstrip.component.ts` `updateFilmXoffset`, which pans by
+/// whole-frame pixel strides against a measured container
+/// width): the percentage pan is visually equivalent, and the
+/// click index is the same `floor(frac * screens)` clamp
+/// Angular's `indexToShow` computation applies.
+pub(crate) fn pan_fraction_from_x(x: f64, row_width: f64) -> f64 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let width = if row_width.is_finite() && row_width > 0.0 {
+        row_width
+    } else {
+        FILM_ROW_FALLBACK_W
+    };
+    (x / width).clamp(0.0, 1.0)
+}
+
+/// Filmstrip background-size width percent (Slice 12):
+/// `screens * 100`, floored at one frame so `screens == 0`
+/// still renders a single-frame strip. Photo rows carry
+/// `screens == 1` (100%): percentage pan over a container-sized
+/// background is a no-op, exactly the desired single-frame
+/// behavior.
+pub(crate) fn filmstrip_bg_size_pct(screens: u64) -> u64 {
+    screens.max(1) * 100
+}
+
+/// Filmstrip click thumb index (Slice 12): the pan fraction of
+/// the click's element-relative x mapped through
+/// [`thumb_index_from_frac`] — the single fraction→index rule
+/// every open/gesture path shares. Consumed by the Filmstrip
+/// row wrapper's Ctrl+Shift+click gesture and double-click
+/// open handlers with the click event's own coordinates (not
+/// the hover Signal), so the index is correct even when no
+/// mousemove preceded the click.
+pub(crate) fn filmstrip_thumb_index_from_x(x: f64, row_width: f64, screens: u64) -> usize {
+    thumb_index_from_frac(pan_fraction_from_x(x, row_width), screens)
 }
 
 /// Initial hover scrub fraction for a tile (Angular
@@ -2437,6 +2500,14 @@ pub fn HomeView(
     /// container height is `rows * imgHeight + 30` regardless), so
     /// toggling it never changes a Full block's height.
     show_more_info_on: bool,
+    /// `buttonSettings.hoverScrub.toggled` (default true; Slice
+    /// 12): gates Filmstrip-row pan rendering only — off keeps
+    /// the static `<img>` first frame. The click thumb-index
+    /// derivation (Ctrl+Shift gesture + double-click open) is
+    /// NOT gated: it always derives from the click's pan
+    /// fraction. Thumbnail-tile hover scrub is likewise
+    /// ungated (Slice 9 behavior, out of this slice's scope).
+    hover_scrub_on: bool,
 ) -> Element {
     // All tag props are consumed below: the editor (Task 3) uses the
     // mutation/autoset callbacks, intersection/exclusion sets,
@@ -2460,7 +2531,21 @@ pub fn HomeView(
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from
     // element-relative mouse coordinates over the fixed-width tile.
+    // In Filmstrip mode the same Signal instead carries the row
+    // pan fraction (x over the measured row width below), driving
+    // both the strip background position and the gesture/open
+    // thumb reads.
     let mut scrub = use_signal(|| 0.0f64);
+    // Measured Filmstrip row-wrapper width (px, Slice 12):
+    // written by each Filmstrip row's `onmounted` client-rect
+    // query (all rows share the full column width, so the last
+    // writer wins harmlessly). 0 until the first measurement
+    // resolves — `pan_fraction_from_x` substitutes its nominal
+    // fallback for any non-positive width. A window resize
+    // leaves the value stale until a row remounts (scroll /
+    // mode switch); recorded deviation, same class as the Full
+    // view's fixed gallery width.
+    let film_row_w = use_signal(|| 0.0f64);
     let mut first_row = use_signal(|| 0usize);
     // Full-view pixel scroll (Slice 10, Task 1): variable row
     // heights have no fixed row_h to invert `scroll_top` through,
@@ -3649,6 +3734,20 @@ pub fn HomeView(
                                         let item_screens = item.screens;
                                         let scrub_click = scrub;
                                         let scrub_dbl = scrub;
+                                        // Filmstrip pan wiring (Slice 12):
+                                        // the wrapper's mousemove divides
+                                        // its element-relative x by the
+                                        // measured row width only in
+                                        // Filmstrip mode; the gesture +
+                                        // dblclick handlers derive their
+                                        // thumb index from the click
+                                        // event's own coordinates over
+                                        // the same measured width.
+                                        let row_is_filmstrip = mode == ViewMode::Filmstrip;
+                                        let film_w_move = film_row_w;
+                                        let film_w_click = film_row_w;
+                                        let film_w_dbl = film_row_w;
+                                        let film_w_mount = film_row_w;
                                         let dbl_screens = item_screens;
                                         let dbl_is_thumbnail = mode == ViewMode::Thumbnail;
                                         let gesture_meta = on_meta_mutate;
@@ -3747,9 +3846,42 @@ pub fn HomeView(
                                                     scrub.set(enter_fraction);
                                                 },
                                                 onmouseleave: move |_| hovered.set(None),
+                                                // Filmstrip row-width
+                                                // measurement (Slice 12;
+                                                // Filmstrip rows only —
+                                                // the handler no-ops in
+                                                // every other mode): the
+                                                // wrapper's client rect
+                                                // is the denominator the
+                                                // pan fraction divides by.
+                                                // Failure (unsupported /
+                                                // stale element) keeps
+                                                // the previous value and
+                                                // the nominal fallback.
+                                                onmounted: move |e: MountedEvent| {
+                                                    if row_is_filmstrip {
+                                                        let data = e.data();
+                                                        let mut width_signal = film_w_mount;
+                                                        spawn(async move {
+                                                            if let Ok(rect) = data.get_client_rect().await {
+                                                                let width = rect.size.width;
+                                                                if width.is_finite() && width > 0.0 {
+                                                                    width_signal.set(width);
+                                                                }
+                                                            }
+                                                        });
+                                                    }
+                                                },
                                                 onmousemove: move |e: MouseEvent| {
                                                     let x = e.element_coordinates().x;
-                                                    scrub.set((x / TILE_W).clamp(0.0, 1.0));
+                                                    if row_is_filmstrip {
+                                                        scrub.set(pan_fraction_from_x(
+                                                            x,
+                                                            *film_w_move.read(),
+                                                        ));
+                                                    } else {
+                                                        scrub.set((x / TILE_W).clamp(0.0, 1.0));
+                                                    }
                                                 },
                                                 onclick: move |e: MouseEvent| {
                                                     let modifiers = e.modifiers();
@@ -3791,10 +3923,25 @@ pub fn HomeView(
                                                         // helper). The gesture
                                                         // consumes the click — no
                                                         // select/open side effects.
+                                                        // Filmstrip rows (Slice 12)
+                                                        // derive the fraction from
+                                                        // THIS click's own
+                                                        // element-relative x over
+                                                        // the measured row width —
+                                                        // the same fraction the
+                                                        // strip pans by — rather
+                                                        // than the hover Signal.
                                                         e.stop_propagation();
-                                                        let fraction = *scrub_click.read();
+                                                        let fraction = if row_is_filmstrip {
+                                                            pan_fraction_from_x(
+                                                                e.element_coordinates().x,
+                                                                *film_w_click.read(),
+                                                            )
+                                                        } else {
+                                                            *scrub_click.read()
+                                                        };
                                                         let thumb_index =
-                                                            scrub_thumb_index(fraction, item_screens);
+                                                            thumb_index_from_frac(fraction, item_screens);
                                                         gesture_meta.call(MetaMutation::SetDefaultScreen {
                                                             index: item_index,
                                                             thumb_index,
@@ -3817,12 +3964,23 @@ pub fn HomeView(
                                                         selected_hash.set(Some(item_hash_dbl.clone()));
                                                         // Thumbnail dblclick carries the
                                                         // current scrub-derived thumb
-                                                        // index; every other open path
+                                                        // index; Filmstrip dblclick
+                                                        // (Slice 12) carries the
+                                                        // pan-derived index from
+                                                        // THIS event's own x over
+                                                        // the measured row width;
+                                                        // every other open path
                                                         // (other modes here, Play
                                                         // button above) passes None.
                                                         let thumb = if dbl_is_thumbnail {
                                                             Some(thumb_index_from_frac(
                                                                 *scrub_dbl.read(),
+                                                                dbl_screens,
+                                                            ))
+                                                        } else if row_is_filmstrip {
+                                                            Some(filmstrip_thumb_index_from_x(
+                                                                e.element_coordinates().x,
+                                                                *film_w_dbl.read(),
                                                                 dbl_screens,
                                                             ))
                                                         } else {
@@ -3873,9 +4031,48 @@ pub fn HomeView(
                                                             }
                                                         }
                                                     }
+                                                    // Filmstrip row (Slice 12;
+                                                    // Angular `filmstrip.component`):
+                                                    // with `hoverScrub` on, the
+                                                    // row image is a background
+                                                    // div panning by hover
+                                                    // fraction — `background-size:
+                                                    // {screens*100}% 100%` +
+                                                    // `background-position-x:
+                                                    // {frac*100}%`, the Thumbnail
+                                                    // hover trick over the same
+                                                    // `filmstrips/<hash>.jpg`. The
+                                                    // box is exactly the old
+                                                    // `<img>` box (100% x 140px),
+                                                    // so the fixed row budget is
+                                                    // unchanged; like Angular, the
+                                                    // offset persists after the
+                                                    // cursor leaves (mousemove
+                                                    // is the only writer, plus
+                                                    // the enter reset above).
+                                                    // Photo rows (screens=1)
+                                                    // pan no-op naturally.
+                                                    // `hoverScrub` off keeps the
+                                                    // static first-frame `<img>`
+                                                    // verbatim. The epoch key
+                                                    // mirrors the `<img>`'s so a
+                                                    // media-epoch bump remounts
+                                                    // and re-requests the strip.
                                                     ViewMode::Filmstrip => {
-                                                        rsx! {
-                                                            img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
+                                                        if hover_scrub_on {
+                                                            rsx! {
+                                                                div {
+                                                                    key: "film-{media_epoch}-{item.hash}",
+                                                                    style: format!(
+                                                                        "width:100%; height:140px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
+                                                                        filmstrip_bg_size_pct(item.screens)
+                                                                    ),
+                                                                }
+                                                            }
+                                                        } else {
+                                                            rsx! {
+                                                                img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
+                                                            }
                                                         }
                                                     }
                                                     ViewMode::Files => rsx! {
@@ -5260,6 +5457,38 @@ mod tests {
         assert_eq!(thumb_index_from_frac(-0.5, 10), 0);
         assert_eq!(thumb_index_from_frac(0.5, 0), 0); // no screens
         assert_eq!(thumb_index_from_frac(f64::NAN, 10), 0);
+    }
+
+    #[test]
+    fn filmstrip_pan_fraction_and_thumb_index() {
+        // Fraction = element-relative mouse x / row width, clamped
+        // to 0..1 (Slice 12 pan derivation).
+        assert_eq!(pan_fraction_from_x(0.0, 800.0), 0.0);
+        assert_eq!(pan_fraction_from_x(400.0, 800.0), 0.5);
+        assert_eq!(pan_fraction_from_x(800.0, 800.0), 1.0);
+        assert_eq!(pan_fraction_from_x(1600.0, 800.0), 1.0);
+        assert_eq!(pan_fraction_from_x(-5.0, 800.0), 0.0);
+        // Unmeasured / invalid width falls back to the nominal
+        // row-width constant (1000px here).
+        assert_eq!(pan_fraction_from_x(500.0, 0.0), 0.5);
+        assert_eq!(pan_fraction_from_x(500.0, -800.0), 0.5);
+        assert_eq!(pan_fraction_from_x(500.0, f64::NAN), 0.5);
+        // Non-finite mouse x reads as the strip start.
+        assert_eq!(pan_fraction_from_x(f64::NAN, 800.0), 0.0);
+        assert_eq!(pan_fraction_from_x(f64::INFINITY, 800.0), 0.0);
+        // Background-size percent: screens*100, floored at one
+        // frame (screens 0 and photo screens=1 both take 100%,
+        // where percentage pan is a no-op).
+        assert_eq!(filmstrip_bg_size_pct(0), 100);
+        assert_eq!(filmstrip_bg_size_pct(1), 100);
+        assert_eq!(filmstrip_bg_size_pct(10), 1000);
+        // Click thumb index = thumb_index_from_frac(pan, screens).
+        assert_eq!(filmstrip_thumb_index_from_x(0.0, 800.0, 10), 0);
+        assert_eq!(filmstrip_thumb_index_from_x(400.0, 800.0, 10), 5);
+        assert_eq!(filmstrip_thumb_index_from_x(799.0, 800.0, 10), 9);
+        assert_eq!(filmstrip_thumb_index_from_x(800.0, 800.0, 10), 9);
+        assert_eq!(filmstrip_thumb_index_from_x(400.0, 800.0, 1), 0);
+        assert_eq!(filmstrip_thumb_index_from_x(400.0, 800.0, 0), 0);
     }
 
     #[test]
