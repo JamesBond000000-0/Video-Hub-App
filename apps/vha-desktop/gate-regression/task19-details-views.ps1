@@ -54,7 +54,15 @@
 #   RenamedDetails = A's current name) and record whether the
 #   error note shows in the row editor only (expected after the
 #   fix-wave source scoping) or also mirrors in the same-item
-#   details PANE (FAIL) -> toolbar back to
+#   details PANE (FAIL) -> fix-wave-2 probe E1: real double-click
+#   on a word in B's ROW rename input + notes textarea =>
+#   item must NOT open (no new process/player, details rows
+#   intact, disk fileName/timesPlayed unchanged) -> fix-wave-2
+#   probe E2: batch mode ON, select A only via row thumb, then
+#   click into B's ROW tag input => batch count unchanged
+#   ("1 selected"), type a tag + Enter via B's row editor =>
+#   applied to the originally selected set {A} only (disk by
+#   hash, B gains nothing) -> toolbar back to
 #   Thumbnail intact (gate) -> details PANE spot-check: set
 #   year 2001 via the pane year input => disk year==2001
 #   (extraction regression; gate) -> clean X exit; guarded
@@ -83,6 +91,7 @@ $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
 $BtnThumb    = JP @(0x30B5,0x30E0,0x30CD,0x30A4,0x30EB)
 $BtnDetails  = JP @(0x8A73,0x7D30,0x8868,0x793A)
 $BtnDetails2 = JP @(0x8A73,0x7D30,0x8868,0x793A,0xFF08,0x32,0x5217,0xFF09)
+$BtnBatch   = JP @(0x30D0,0x30C3,0x30C1,0x30E2,0x30FC,0x30C9)
 $DetailsHead = JP @(0x8A73,0x7D30)
 $StarWord    = JP @(0x30B9,0x30BF,0x30FC)
 $YearAria    = JP @(0x5E74)
@@ -98,6 +107,7 @@ $HubName     = 'dioxus task19 hub'
 $NewCleanName = 'RenamedDetails'
 $DraftTagA   = 'draftAonly19'
 $TagB        = 'tagBonly19'
+$BatchTag    = 'batchTag19'
 $PaneYear    = '2001'
 # Per-mode fixed row heights (CSS px), synced with home.rs
 # DETAILS_ROW_H / DETAILS2_ROW_H (fix wave: was a shared 300).
@@ -260,6 +270,27 @@ function Mouse-Click([int]$x, [int]$y) {
     [Win32T19]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 90
     [Win32T19]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+}
+function Mouse-DoubleClickAt([int]$x, [int]$y) {
+    Ensure-Foreground
+    Mouse-Move $x $y
+    [Win32T19]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 70
+    [Win32T19]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 80
+    [Win32T19]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 70
+    [Win32T19]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    return "dblclick=$x,$y"
+}
+function Get-BatchSelectedCount {
+    foreach ($el in (Get-AllElements (Get-Root))) {
+        try {
+            $n = "$($el.Current.Name)"
+            if ($n -match '^(\d+) selected$') { return [int]$Matches[1] }
+        } catch {}
+    }
+    return -1
 }
 function Mouse-WheelAt([int]$x, [int]$y, [int]$notches) {
     Ensure-Foreground
@@ -1177,6 +1208,8 @@ $gateCtrl5 = 'FAIL-DEAD'
 $gateDetails2Cols = 'FAIL-DEAD'
 $gateDetails2RightStar = 'FAIL-DEAD'
 $gateDetails2RightYear = 'FAIL-DEAD'
+$gateDblClickWord = 'FAIL-DEAD'
+$gateBatchTagClick = 'FAIL-DEAD'
 $gateThumbReturn = 'FAIL-DEAD'
 $gatePaneYear = 'FAIL-DEAD'
 $vcSettingsShaBefore = $null
@@ -1875,6 +1908,135 @@ try {
     }
     Log-Obs 'probe-d-pane-rename-note-mirror' $gateProbeD "collision rename triggered in B's ROW editor; observed whether same-item PANE also shows the note: $probeDDetail"
 
+    # ================= Fix-wave-2 E1: dblclick word in row text fields must not open =================
+    # Final-review finding: MetaEditor text controls leaked
+    # click/dblclick to the row wrapper (dblclick word-select
+    # opened the item mid-edit). Fix: controls stop propagation.
+    # Evidence: real double-click at the rect center of B's row
+    # rename input (over its long cleanName text) and B's row
+    # notes textarea => no new process (player), Details rows
+    # still present, disk fileName/timesPlayed byte-identical.
+    $probeE1Detail = ''
+    try {
+        $imgBE1 = Get-DiskImageByHash $hB
+        $fileBE1 = "$($imgBE1.fileName)"
+        $visE1 = Ensure-AnchorVisible $fileBE1
+        Move-MouseNeutral
+        Start-Sleep -Milliseconds 600
+        $preFileE1 = Get-DiskFieldState $hB 'fileName'
+        $preTimesE1 = Get-DiskFieldState $hB 'timesPlayed'
+        $procBeforeE1 = @((Get-Process | ForEach-Object { $_.ProcessName }) | Sort-Object -Unique)
+        $renElE1 = Find-RowEditEl $RenameAria $fileBE1
+        if ($null -eq $renElE1) { throw "E1 row B rename edit not found file=[$fileBE1] snapshot=$(Describe-RowSnapshot)" }
+        $cE1 = Element-Center $renElE1
+        $dblHow1 = Mouse-DoubleClickAt $cE1.X $cE1.Y
+        Start-Sleep -Milliseconds 900
+        $notesElE1 = Find-RowEditEl $NotesAria $fileBE1
+        $dblHow2 = 'notes-notfound'
+        if ($null -ne $notesElE1) {
+            $cE1n = Element-Center $notesElE1
+            $dblHow2 = Mouse-DoubleClickAt $cE1n.X $cE1n.Y
+        }
+        Start-Sleep -Milliseconds 1800
+        $rowsAfterE1 = Test-DetailsRowsPresent
+        $totalAfterE1 = Get-GridTotalNow
+        $procAfterE1 = @((Get-Process | ForEach-Object { $_.ProcessName }) | Sort-Object -Unique)
+        $newProcsE1 = @($procAfterE1 | Where-Object { $procBeforeE1 -notcontains $_ })
+        $diskFileAfterE1 = Get-DiskFieldState $hB 'fileName'
+        $diskTimesAfterE1 = Get-DiskFieldState $hB 'timesPlayed'
+        $diskUnchangedE1 = ($diskFileAfterE1 -eq $preFileE1) -and ($diskTimesAfterE1 -eq $preTimesE1)
+        $probeE1Detail = "in Details (1-col) after probe d; ensureAnchor=($visE1); dblclick#1 rename input ($dblHow1 at=$($cE1.X),$($cE1.Y)); dblclick#2 notes textarea ($dblHow2); after 1.8s: detailsRowsStill=$rowsAfterE1 gridTotal=$totalAfterE1 (required True/2); newProcesses=[$($newProcsE1 -join '|')] count=$($newProcsE1.Count) (required 0 = no player spawned); disk B fileName pre=[$preFileE1] now=[$diskFileAfterE1] timesPlayed pre=[$preTimesE1] now=[$diskTimesAfterE1] unchanged=$diskUnchangedE1 (an open would increment timesPlayed / spawn the player)"
+        try { Save-FullScreenshot (Shot 'task19-18-fixwave2-dblclick-word.png') } catch {}
+        $gateDblClickWord = if ($rowsAfterE1 -and $totalAfterE1 -eq 2 -and $diskUnchangedE1 -and $newProcsE1.Count -eq 0) { 'PASS' } else { 'FAIL' }
+        # Esc revert in the row rename input (no-op value-wise;
+        # clears any selection/WIP state for the next leg).
+        $renElE1b = Find-RowEditEl $RenameAria $fileBE1
+        if ($null -ne $renElE1b) {
+            $null = Focus-EditEl $renElE1b
+            [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            Start-Sleep -Milliseconds 500
+        }
+    } catch {
+        $probeE1Detail = "exception: $_"
+        $gateDblClickWord = 'FAIL'
+        $note += "fixwave2-E1 exception: $_"
+    }
+    Log-Gate 'fixwave2-dblclick-word-no-open' $gateDblClickWord "double-clicked a word inside B's ROW rename input and notes textarea (real mouse); item must NOT open (fix-wave-2 containment): $probeE1Detail (screenshot task19-18-fixwave2-dblclick-word.png)"
+
+    # ================= Fix-wave-2 E2: batch click into row tag input must not toggle selection =================
+    # Pre-fix: clicking the tag input in batch mode toggled that
+    # row (wrapper onclick), so Enter then targeted the altered
+    # selection. Post-fix the input stops click propagation:
+    # select A only, click into B's tag input (count stays 1),
+    # type + Enter via B's row editor => A (only) gains the tag.
+    $probeE2Detail = ''
+    try {
+        $imgAE2 = Get-DiskImageByHash $hA
+        $fileAE2 = "$($imgAE2.fileName)"
+        $imgBE2 = Get-DiskImageByHash $hB
+        $fileBE2 = "$($imgBE2.fileName)"
+        $invBatch1 = Invoke-ButtonByName (Get-Root) 'batchModeButton'
+        if (-not $invBatch1) { $invBatch1 = Invoke-ButtonExact $BtnBatch }
+        Start-Sleep -Milliseconds 1200
+        $bar0E2 = Get-BatchSelectedCount
+        $note += "fixwave2-E2 batchEnter invoke=$invBatch1 barCount0=$bar0E2"
+        if ($bar0E2 -lt 0) { throw "E2 batch bar ('N selected') not found after entering batch mode" }
+        # Select A only via its row thumbnail (batch toggle).
+        $visE2 = Ensure-AnchorVisible $fileAE2
+        Move-MouseNeutral
+        Start-Sleep -Milliseconds 500
+        $idxAE2 = Get-RowDisplayIndex $fileAE2
+        $imgsE2 = @(Get-TileImages)
+        if ($idxAE2 -lt 0 -or $idxAE2 -ge $imgsE2.Count) { throw "E2 A thumb not found idx=$idxAE2 imgs=$($imgsE2.Count) snapshot=$(Describe-RowSnapshot)" }
+        $clickAE2 = Click-ElementCenter $imgsE2[$idxAE2]
+        Start-Sleep -Milliseconds 900
+        $bar1E2 = Get-BatchSelectedCount
+        # Click into B's ROW tag input (real mouse) — must NOT toggle B.
+        $visE2b = Ensure-AnchorVisible $fileBE2
+        $tagElE2 = Find-RowEditEl $AddTagAria $fileBE2
+        if ($null -eq $tagElE2) { throw "E2 B row tag input not found file=[$fileBE2] snapshot=$(Describe-RowSnapshot)" }
+        $clickTagE2 = Click-ElementCenter $tagElE2
+        Start-Sleep -Milliseconds 700
+        $bar2E2 = Get-BatchSelectedCount
+        $focusedTagE2 = $false
+        try { $focusedTagE2 = $tagElE2.Current.HasKeyboardFocus } catch {}
+        # Type the batch tag via B's row editor + Enter.
+        Type-SlowChars $BatchTag
+        $valTagE2 = Get-EditValue (Find-RowEditEl $AddTagAria $fileBE2)
+        if ($valTagE2 -ne $BatchTag) {
+            [System.Windows.Forms.SendKeys]::SendWait('^a')
+            Start-Sleep -Milliseconds 200
+            Type-SlowChars $BatchTag
+            $valTagE2 = Get-EditValue (Find-RowEditEl $AddTagAria $fileBE2)
+        }
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Start-Sleep -Milliseconds 900
+        $pollAE2 = Poll-FileCond 25 { Disk-TagsContain $hA $BatchTag }
+        $aHasE2 = Disk-TagsContain $hA $BatchTag
+        $bHasE2 = Disk-TagsContain $hB $BatchTag
+        $bar3E2 = Get-BatchSelectedCount
+        $probeE2Detail = "batchEnter invoke=$invBatch1 bar0=$bar0E2 (required 0); select A via row thumb ($clickAE2 displayIdx=$idxAE2 ensure=$visE2) bar1=$bar1E2 (required 1); click into B ROW tag input ($clickTagE2 focused=$focusedTagE2 ensureB=$visE2b) bar2=$bar2E2 (required still 1 — B must NOT toggle into the selection); typed [$BatchTag] val=[$valTagE2] + Enter pollA=$pollAE2; disk by hash: A hasBatchTag=$aHasE2 B hasBatchTag=$bHasE2 (required A=True B=False — applied to original selection only); bar3=$bar3E2"
+        try { Save-FullScreenshot (Shot 'task19-19-fixwave2-batch-tagclick.png') } catch {}
+        $gateBatchTagClick = if ($bar0E2 -eq 0 -and $bar1E2 -eq 1 -and $bar2E2 -eq 1 -and $pollAE2 -and $aHasE2 -and -not $bHasE2) { 'PASS' } else { 'FAIL' }
+        # Exit batch mode (clears selection in the toggle handler).
+        $invBatch2 = Invoke-ButtonByName (Get-Root) 'batchModeButton'
+        if (-not $invBatch2) { $invBatch2 = Invoke-ButtonExact $BtnBatch }
+        Start-Sleep -Milliseconds 900
+        $barAfterExitE2 = Get-BatchSelectedCount
+        $probeE2Detail += "; batchExit invoke=$invBatch2 barAfterExit=$barAfterExitE2 (required -1 = bar gone)"
+        if ($barAfterExitE2 -ne -1) { $gateBatchTagClick = 'FAIL' }
+        $note += "fixwave2-E2 $probeE2Detail"
+    } catch {
+        $probeE2Detail = "exception: $_"
+        $gateBatchTagClick = 'FAIL'
+        $note += "fixwave2-E2 exception: $_"
+        try {
+            $null = Invoke-ButtonByName (Get-Root) 'batchModeButton'
+            Start-Sleep -Milliseconds 600
+        } catch {}
+    }
+    Log-Gate 'fixwave2-batch-taginput-click' $gateBatchTagClick "batch mode: click into a row tag input must not toggle batch selection; Enter applies to the originally selected set only: $probeE2Detail (screenshot task19-19-fixwave2-batch-tagclick.png)"
+
     # ================= Back to Thumbnail intact =================
     $invThumb2 = Invoke-ButtonExact $BtnThumb
     $thumbOk2 = Wait-GridTotal 2 25
@@ -1930,7 +2092,7 @@ try {
     $note += "afterCloseDiskImages=$(if ($null -ne $hubFinal) { @($hubFinal.images).Count } else { 'unreadable' }) finalA file=$(Get-DiskFieldState $hA 'fileName') stars=$(Get-DiskFieldState $hA 'stars') year=$(Get-DiskFieldState $hA 'year') tags=$(Get-DiskTagsStr $hA); finalB file=$(Get-DiskFieldState $hB 'fileName') tags=$(Get-DiskTagsStr $hB)"
     Log-Step 'clean-close' 'PASS' "clean X exit after all legs"
 
-    $allCore = @($gateInputDirs,$gateSetupRename,$gateDetailsToolbar,$gateCtrl4,$gateRowStars,$gateProbeA,$gateCtrl5,$gateDetails2Cols,$gateDetails2RightStar,$gateDetails2RightYear,$gateThumbReturn,$gatePaneYear)
+    $allCore = @($gateInputDirs,$gateSetupRename,$gateDetailsToolbar,$gateCtrl4,$gateRowStars,$gateProbeA,$gateCtrl5,$gateDetails2Cols,$gateDetails2RightStar,$gateDetails2RightYear,$gateDblClickWord,$gateBatchTagClick,$gateThumbReturn,$gatePaneYear)
     $corePass = ($allCore -notcontains 'FAIL') -and ($allCore -notcontains 'FAIL-DEAD')
     $pass = $corePass
 } catch {

@@ -1549,6 +1549,18 @@ fn UpFilesRow(
 /// click/double-click already selects/opens, and
 /// thumbnail-replace stays pane-only. `on_open` is still passed
 /// in rows but unused while compact.
+///
+/// Event containment (fix wave 2, final review): every text
+/// control (rename/year/tag inputs, notes textarea) stops click
+/// AND double-click propagation, and star/chip controls stop
+/// double-click — so editing gestures inside a Details row never
+/// reach the row wrapper's select/batch-toggle/open handlers
+/// (double-clicking a word used to open the item mid-edit;
+/// clicking the tag input in batch mode used to toggle that
+/// row's selection). Clicks on the thumbnail block and on row
+/// text outside controls keep the wrapper behavior (select /
+/// batch toggle / dblclick-open). In the pane these stops are
+/// harmless (no wrapper ancestor).
 #[component]
 fn MetaEditor(
     item: GridItem,
@@ -1683,6 +1695,10 @@ fn MetaEditor(
                             r#type: "text",
                             value: "{rename_display}",
                             onclick: move |e: MouseEvent| e.stop_propagation(),
+                            // Fix wave 2 (final review): never let a
+                            // double-click in a text control bubble to
+                            // the row wrapper's dblclick-open.
+                            ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
                             onfocus: move |_| rename_focus_cleared.set(rename_focus_status.clone()),
                             oninput: move |e: FormEvent| {
                                 rename_input_wip.set(Some((rename_index, e.value())));
@@ -1789,6 +1805,9 @@ fn MetaEditor(
                                         year_click_wip.set(Some((year_index, "2000".to_string())));
                                     }
                                 },
+                                // Fix wave 2: dblclick stops here too
+                                // (row wrapper open must not fire).
+                                ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
                                 oninput: move |e: FormEvent| {
                                     year_input_wip.set(Some((year_index, e.value())));
                                 },
@@ -1862,6 +1881,10 @@ fn MetaEditor(
                                                 stars: star_rating_for_click(click_current, click_value),
                                             });
                                         },
+                                        // Fix wave 2: rapid double-clicks
+                                        // on a star must not reach the row
+                                        // wrapper's dblclick-open either.
+                                        ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
                                         "{glyph}"
                                     }
                                 }
@@ -1944,6 +1967,11 @@ fn MetaEditor(
                                             }
                                         }
                                     },
+                                    // Fix wave 2: chip dblclick stops at
+                                    // the chip (covers the inner ×/色
+                                    // buttons, whose own onclick already
+                                    // stops); never the row wrapper open.
+                                    ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
                                     oncontextmenu: move |e: MouseEvent| {
                                         if is_manual {
                                             e.prevent_default();
@@ -2015,6 +2043,14 @@ fn MetaEditor(
                                     r#type: "text",
                                     placeholder: "タグを追加",
                                     value: "{input_value}",
+                                    // Fix wave 2 (final review): clicks
+                                    // into the tag input must not reach
+                                    // the row wrapper — in batch mode
+                                    // they toggled that row's selection
+                                    // before typing; dblclicks opened
+                                    // the item mid-edit.
+                                    onclick: move |e: MouseEvent| e.stop_propagation(),
+                                    ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
                                     oninput: move |e: FormEvent| {
                                         input_signal.set(Some((key_index, e.value())));
                                         input_note_signal.set(None);
@@ -2076,6 +2112,12 @@ fn MetaEditor(
                                 "aria-label": "メモ",
                                 placeholder: "メモ",
                                 value: "{notes_display}",
+                                // Fix wave 2: same containment as the
+                                // tag input — no wrapper select/batch
+                                // toggle on click, no open on dblclick
+                                // word-select inside the notes.
+                                onclick: move |e: MouseEvent| e.stop_propagation(),
+                                ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
                                 oninput: move |e: FormEvent| {
                                     notes_input_wip.set(Some((notes_index, e.value())));
                                 },
