@@ -1548,3 +1548,64 @@ gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜7
 存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
 する）。指定動画フォルダ（`dioxus-spike-videos`）の一覧と
 各mp4のSHA-256も前後で不変だった。
+
+### Fix wave（round 1、2026-12-14）— 上記FAILをsupersedeする再実行結果
+
+上記の初回検証（`f958a79b` 時点、`pass=false`、10ゲート中9 PASS・
+`files-row-layout` FAIL）は履歴としてそのまま残置し、本節で
+supersedeする。アプリ修正コミット `c30c4b29`
+（`fix(desktop): stack files/filmstrip rows and wire folderSize sort dropdown`）:
+
+- レイアウト: Filmstrip/Files共通コンテナへ
+  `display:flex; flex-direction:column` を追加し、行ラッパー
+  （ファイル行・`FolderFilesRow`・`UpFilesRow`）へ `width:100%` と
+  仮想化ジオメトリと整合する行高（Files 30px／Filmstrip 185px）を付与
+  した（`home.rs`）。
+- `folderSize` ドロップダウン: `app.rs` で
+  `sortOptionFolderSize`（既定false）を読み `HomeView` へ渡し、
+  `home.rs` の `sort_entries` へ Angular順（AspectRatio直後・FPS直前、
+  `sort-order.component.html` 141-150行）でゲート付き
+  `動画数 ▲`（`folderSizeAsc`）／`動画数 ▼`（`folderSizeDesc`）
+  項目を追加した。旧「folder-viewスライスへdefer」のコメントは
+  退役・更新した。
+
+oracle更新（`task16-folders-files.ps1`）: 順序ゲートをCy主軸の
+積み上げ順アサーションへ変更（UPのCy最小、`folderSizeDesc` で
+subのCy < AのCy）、`folderSizeAsc` 反転レグを追加し、両モードとも
+設定seedではなく実際のドロップダウン選択（ポップアップListItemの
+`SelectionItem.Select()`、フォールバックあり）で有効化する
+（コピー側へseedするのは `showFolders` と項目ゲート
+`sortOptionFolderSize` のみ）。レイアウトゲートは dy ≥ 25
+（約30px行高）と左揃い（|dxLeft| ≤ 48）をPASS条件とし、
+同一コンテナ分岐を使うFilmstrip積み上げレグを回帰として追加した。
+
+再実行結果（fixed build、exit 0）: **`pass=true / corePass=true /
+guardOk=true / spikeFinalOk=true`、12ゲート全PASS**（初回9/10から
+AscレグとFilmstripレグが加わり12ゲート）。前後対比:
+
+- `files-row-layout`: 前 = FAIL（sub/Aアンカーが同一Cy帯で横並び、
+  dy≈0・Cxは184/476）。後 = PASS
+  （`subCy=653 aCy=616 dy=37 subX=699 aX=698 dxLeft=1`）。
+- `files-sub-leg`: 後 = PASS、UP先頭をCyで確認
+  （`UP Cy=617 < B Cy=653 < inner Cy=690`）。
+- `foldersize-desc-order`: 前 = seedした永続値でのみ有効化・Cx順。
+  後 = PASS、実際のドロップダウン選択
+  （`how=popup tried=expand-selectitem`、開始時
+  `currentSort=default` からGUI選択で `folderSizeDesc` へ永続化）
+  により `sub Cy=616 < A Cy=653` をCy主軸で確認。ポップアップ
+  ラベル一覧に `動画数 ▲|動画数 ▼` が現れることも確認した。
+- `foldersize-asc-order`（新規）: PASS、同じく実際のドロップダウン
+  選択で `folderSizeAsc` へ永続化され、Descレグに対して順序が反転
+  （`A Cy=616 < sub Cy=653`）。
+- `filmstrip-stacked-rows`（新規・同一コンテナ分岐の回帰）: PASS
+  （タイトル3件が縦積み、`top1=[A]@734,759 top2=[B]@734,990 dy=231
+  dxLeft=0`、185px行高からのテキスト中心の実測）。
+- その他レグ（root／パンくずHome／Thumbnailタイル／showFolders OFF
+  フラット／終了後ディスク再読で`*FOLDER*`永続化なし）も全てPASS。
+  守衛SHA・spike一覧/SHA・`inputDirs`厳密一致は前回と同様に全てPASS。
+
+ユニットテスト: デスクトップ242 passed（ベースライン不変）、
+ワークスペース65 passed / 2 ignored、警告は既存2件のみ。
+証跡は `apps/vha-desktop/gate-regression/task16-out/` に未コミット
+で残置する（JSONL 3run目が本fix wave再実行行、スクリーンショット
+`task16-00`〜`task16-10`）。

@@ -16,14 +16,15 @@
 # Settings COPY seeding (script-side JSON edit of the COPY file
 # only, before launch, documented here and in every gate detail):
 #   buttonSettings.showFolders.toggled = true
-#   appState.currentSort = 'folderSizeDesc'
-# The currentSort seed is needed because this build's sort
-# dropdown has no folderSize* entry of its own (home.rs
-# sort_entries only appends the current mode when it has no
-# entry, labeled with the raw setting string); the persisted
-# Angular setting is the implemented activation path. The sort
-# gate asserts the appended 'folderSizeDesc' popup label plus
-# the observed row order, and records this caveat honestly.
+#   buttonSettings.sortOptionFolderSize.toggled = true
+# (the latter gates the folderSize dropdown entries, which this
+# build now has after the Slice 8 fix wave). appState.currentSort
+# is deliberately NOT seeded: the folderSizeDesc and
+# folderSizeAsc modes are activated by ACTUAL dropdown selection
+# in the GUI (popup ListItem SelectionItem/click, with
+# ValuePattern/keyboard fallbacks per the task15 precedent), and
+# each leg asserts the persisted setting changed on disk plus
+# the resulting stacked (Cy) row order flip.
 #
 # Journey (single launch, gates recorded PASS/FAIL honestly;
 # infrastructure failures throw):
@@ -34,10 +35,16 @@
 #   row + inner folder row (count 1 + totals), rendering total 3,
 #   breadcrumb Home/sub chips; breadcrumb Home -> root leg again;
 #   Thumbnail view: folder tile visible (badge count + caption,
-#   screenshot); back to Files: folderSizeDesc order (sub before
-#   A: folder count key 2 vs files' -Infinity key, descending);
+#   screenshot); back to Files: ACTUAL dropdown selection of
+#   folderSizeDesc (sub before A by Cy: folder count key 2 vs
+#   files' -Infinity key, descending), then folderSizeAsc
+#   contrast flip (A before sub by Cy); rows must stack
+#   vertically full-width (layout gate: dy ~30px row height,
+#   left-aligned; UP row Cy smallest inside sub);
 #   showFolders OFF (toolbar toggle): flat list (all 3 files, no
-#   folder rows). Clean X exit; disk re-read of the copy .vha2:
+#   folder rows); Filmstrip regression leg (same flex-column
+#   container branch: titles stacked dy ~185px). Clean X exit;
+#   disk re-read of the copy .vha2:
 #   no element with cleanName '*FOLDER*' persisted; guarded
 #   original SHAs asserted before/after.
 # Originals guarded: the guarded hub (Downloads\visual-check2 when
@@ -61,6 +68,9 @@ $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
 $BtnThumb    = JP @(0x30B5,0x30E0,0x30CD,0x30A4,0x30EB)
 $BtnFiles    = JP @(0x30C6,0x30AD,0x30B9,0x30C8,0x8868,0x793A)
+$BtnFilmstrip = JP @(0x30D5,0x30A3,0x30EB,0x30E0,0x30B9,0x30C8,0x30EA,0x30C3,0x30D7)
+$SortFolderAscLabel  = JP @(0x52D5,0x753B,0x6570,0x20,0x25B2)
+$SortFolderDescLabel = JP @(0x52D5,0x753B,0x6570,0x20,0x25BC)
 $GlyphUp     = JP @(0x2303)
 $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
 $MidDot      = [string][char]0xB7
@@ -555,6 +565,96 @@ function Get-SortOptionLabels {
     } catch { return $null }
 }
 
+function Send-SelectKeys([int]$downs) {
+    [System.Windows.Forms.SendKeys]::SendWait('{HOME}')
+    Start-Sleep -Milliseconds 250
+    for ($i = 0; $i -lt $downs; $i++) {
+        [System.Windows.Forms.SendKeys]::SendWait('{DOWN}')
+        Start-Sleep -Milliseconds 300
+    }
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Start-Sleep -Milliseconds 700
+}
+function Select-SortOptionByLabel([string]$label, [string]$setting) {
+    # ACTUAL dropdown selection (task15 multi-strategy precedent):
+    # P1 expand popup + SelectionItem.Select (else click) on the
+    # ListItem with the exact label; P2 combo ValuePattern
+    # SetValue(setting); P3 focus + HOME/DOWNxidx/ENTER using the
+    # observed popup label index. Success is verified by the
+    # persisted appState.currentSort on the settings COPY disk
+    # file (polled), never assumed.
+    $tried = @()
+    $labels = @()
+    $combo = Find-SortCombo
+    if ($null -eq $combo) { return "combo-not-found label=[$label] setting=$setting" }
+    try {
+        $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+        Start-Sleep -Milliseconds 1000
+        $foundItem = $null
+        foreach ($it in (Get-ElementsByType (Get-Root) 'ControlType.ListItem')) {
+            try {
+                $labels += "$($it.Current.Name)"
+                if ($it.Current.Name -eq $label) { $foundItem = $it }
+            } catch {}
+        }
+        if ($null -eq $foundItem) {
+            $rootEl = [System.Windows.Automation.AutomationElement]::RootElement
+            $children = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+            foreach ($win in $children) {
+                try {
+                    if ([IntPtr]$win.Current.NativeWindowHandle -eq $script:Hwnd) { continue }
+                    if ($null -ne $script:CurProc -and $win.Current.ProcessId -ne $script:CurProc.Id) { continue }
+                    foreach ($it in (Get-ElementsByType $win 'ControlType.ListItem')) {
+                        try {
+                            $labels += "$($it.Current.Name)"
+                            if ($it.Current.Name -eq $label) { $foundItem = $it }
+                        } catch {}
+                    }
+                } catch {}
+            }
+        }
+        if ($labels.Count -ge 1) { $script:LastSortLabels = @($labels) }
+        if ($null -ne $foundItem) {
+            try {
+                $foundItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                $tried += 'expand-selectitem'
+            } catch {
+                $null = Click-ElementCenter $foundItem
+                $tried += 'expand-clickitem'
+            }
+            Start-Sleep -Milliseconds 800
+            if (Poll-FileCond 6 { (Get-CurrentSortSetting) -eq $setting }) {
+                return "how=popup tried=$($tried -join '|') label=[$label] setting=$setting labels=$($labels -join '|')"
+            }
+        } else { $tried += 'expand-noitem' }
+        try { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') } catch {}
+        Start-Sleep -Milliseconds 400
+    } catch { $tried += 'expand-err' }
+    try {
+        $combo = Find-SortCombo
+        $combo.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($setting)
+        Start-Sleep -Milliseconds 800
+        $tried += 'valuepattern'
+        if (Poll-FileCond 6 { (Get-CurrentSortSetting) -eq $setting }) {
+            return "how=valuepattern tried=$($tried -join '|') label=[$label] setting=$setting labels=$($labels -join '|')"
+        }
+    } catch { $tried += 'valuepattern-err' }
+    $idx = -1
+    if ($labels.Count -ge 1) { $idx = [array]::IndexOf([string[]]$labels, $label) }
+    if ($idx -lt 0) { return "all-failed tried=$($tried -join '|') label=[$label] setting=$setting labels=$($labels -join '|')" }
+    try {
+        $combo = Find-SortCombo
+        $combo.SetFocus()
+        Start-Sleep -Milliseconds 400
+        Send-SelectKeys $idx
+        $tried += "focus-keys(downs=$idx)"
+        if (Poll-FileCond 6 { (Get-CurrentSortSetting) -eq $setting }) {
+            return "how=focus-keys tried=$($tried -join '|') label=[$label] setting=$setting labels=$($labels -join '|')"
+        }
+    } catch { $tried += 'focus-keys-err' }
+    return "all-failed tried=$($tried -join '|') label=[$label] setting=$setting labels=$($labels -join '|')"
+}
+
 $pass = $false
 $corePass = $false
 $gateInputDirs = 'FAIL-DEAD'
@@ -564,7 +664,9 @@ $gateBreadcrumbHome = 'FAIL-DEAD'
 $gateThumbnail = 'FAIL-DEAD'
 $gateLayout = 'FAIL-DEAD'
 $gateSortDesc = 'FAIL-DEAD'
+$gateSortAsc = 'FAIL-DEAD'
 $gateFlat = 'FAIL-DEAD'
+$gateFilmstrip = 'FAIL-DEAD'
 $gateNoPersist = 'FAIL-DEAD'
 $gateGuards = 'FAIL-DEAD'
 $vcSettingsShaBefore = $null
@@ -614,7 +716,8 @@ try {
 
     # Fresh portable settings COPY (app never touches the original),
     # seeded script-side (COPY file only): showFolders=true,
-    # currentSort=folderSizeDesc (see header for rationale).
+    # sortOptionFolderSize=true (see header; currentSort is NOT
+    # seeded - the sort legs select via the actual dropdown).
     if (Test-Path $Portable) { Remove-Item $Portable -Recurse -Force }
     New-Item -ItemType Directory -Path $Portable | Out-Null
     Copy-Item $VcSettings $TestSettings
@@ -628,17 +731,20 @@ try {
     } else {
         $seedJson.buttonSettings.showFolders.toggled = $true
     }
-    if ($null -eq $seedJson.appState) {
-        $seedJson | Add-Member -NotePropertyName appState -NotePropertyValue ([pscustomobject]@{})
+    $sofProp = $seedJson.buttonSettings.PSObject.Properties['sortOptionFolderSize']
+    if ($null -eq $sofProp) {
+        $seedJson.buttonSettings | Add-Member -NotePropertyName sortOptionFolderSize -NotePropertyValue ([pscustomobject]@{ toggled = $true })
+    } else {
+        $seedJson.buttonSettings.sortOptionFolderSize.toggled = $true
     }
-    $seedJson.appState.currentSort = 'folderSizeDesc'
     $seedText = $seedJson | ConvertTo-Json -Depth 20
     [System.IO.File]::WriteAllText($TestSettings, $seedText, (New-Object System.Text.UTF8Encoding $false))
     $seedCheckSf = Get-SettingToggle $TestSettings 'showFolders'
+    $seedCheckSof = Get-SettingToggle $TestSettings 'sortOptionFolderSize'
     $seedCheckSort = Get-CurrentSortSetting
-    $note += "tempSettingsCopySeeded showFolders=$seedCheckSf currentSort=$seedCheckSort (COPY only; seededSha=$((Get-FileHash $TestSettings -Algorithm SHA256).Hash))"
+    $note += "tempSettingsCopySeeded showFolders=$seedCheckSf sortOptionFolderSize=$seedCheckSof startingCurrentSort=$seedCheckSort (COPY only; currentSort NOT seeded, sort legs use actual dropdown; seededSha=$((Get-FileHash $TestSettings -Algorithm SHA256).Hash))"
     if ($seedCheckSf -ne $true) { throw "settings COPY seeding failed: showFolders not true on disk" }
-    if ($seedCheckSort -ne 'folderSizeDesc') { throw "settings COPY seeding failed: currentSort not folderSizeDesc on disk" }
+    if ($seedCheckSof -ne $true) { throw "settings COPY seeding failed: sortOptionFolderSize not true on disk" }
     if (Test-Path $HubOut) { Remove-Item $HubOut -Recurse -Force }
     New-Item -ItemType Directory -Path $HubOut | Out-Null
     $note += "hubOutFresh=$HubOut hubPath=$HubPath"
@@ -730,7 +836,7 @@ try {
     $subDurLabel    = Format-LengthFolder ([double]$imgB.duration + [double]$imgAc.duration)
     $innerSizeLabel = Format-FileSizeMb ([long]$imgAc.fileSize)
     $innerDurLabel  = Format-LengthFolder ([double]$imgAc.duration)
-    $note += "expectations titleA=[$titleA] titleB=[$titleB] titleAc=[$titleAc] subTotals=size=[$subSizeLabel] dur=[$subDurLabel] innerTotals=size=[$innerSizeLabel] dur=[$innerDurLabel] seededSort=$(Get-CurrentSortSetting) seededShowFolders=$(Get-SettingToggle $TestSettings 'showFolders')"
+    $note += "expectations titleA=[$titleA] titleB=[$titleB] titleAc=[$titleAc] subTotals=size=[$subSizeLabel] dur=[$subDurLabel] innerTotals=size=[$innerSizeLabel] dur=[$innerDurLabel] startingSort=$(Get-CurrentSortSetting) seededShowFolders=$(Get-SettingToggle $TestSettings 'showFolders') seededSortOptionFolderSize=$(Get-SettingToggle $TestSettings 'sortOptionFolderSize')"
 
     # ================= Files view: ROOT leg =================
     # Toolbar button (text-view label); Ctrl+6 dispatches the same
@@ -756,24 +862,26 @@ try {
     try { Save-FullScreenshot (Shot 'task16-03-files-root.png') } catch {}
     $gateRoot = if ($rootLegOk -and ($rootCountText -eq 3)) { 'PASS' } else { 'FAIL' }
     Log-Gate 'files-root-leg' $gateRoot "Files view: A file row title=[$titleA] present=$($null -ne @(Find-TextExact $titleA)) + sub folder row count=[$subCount] totals size=[$subSizeLabel] dur=[$subDurLabel] in row band=[$rootBandDetail]; rendering=[$(Get-RenderingTextNow)] countText=[$rootCountText items] expected rendering total 2 / count 3 (screenshot task16-03-files-root.png)"
-    # Row-layout observation (recorded honestly): Angular Files rows
-    # stack vertically (one full-width 20px row per line). This build
-    # shrink-wraps each row and tiles them side-by-side in a single
-    # horizontal line (run-1 screenshots task16-03/04/07 + UIA rects:
-    # sub and A anchors share Cy within 2px while Cx differs by
-    # hundreds). Order gates below therefore assert left-to-right
-    # (Cx) order, and this layout gate records the deviation as FAIL
-    # for a fix wave (no app source changes in Task 4 scope).
+    # Row-layout gate (fix wave): Angular Files rows stack vertically,
+    # one full-width row per line at the 30px virtualizer row height.
+    # PASS requires (a) anchor dy >= 25 (approx the 30px row height,
+    # allowing text-center variance) AND (b) left-aligned anchors
+    # (|subX - aX| <= 48; the two row kinds have different leading
+    # spans - resolution vs marker+count - so exact X equality is
+    # not expected, but the pre-fix side-by-side tiling had dy~0
+    # and X differing by hundreds). Order gates below assert Cy
+    # (stacked) order as primary.
     $aAnchorR = @(Find-TextExact $titleA)
     $layoutStacked = $false
     $layoutDetail = 'anchors missing'
     if ($subAnchorR.Count -ge 1 -and $aAnchorR.Count -ge 1) {
         $dy = [Math]::Abs($aAnchorR[0].Cy - $subAnchorR[0].Cy)
-        $layoutStacked = ($dy -ge 20)
-        $layoutDetail = "subCy=$($subAnchorR[0].Cy) aCy=$($aAnchorR[0].Cy) dy=$dy subCx=$($subAnchorR[0].Cx) aCx=$($aAnchorR[0].Cx)"
+        $dxLeft = [Math]::Abs($subAnchorR[0].X - $aAnchorR[0].X)
+        $layoutStacked = ($dy -ge 25) -and ($dxLeft -le 48)
+        $layoutDetail = "subCy=$($subAnchorR[0].Cy) aCy=$($aAnchorR[0].Cy) dy=$dy subX=$($subAnchorR[0].X) aX=$($aAnchorR[0].X) dxLeft=$dxLeft subCx=$($subAnchorR[0].Cx) aCx=$($aAnchorR[0].Cx)"
     }
     $gateLayout = if ($layoutStacked) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'files-row-layout' $gateLayout "expected stacked vertical full-width rows (Angular file.component lines); observed $layoutDetail -> rows tile side-by-side shrink-wrapped in one horizontal line (screenshots task16-03-files-root.png, task16-04-files-sub.png, task16-07-files-sort-desc.png; UIA rects in notes). Semantic order gates assert Cx order accordingly."
+    Log-Gate 'files-row-layout' $gateLayout "expected stacked vertical full-width rows (dy >= 25 approx 30px row height AND left-aligned |dxLeft| <= 48); observed $layoutDetail (screenshots task16-03-files-root.png, task16-04-files-sub.png, task16-07-files-sort-desc.png; UIA rects in notes). Pre-fix defect was dy~0 with Cx hundreds apart (rows tiled side-by-side); order gates assert Cy-primary stacked order."
 
     # ================= Enter sub: UP + B + inner leg =================
     $subAnchor = @(Find-TextExact 'sub')
@@ -789,10 +897,9 @@ try {
         $tB = @(Find-TextExact $titleB)
         $tIn = @(Find-TextExact 'inner')
         if ($up.Count -lt 1 -or $tB.Count -lt 1 -or $tIn.Count -lt 1) { return $false }
-        # UP first in row order. Rows tile side-by-side in this build
-        # (see files-row-layout gate), so row order is left-to-right
-        # (Cx); all anchors share the Cy band.
-        if (-not ($up[0].Cx -lt $tB[0].Cx -and $up[0].Cx -lt $tIn[0].Cx)) { return $false }
+        # UP first in stacked row order (fix wave): Cy-primary -
+        # the UP row's Cy must be the smallest (above B and inner).
+        if (-not ($up[0].Cy -lt $tB[0].Cy -and $up[0].Cy -lt $tIn[0].Cy)) { return $false }
         $band = Get-RowBand $tIn[0]
         $hasCount = @($band | Where-Object { $_.Name -eq $innerCount }).Count -ge 1
         $hasSize = @($band | Where-Object { $_.Name -eq $innerSizeLabel }).Count -ge 1
@@ -807,7 +914,7 @@ try {
     if (-not $subLegOk) { $null = Dump-UIA 'files-sub-timeout' }
     try { Save-FullScreenshot (Shot 'task16-04-files-sub.png') } catch {}
     $gateSub = if ($subLegOk -and ($homeBtns.Count -ge 1) -and ($crumbSubBtns.Count -ge 1)) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'files-sub-leg' $gateSub "inside sub: UP row first in row order (glyph Cx=$(if($upA.Count-ge 1){$upA[0].Cx}else{'missing'}) < inner Cx=$(if($inA.Count-ge 1){$inA[0].Cx}else{'missing'}) and < B Cx=$(if($bA.Count-ge 1){$bA[0].Cx}else{'missing'}); all share Cy band - rows tile horizontally in this build, see files-row-layout gate) + B file row title=[$titleB] + inner folder row count=[$innerCount] totals size=[$innerSizeLabel] dur=[$innerDurLabel] band=[$innerBandDetail]; rendering=[$(Get-RenderingTextNow)] expected total 3; breadcrumb Home buttons=$($homeBtns.Count) sub chip buttons=$($crumbSubBtns.Count) (screenshot task16-04-files-sub.png)"
+    Log-Gate 'files-sub-leg' $gateSub "inside sub: UP row first in stacked row order, Cy-primary (glyph Cy=$(if($upA.Count-ge 1){$upA[0].Cy}else{'missing'}) < inner Cy=$(if($inA.Count-ge 1){$inA[0].Cy}else{'missing'}) and < B Cy=$(if($bA.Count-ge 1){$bA[0].Cy}else{'missing'}); Cx recorded for evidence up=$(if($upA.Count-ge 1){$upA[0].Cx}else{'missing'}) inner=$(if($inA.Count-ge 1){$inA[0].Cx}else{'missing'}) B=$(if($bA.Count-ge 1){$bA[0].Cx}else{'missing'})) + B file row title=[$titleB] + inner folder row count=[$innerCount] totals size=[$innerSizeLabel] dur=[$innerDurLabel] band=[$innerBandDetail]; rendering=[$(Get-RenderingTextNow)] expected total 3; breadcrumb Home buttons=$($homeBtns.Count) sub chip buttons=$($crumbSubBtns.Count) (screenshot task16-04-files-sub.png)"
 
     # ================= Breadcrumb Home returns to root =================
     $homeInvoked = Invoke-ButtonByName (Get-Root) 'Home'
@@ -843,12 +950,16 @@ try {
     $gateThumbnail = if ($thumbInvoked -and $thumbOk) { 'PASS' } else { 'FAIL' }
     Log-Gate 'thumbnail-folder-tile' $gateThumbnail "Thumbnail view invoked=$thumbInvoked; folder tile visible: sub caption present, count badge=[$subCount] present, duration-size captions=[$($capTexts -join '|')], rendering=[$(Get-RenderingTextNow)] expected total 2 (screenshot task16-06-thumbnail-folder.png)"
 
-    # ================= folderSizeDesc sort leg (Files, root) =================
+    # ================= folderSizeDesc via ACTUAL dropdown (Files, root) =================
     $filesInvoked2 = Invoke-ButtonByName (Get-Root) $BtnFiles
     $note += "filesViewInvoked2=$filesInvoked2"
     $sortLabelList = Get-SortOptionLabels
     $sortLabelText = if ($null -eq $sortLabelList) { '(labels-not-exposed)' } else { ($sortLabelList -join '|') }
-    $note += "sortPopupLabels=[$sortLabelText] currentSortDisk=$(Get-CurrentSortSetting)"
+    $note += "sortPopupLabels=[$sortLabelText] currentSortDiskBeforeSelect=$(Get-CurrentSortSetting)"
+    $sortLabelDescOk = ($null -ne $sortLabelList) -and (@($sortLabelList | Where-Object { $_ -eq $SortFolderDescLabel }).Count -ge 1)
+    $sortLabelAscOk = ($null -ne $sortLabelList) -and (@($sortLabelList | Where-Object { $_ -eq $SortFolderAscLabel }).Count -ge 1)
+    $descSelectHow = Select-SortOptionByLabel $SortFolderDescLabel 'folderSizeDesc'
+    $note += "folderSizeDescSelect=[$descSelectHow] currentSortDisk=$(Get-CurrentSortSetting)"
     $orderOk = $false
     $subCxSort = -1; $aCxSort = -1; $subCySort = -1; $aCySort = -1
     for ($i = 0; $i -lt 40 -and -not $orderOk; $i++) {
@@ -860,9 +971,9 @@ try {
                 $subCySort = $tSub[0].Cy; $aCySort = $tA[0].Cy
                 $band = Get-RowBand $tSub[0]
                 $hasCount = @($band | Where-Object { $_.Name -eq $subCount }).Count -ge 1
-                # Rows tile side-by-side in this build (files-row-
-                # layout gate), so folder-first order is Cx order.
-                if (($subCxSort -lt $aCxSort) -and $hasCount -and ((Get-GridTotalNow) -eq 2)) { $orderOk = $true }
+                # Stacked order (fix wave), Cy-primary: descending
+                # folder-size puts the sub folder row above A.
+                if (($subCySort -lt $aCySort) -and $hasCount -and ((Get-GridTotalNow) -eq 2)) { $orderOk = $true }
             }
         } catch {}
         if (-not $orderOk) { Start-Sleep -Milliseconds 500 }
@@ -870,9 +981,35 @@ try {
     if (-not $orderOk) { $null = Dump-UIA 'sort-desc-timeout' }
     try { Save-FullScreenshot (Shot 'task16-07-files-sort-desc.png') } catch {}
     $sortSettingOk = ((Get-CurrentSortSetting) -eq 'folderSizeDesc')
-    $sortLabelOk = ($null -ne $sortLabelList) -and (@($sortLabelList | Where-Object { $_ -eq 'folderSizeDesc' }).Count -ge 1)
-    $gateSortDesc = if ($filesInvoked2 -and $orderOk -and $sortSettingOk -and $sortLabelOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'foldersize-desc-order' $gateSortDesc "Files root order: sub Cx=$subCxSort < A Cx=$aCxSort (same Cy band $subCySort/$aCySort - rows tile horizontally in this build, see files-row-layout gate; folder count key=2 vs file -Infinity key, descending => folder first) ok=$orderOk; persisted currentSort=folderSizeDesc=$sortSettingOk (seeded in settings COPY before launch; this build has no dedicated folderSize dropdown entry - the appended current-mode label 'folderSizeDesc' in popup=$sortLabelOk labels=[$sortLabelText]); rendering=[$(Get-RenderingTextNow)] (screenshot task16-07-files-sort-desc.png)"
+    $gateSortDesc = if ($filesInvoked2 -and $orderOk -and $sortSettingOk -and $sortLabelDescOk) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'foldersize-desc-order' $gateSortDesc "Files root stacked order: sub Cy=$subCySort < A Cy=$aCySort (Cy-primary; folder count key=2 vs file -Infinity key, descending => folder first; Cx sub=$subCxSort A=$aCxSort recorded) ok=$orderOk; ACTUAL dropdown selection of [$SortFolderDescLabel] how=[$descSelectHow] popupLabelPresent=$sortLabelDescOk labels=[$sortLabelText]; persisted currentSort=folderSizeDesc=$sortSettingOk (selected in GUI, NOT seeded); rendering=[$(Get-RenderingTextNow)] (screenshot task16-07-files-sort-desc.png)"
+
+    # ================= folderSizeAsc contrast flip via ACTUAL dropdown =================
+    $ascSelectHow = Select-SortOptionByLabel $SortFolderAscLabel 'folderSizeAsc'
+    $note += "folderSizeAscSelect=[$ascSelectHow] currentSortDisk=$(Get-CurrentSortSetting)"
+    $ascOrderOk = $false
+    $subCyAsc = -1; $aCyAsc = -1; $subCxAsc = -1; $aCxAsc = -1
+    for ($i = 0; $i -lt 40 -and -not $ascOrderOk; $i++) {
+        try {
+            $tSub = @(Find-TextExact 'sub')
+            $tA = @(Find-TextExact $titleA)
+            if ($tSub.Count -ge 1 -and $tA.Count -ge 1) {
+                $subCxAsc = $tSub[0].Cx; $aCxAsc = $tA[0].Cx
+                $subCyAsc = $tSub[0].Cy; $aCyAsc = $tA[0].Cy
+                $band = Get-RowBand $tSub[0]
+                $hasCount = @($band | Where-Object { $_.Name -eq $subCount }).Count -ge 1
+                # Ascending flip vs the Desc leg: the file (-Infinity
+                # key) now sorts above the folder (count 2).
+                if (($aCyAsc -lt $subCyAsc) -and $hasCount -and ((Get-GridTotalNow) -eq 2)) { $ascOrderOk = $true }
+            }
+        } catch {}
+        if (-not $ascOrderOk) { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $ascOrderOk) { $null = Dump-UIA 'sort-asc-timeout' }
+    try { Save-FullScreenshot (Shot 'task16-08-files-sort-asc.png') } catch {}
+    $ascSettingOk = ((Get-CurrentSortSetting) -eq 'folderSizeAsc')
+    $gateSortAsc = if ($ascOrderOk -and $ascSettingOk -and $sortLabelAscOk) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'foldersize-asc-order' $gateSortAsc "Files root stacked order flipped vs Desc leg: A Cy=$aCyAsc < sub Cy=$subCyAsc (Cy-primary contrast; file -Infinity key ascending first, folder count key=2 second; Cx sub=$subCxAsc A=$aCxAsc recorded) ok=$ascOrderOk; ACTUAL dropdown selection of [$SortFolderAscLabel] how=[$ascSelectHow] popupLabelPresent=$sortLabelAscOk; persisted currentSort=folderSizeAsc=$ascSettingOk (selected in GUI, NOT seeded); rendering=[$(Get-RenderingTextNow)] (screenshot task16-08-files-sort-asc.png)"
 
     # ================= showFolders OFF: flat list =================
     $sfInvoked = Invoke-ButtonByName (Get-Root) 'showFolders'
@@ -888,9 +1025,39 @@ try {
     }
     $note += "flatOk=$flatOk rendering=[$(Get-RenderingTextNow)] subExactCount=$(@(Find-TextExact 'sub').Count) innerExactCount=$(@(Find-TextExact 'inner').Count)"
     if (-not $flatOk) { $null = Dump-UIA 'flat-timeout' }
-    try { Save-FullScreenshot (Shot 'task16-08-flat-no-folders.png') } catch {}
+    try { Save-FullScreenshot (Shot 'task16-09-flat-no-folders.png') } catch {}
     $gateFlat = if ($sfInvoked -and $sfDiskOff -and $flatOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'showfolders-off-flat' $gateFlat "toolbar showFolders toggle invoked=$sfInvoked persisted OFF on settings COPY=$sfDiskOff; flat list: titles A=[$titleA] B=[$titleB] A-copy=[$titleAc] all present, folder rows absent (sub exact=$(@(Find-TextExact 'sub').Count), inner exact=$(@(Find-TextExact 'inner').Count)); rendering=[$(Get-RenderingTextNow)] expected total 3 (screenshot task16-08-flat-no-folders.png)"
+    Log-Gate 'showfolders-off-flat' $gateFlat "toolbar showFolders toggle invoked=$sfInvoked persisted OFF on settings COPY=$sfDiskOff; flat list: titles A=[$titleA] B=[$titleB] A-copy=[$titleAc] all present, folder rows absent (sub exact=$(@(Find-TextExact 'sub').Count), inner exact=$(@(Find-TextExact 'inner').Count)); rendering=[$(Get-RenderingTextNow)] expected total 3 (screenshot task16-09-flat-no-folders.png)"
+
+    # ================= Filmstrip regression (same flex-column container) =================
+    $filmInvoked = Invoke-ButtonByName (Get-Root) $BtnFilmstrip
+    $note += "filmstripInvoked=$filmInvoked"
+    $filmOk = $false
+    $filmDy = -1; $filmDx = -1; $filmDetail = 'anchors missing'
+    for ($i = 0; $i -lt 40 -and -not $filmOk; $i++) {
+        try {
+            $anchors = @()
+            foreach ($tt in @($titleA, $titleB, $titleAc)) {
+                $m = @(Find-TextExact $tt)
+                if ($m.Count -ge 1) { $anchors += $m[0] }
+            }
+            if ($anchors.Count -eq 3 -and ((Get-GridTotalNow) -eq 3)) {
+                $sortedFilm = @($anchors | Sort-Object Cy)
+                $filmDy = $sortedFilm[1].Cy - $sortedFilm[0].Cy
+                $filmDx = [Math]::Abs($sortedFilm[1].X - $sortedFilm[0].X)
+                $filmDetail = "top1=[$($sortedFilm[0].Name)]@$($sortedFilm[0].Cx),$($sortedFilm[0].Cy) top2=[$($sortedFilm[1].Name)]@$($sortedFilm[1].Cx),$($sortedFilm[1].Cy) dy=$filmDy dxLeft=$filmDx thirdCy=$($sortedFilm[2].Cy)"
+                # Stacked at the 185px virtualizer row height (allow
+                # text-center variance): dy >= 150, left-aligned.
+                if (($filmDy -ge 150) -and ($filmDx -le 48)) { $filmOk = $true }
+            }
+        } catch {}
+        if (-not $filmOk) { Start-Sleep -Milliseconds 500 }
+    }
+    $note += "filmstripOk=$filmOk rendering=[$(Get-RenderingTextNow)] $filmDetail"
+    if (-not $filmOk) { $null = Dump-UIA 'filmstrip-timeout' }
+    try { Save-FullScreenshot (Shot 'task16-10-filmstrip-stacked.png') } catch {}
+    $gateFilmstrip = if ($filmInvoked -and $filmOk) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'filmstrip-stacked-rows' $gateFilmstrip "Filmstrip view invoked=$filmInvoked shares the Filmstrip|Files flex-column container branch; all 3 titles stacked (dy >= 150 approx 185px row height AND |dxLeft| <= 48): $filmDetail ok=$filmOk; rendering=[$(Get-RenderingTextNow)] expected total 3 (screenshot task16-10-filmstrip-stacked.png)"
 
     # ================= Clean close =================
     [void](Clean-Close 'launch1')
@@ -918,7 +1085,7 @@ try {
     $gateGuards = if ($guardOkNow) { 'PASS' } else { 'FAIL' }
     Log-Gate 'sha-guards' $gateGuards "guarded hub ($VcHub) SHA unchanged=$($vcHubShaAfter -eq $KnownHubSha); guarded settings SHA unchanged=$($vcSettingsShaAfter -eq $KnownSettingsSha) and == before=$($vcSettingsShaAfter -eq $vcSettingsShaBefore); spike listing 2 mp4s + SHAs unchanged=$spikeAfterOk"
 
-    $allGates = @($gateInputDirs,$gateRoot,$gateLayout,$gateSub,$gateBreadcrumbHome,$gateThumbnail,$gateSortDesc,$gateFlat,$gateNoPersist,$gateGuards)
+    $allGates = @($gateInputDirs,$gateRoot,$gateLayout,$gateSub,$gateBreadcrumbHome,$gateThumbnail,$gateSortDesc,$gateSortAsc,$gateFlat,$gateFilmstrip,$gateNoPersist,$gateGuards)
     $corePass = ($allGates -notcontains 'FAIL') -and ($allGates -notcontains 'FAIL-DEAD')
     $pass = $corePass
 } catch {
