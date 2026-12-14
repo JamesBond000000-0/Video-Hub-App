@@ -27,8 +27,10 @@
 #     copy of a dioxus-spike-videos mp4 from a flat temp source
 #     layout, thumbnails/filmstrips generate via the bundled ffmpeg
 #     beside the exe (asset files asserted in the copy hub's asset
-#     folder), and the face settings screen shows provider info
-#     without a failed-provider ORT attempt. The APPDATA settings
+#     folder), and the face settings screen shows PRE-SCAN
+#     provider info without a failed-provider ORT attempt (ORT
+#     provider resolution itself is explicitly uncovered: no scan
+#     is run and no model packs are placed). The APPDATA settings
 #     (%APPDATA%\video-hub-app-2\settings.json) SHA must be
 #     unchanged across the leg.
 # (b) Cold open: close; relaunch the payload exe with argv = a
@@ -49,12 +51,15 @@
 #     B -> A + grid assert, same observables as (b)). Launch a
 #     second exe with NO argument => it exits 0, the first process
 #     is unaffected, and the pointer still names hub A.
-# (d) Window state: record the window rect (Win32 GetWindowRect
-#     plus GetClientRect), move+resize via SetWindowPos, clean
-#     close (the close handler persists window-state.json beside
-#     settings.json), relaunch => outer rect restored within 4px
-#     per edge. A maximized round-trip is attempted as a non-core
-#     observation (recorded whatever happens).
+# (d) Window state (fix-wave extended): record outer rect
+#     (GetWindowRect) AND client screen rect (GetClientRect +
+#     ClientToScreen), move+resize via SetWindowPos, clean close
+#     (the close handler persists window-state.json beside
+#     settings.json), relaunch => all four edges of BOTH rects
+#     restored within 4px. Two further UNTOUCHED close->relaunch
+#     trips must hold the same ≤4px (no compounding drift). A
+#     maximized round-trip is a core gate: IsZoomed before/after
+#     plus outer+client edges within 4px.
 # (e) Installer: if makensis is on PATH, build
 #     VideoHubApp3-Setup.exe, silent-install to a temp target,
 #     assert exe+sidecars present, read the HKCU ProgID
@@ -134,6 +139,7 @@ public static class Win32T21 {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT21 rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT21 rect);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref RECT21 rect);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -188,6 +194,21 @@ function Get-ClientSizeStr {
     $r = New-Object RECT21
     if ($script:Hwnd -ne [IntPtr]::Zero) { [void][Win32T21]::GetClientRect($script:Hwnd, [ref]$r) }
     return "$($r.Right-$r.Left)x$($r.Bottom-$r.Top) (rect=$($r.Left),$($r.Top)-$($r.Right),$($r.Bottom))"
+}
+function Get-ClientScreenRectObj {
+    # Client rect in screen coordinates: GetClientRect gives the
+    # size (origin 0,0); ClientToScreen on a RECT21 converts its
+    # first two fields (Left,Top) as the POINT. Right/Bottom are
+    # recomputed from the converted origin + size.
+    $c = New-Object RECT21
+    if ($script:Hwnd -ne [IntPtr]::Zero) { [void][Win32T21]::GetClientRect($script:Hwnd, [ref]$c) }
+    $p = New-Object RECT21
+    $p.Left = $c.Left; $p.Top = $c.Top
+    if ($script:Hwnd -ne [IntPtr]::Zero) { [void][Win32T21]::ClientToScreen($script:Hwnd, [ref]$p) }
+    return [PSCustomObject]@{ Left = $p.Left; Top = $p.Top; Right = $p.Left + ($c.Right - $c.Left); Bottom = $p.Top + ($c.Bottom - $c.Top) }
+}
+function Rect-Diffs($a, $b) {
+    return @{ L = [Math]::Abs($a.Left - $b.Left); T = [Math]::Abs($a.Top - $b.Top); R = [Math]::Abs($a.Right - $b.Right); B = [Math]::Abs($a.Bottom - $b.Bottom) }
 }
 function Get-Root {
     if ($script:Hwnd -eq [IntPtr]::Zero) { return $null }
@@ -750,7 +771,7 @@ try {
     $note += "legA face providerText=[$providerText] scroll=$scrollHow providerLines=[$(($providerLines | Select-Object -First 8) -join ' | ')] failedAttempts=[$(($attemptFails | Select-Object -First 5) -join ' | ')] crossLines=[$(($crossLines | Select-Object -First 8) -join ' | ')] ortDllsBesideExe=$(@((Test-Path (Join-Path $PayloadDir 'onnxruntime.dll')), (Test-Path (Join-Path $PayloadDir 'onnxruntime_providers_shared.dll'))) -join '|')"
     $gateFace = ($null -ne $providerText) -and ($attemptFails.Count -eq 0)
     $gFace = if ($gateFace) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'a-face-provider' $gFace "settings face section provider text=[$providerText] (waited 60s; scrolled=$scrollHow); failed-provider attempt lines=$($attemptFails.Count) [$(($attemptFails | Select-Object -First 3) -join '|')]; ORT DLLs beside payload exe present=$(Test-Path (Join-Path $PayloadDir 'onnxruntime.dll'))/$(Test-Path (Join-Path $PayloadDir 'onnxruntime_providers_shared.dll')); all cross-mark lines recorded in notes; screenshot task21-a4-face-settings.png dump-a-face-settings.txt"
+    Log-Gate 'a-face-provider-prescan-info' $gFace "PRE-SCAN info only: settings face section provider text=[$providerText] (waited 60s; scrolled=$scrollHow); failed-provider attempt lines=$($attemptFails.Count) [$(($attemptFails | Select-Object -First 3) -join '|')]; ORT DLLs beside payload exe present=$(Test-Path (Join-Path $PayloadDir 'onnxruntime.dll'))/$(Test-Path (Join-Path $PayloadDir 'onnxruntime_providers_shared.dll')); ORT provider RESOLUTION explicitly uncovered (no scan run, no model packs placed — effective provider never resolved); all cross-mark lines recorded in notes; screenshot task21-a4-face-settings.png dump-a-face-settings.txt"
     $root = Get-Root
     if (-not (Invoke-ButtonByName $root $BtnHome)) { throw "home button not invoked after face check (leg a)" }
     Start-Sleep -Milliseconds 1000
@@ -764,7 +785,7 @@ try {
     Log-Gate 'a-settings-locality' $gLocality "payload settings.json copy carries the UI change after clean close (dark=$($jAfterA.buttonSettings.darkMode.toggled) target=$targetDark; currentVhaFile=[$($jAfterA.appState.currentVhaFile)]); APPDATA settings SHA unchanged after leg a=$($appDataShaAfterA -eq $appDataShaBefore) ($appDataShaAfterA vs $appDataShaBefore); detection was by portable marker+seeded settings beside exe with PORTABLE_EXECUTABLE_DIR unset"
     $coreGates['a-settings-locality'] = if ($gateLocality) { 'PASS' } else { 'FAIL' }
     $coreGates['a-wizard-thumbnails'] = if ($gateWizard) { 'PASS' } else { 'FAIL' }
-    $coreGates['a-face-provider'] = if ($gateFace) { 'PASS' } else { 'FAIL' }
+    $coreGates['a-face-provider-prescan-info'] = if ($gateFace) { 'PASS' } else { 'FAIL' }
     $proc = $null
 
     # ---- Hub B fixture (built while no app runs) ----
@@ -856,7 +877,8 @@ try {
     Start-Sleep -Milliseconds 1500
     $rMove = Get-WindowRectSafe
     $clientMove = Get-ClientSizeStr
-    $note += "legD SetWindowPos target=$tx,$ty ${tw}x${th} ok=$setOk rectAfterMove=$(Rect-Str $rMove) clientAfterMove=$clientMove zoomed=$([Win32T21]::IsZoomed($script:Hwnd))"
+    $clientMoveScr = Get-ClientScreenRectObj
+    $note += "legD SetWindowPos target=$tx,$ty ${tw}x${th} ok=$setOk rectAfterMove=$(Rect-Str $rMove) clientAfterMove=$clientMove clientScreenAfterMove=$($clientMoveScr.Left),$($clientMoveScr.Top)-$($clientMoveScr.Right),$($clientMoveScr.Bottom) zoomed=$([Win32T21]::IsZoomed($script:Hwnd))"
     try { Save-FullScreenshot (Shot 'task21-d1-moved.png') } catch {}
     $null = Clean-Close 'leg-d1'
     $proc = $null
@@ -867,41 +889,76 @@ try {
     $proc = $ld2.Proc
     $rBack = Wait-RectStable 12
     $clientBack = Get-ClientSizeStr
-    $note += "legD rectRestored=$(Rect-Str $rBack) clientRestored=$clientBack zoomed=$([Win32T21]::IsZoomed($script:Hwnd))"
+    $clientBackScr = Get-ClientScreenRectObj
+    $note += "legD rectRestored=$(Rect-Str $rBack) clientRestored=$clientBack clientScreenRestored=$($clientBackScr.Left),$($clientBackScr.Top)-$($clientBackScr.Right),$($clientBackScr.Bottom) zoomed=$([Win32T21]::IsZoomed($script:Hwnd))"
     try { Save-FullScreenshot (Shot 'task21-d2-restored.png') } catch {}
-    $dL = [Math]::Abs($rBack.Left - $rMove.Left); $dT = [Math]::Abs($rBack.Top - $rMove.Top)
-    $dR = [Math]::Abs($rBack.Right - $rMove.Right); $dB = [Math]::Abs($rBack.Bottom - $rMove.Bottom)
-    $gateWindow = ($dL -le 4) -and ($dT -le 4) -and ($dR -le 4) -and ($dB -le 4) -and ($null -ne $sidecarJson)
+    $d1 = Rect-Diffs $rBack $rMove; $dc1 = Rect-Diffs $clientBackScr $clientMoveScr
+    $trip1Ok = ($d1.L -le 4) -and ($d1.T -le 4) -and ($d1.R -le 4) -and ($d1.B -le 4) -and ($dc1.L -le 4) -and ($dc1.T -le 4) -and ($dc1.R -le 4) -and ($dc1.B -le 4) -and ($null -ne $sidecarJson)
+    $note += "legD trip1 outerDiffs L=$($d1.L) T=$($d1.T) R=$($d1.R) B=$($d1.B) clientDiffs L=$($dc1.L) T=$($dc1.T) R=$($dc1.R) B=$($dc1.B) ok=$trip1Ok"
+    # Trip 2 (untouched): close without moving, relaunch, compare
+    # outer+client vs the trip-1 restored values.
+    $null = Clean-Close 'leg-d2'
+    $proc = $null
+    $note += "legD trip2 sidecar=$(if (Test-Path $Sidecar) { Get-Content $Sidecar -Raw } else { 'absent' })"
+    $ld4 = Launch-Payload @()
+    $proc = $ld4.Proc
+    $rTrip2 = Wait-RectStable 12
+    $clientTrip2Scr = Get-ClientScreenRectObj
+    $zoomTrip2 = [Win32T21]::IsZoomed($script:Hwnd)
+    $note += "legD trip2 rect=$(Rect-Str $rTrip2) clientScreen=$($clientTrip2Scr.Left),$($clientTrip2Scr.Top)-$($clientTrip2Scr.Right),$($clientTrip2Scr.Bottom) zoomed=$zoomTrip2"
+    try { Save-FullScreenshot (Shot 'task21-d2b-trip2-restored.png') } catch {}
+    $d2 = Rect-Diffs $rTrip2 $rBack; $dc2 = Rect-Diffs $clientTrip2Scr $clientBackScr
+    $trip2Ok = ($d2.L -le 4) -and ($d2.T -le 4) -and ($d2.R -le 4) -and ($d2.B -le 4) -and ($dc2.L -le 4) -and ($dc2.T -le 4) -and ($dc2.R -le 4) -and ($dc2.B -le 4) -and (-not $zoomTrip2)
+    $note += "legD trip2 outerDiffs L=$($d2.L) T=$($d2.T) R=$($d2.R) B=$($d2.B) clientDiffs L=$($dc2.L) T=$($dc2.T) R=$($dc2.R) B=$($dc2.B) ok=$trip2Ok"
+    # Trip 3 (untouched): same again vs trip-2 restored values.
+    $null = Clean-Close 'leg-d3'
+    $proc = $null
+    $note += "legD trip3 sidecar=$(if (Test-Path $Sidecar) { Get-Content $Sidecar -Raw } else { 'absent' })"
+    $ld5 = Launch-Payload @()
+    $proc = $ld5.Proc
+    $rTrip3 = Wait-RectStable 12
+    $clientTrip3Scr = Get-ClientScreenRectObj
+    $zoomTrip3 = [Win32T21]::IsZoomed($script:Hwnd)
+    $note += "legD trip3 rect=$(Rect-Str $rTrip3) clientScreen=$($clientTrip3Scr.Left),$($clientTrip3Scr.Top)-$($clientTrip3Scr.Right),$($clientTrip3Scr.Bottom) zoomed=$zoomTrip3"
+    try { Save-FullScreenshot (Shot 'task21-d2c-trip3-restored.png') } catch {}
+    $d3 = Rect-Diffs $rTrip3 $rTrip2; $dc3 = Rect-Diffs $clientTrip3Scr $clientTrip2Scr
+    $trip3Ok = ($d3.L -le 4) -and ($d3.T -le 4) -and ($d3.R -le 4) -and ($d3.B -le 4) -and ($dc3.L -le 4) -and ($dc3.T -le 4) -and ($dc3.R -le 4) -and ($dc3.B -le 4) -and (-not $zoomTrip3)
+    $note += "legD trip3 outerDiffs L=$($d3.L) T=$($d3.T) R=$($d3.R) B=$($d3.B) clientDiffs L=$($dc3.L) T=$($dc3.T) R=$($dc3.R) B=$($dc3.B) ok=$trip3Ok"
+    $gateWindow = $trip1Ok -and $trip2Ok -and $trip3Ok
     $gWindow = if ($gateWindow) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'd-window-state' $gWindow "SetWindowPos to $tx,$ty ${tw}x${th} -> rectAfterMove=$(Rect-Str $rMove) clientAfterMove=$clientMove; clean close persisted sidecar=$(if ($null -ne $sidecarJson) { $sidecarJson | ConvertTo-Json -Compress } else { 'ABSENT' }); relaunch rect=$(Rect-Str $rBack) clientRestored=$clientBack; per-edge diffs L=$dL T=$dT R=$dR B=$dB (tolerance 4px); rectLaunch was $(Rect-Str $rLaunch); screenshots task21-d1-moved.png task21-d2-restored.png"
+    Log-Gate 'd-window-state' $gWindow "trip1 SetWindowPos to $tx,$ty ${tw}x${th} -> rectAfterMove=$(Rect-Str $rMove) clientAfterMove=$clientMove clientScreenAfterMove=$($clientMoveScr.Left),$($clientMoveScr.Top)-$($clientMoveScr.Right),$($clientMoveScr.Bottom); clean close persisted sidecar=$(if ($null -ne $sidecarJson) { $sidecarJson | ConvertTo-Json -Compress } else { 'ABSENT' }); relaunch rect=$(Rect-Str $rBack) clientRestored=$clientBack clientScreenRestored=$($clientBackScr.Left),$($clientBackScr.Top)-$($clientBackScr.Right),$($clientBackScr.Bottom); trip1 outerDiffs L=$($d1.L) T=$($d1.T) R=$($d1.R) B=$($d1.B) clientDiffs L=$($dc1.L) T=$($dc1.T) R=$($dc1.R) B=$($dc1.B); trip2 untouched outerDiffs L=$($d2.L) T=$($d2.T) R=$($d2.R) B=$($d2.B) clientDiffs L=$($dc2.L) T=$($dc2.T) R=$($dc2.R) B=$($dc2.B) zoomed=$zoomTrip2; trip3 untouched outerDiffs L=$($d3.L) T=$($d3.T) R=$($d3.R) B=$($d3.B) clientDiffs L=$($dc3.L) T=$($dc3.T) R=$($dc3.R) B=$($dc3.B) zoomed=$zoomTrip3; all-edge tolerance 4px (outer AND client screen rects); rectLaunch was $(Rect-Str $rLaunch); screenshots task21-d1-moved.png task21-d2-restored.png task21-d2b-trip2-restored.png task21-d2c-trip3-restored.png"
     $coreGates['d-window-state'] = if ($gateWindow) { 'PASS' } else { 'FAIL' }
 
-    # Maximized round-trip (non-core observation).
+    # Maximized round-trip (core gate since the fix wave):
+    # IsZoomed before/after plus outer AND client edges ≤4px.
     $obsMaxDetail = ''
     try {
         [void][Win32T21]::ShowWindow($script:Hwnd, 3)
         Start-Sleep -Milliseconds 1500
         $rMax = Get-WindowRectSafe
+        $clientMaxScr = Get-ClientScreenRectObj
         $zoom1 = [Win32T21]::IsZoomed($script:Hwnd)
-        $obsMaxDetail += "maximized rect=$(Rect-Str $rMax) zoomed=$zoom1; "
+        $obsMaxDetail += "maximized rect=$(Rect-Str $rMax) clientScreen=$($clientMaxScr.Left),$($clientMaxScr.Top)-$($clientMaxScr.Right),$($clientMaxScr.Bottom) zoomed=$zoom1; "
         $null = Clean-Close 'leg-d-max1'
         $proc = $null
         $note += "legD-max sidecar=$(if (Test-Path $Sidecar) { Get-Content $Sidecar -Raw } else { 'absent' })"
         $ld3 = Launch-Payload @()
         $proc = $ld3.Proc
         $rMax2 = Wait-RectStable 12
+        $clientMax2Scr = Get-ClientScreenRectObj
         $zoom2 = [Win32T21]::IsZoomed($script:Hwnd)
-        $mL = [Math]::Abs($rMax2.Left - $rMax.Left); $mT = [Math]::Abs($rMax2.Top - $rMax.Top)
-        $mR = [Math]::Abs($rMax2.Right - $rMax.Right); $mB = [Math]::Abs($rMax2.Bottom - $rMax.Bottom)
-        $obsMaxDetail += "relaunched rect=$(Rect-Str $rMax2) zoomed=$zoom2 diffs L=$mL T=$mT R=$mR B=$mB"
-        $obsMax = $zoom1 -and $zoom2 -and ($mL -le 8) -and ($mT -le 8) -and ($mR -le 8) -and ($mB -le 8)
+        $dm = Rect-Diffs $rMax2 $rMax; $dcm = Rect-Diffs $clientMax2Scr $clientMaxScr
+        $obsMaxDetail += "relaunched rect=$(Rect-Str $rMax2) clientScreen=$($clientMax2Scr.Left),$($clientMax2Scr.Top)-$($clientMax2Scr.Right),$($clientMax2Scr.Bottom) zoomed=$zoom2 outerDiffs L=$($dm.L) T=$($dm.T) R=$($dm.R) B=$($dm.B) clientDiffs L=$($dcm.L) T=$($dcm.T) R=$($dcm.R) B=$($dcm.B)"
+        $obsMax = $zoom1 -and $zoom2 -and ($dm.L -le 4) -and ($dm.T -le 4) -and ($dm.R -le 4) -and ($dm.B -le 4) -and ($dcm.L -le 4) -and ($dcm.T -le 4) -and ($dcm.R -le 4) -and ($dcm.B -le 4)
         $gObsMax = if ($obsMax) { 'PASS' } else { 'FAIL' }
-        Log-Obs 'd-window-maximized' $gObsMax $obsMaxDetail
+        Log-Gate 'd-window-maximized' $gObsMax $obsMaxDetail
+        $coreGates['d-window-maximized'] = $gObsMax
         try { Save-FullScreenshot (Shot 'task21-d3-max-restored.png') } catch {}
         $null = Clean-Close 'leg-d-max2'
         $proc = $null
     } catch {
-        Log-Obs 'd-window-maximized' 'FAIL' "$obsMaxDetail exception=$($_)"
+        Log-Gate 'd-window-maximized' 'FAIL' "$obsMaxDetail exception=$($_)"
+        $coreGates['d-window-maximized'] = 'FAIL'
         # Leave no process behind if the failure left one running.
         if ($null -ne $script:CurProc) {
             try { $script:CurProc.Refresh(); if (-not $script:CurProc.HasExited) { Stop-Process -Id $script:CurProc.Id -Force -ErrorAction SilentlyContinue; $note += "legD-max cleanup kill pid=$($script:CurProc.Id) (non-clean, after obs failure)" } } catch {}
@@ -984,7 +1041,7 @@ try {
         $regStill = Test-Path 'HKCU:\Software\Classes\.vha2'
         $note += "legE inspection: $(($checks) -join '; ') registryVha2Present=$regStill (pre=$regPre)"
         $gateE = if ($inspOk) { 'PASS' } else { 'FAIL' }
-        Log-Gate 'e-installer-skip-env' $gateE "SKIP-ENV makensis absent on PATH and in common NSIS locations; NO install exercised. Script inspection of packaging/VideoHubApp.nsi: $(($checks) -join '; '); HKCU .vha2 registration present=$regStill (before=$regPre, untouched)"
+        Log-Gate 'e-installer-skip-env' $gateE "SKIP-ENV makensis absent on PATH and in common NSIS locations; NO install exercised. WAIVER (controller-recorded Phase 4 known gap): installer never exercised on this machine; NSIS script inspection-only. Script inspection of packaging/VideoHubApp.nsi: $(($checks) -join '; '); HKCU .vha2 registration present=$regStill (before=$regPre, untouched)"
         $coreGates['e-installer'] = $gateE
     }
 

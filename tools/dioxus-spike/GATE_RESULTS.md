@@ -2412,3 +2412,75 @@ exe 横に種付けする（複写側のみ `appState.currentVhaFile` を `""` �
 (d) の通常サイズ復元における高さ -25px の欠陥（保存は正確、
 復元側の問題、往復で累積）と、(e) の実インストール未検証
 （makensis 不在のため。検査による形式確認のみ）である。
+
+---
+
+## Fix wave (round 1) — leg (d) superseded: PASS
+
+The FAIL recorded above for leg (d) is superseded by this section
+(the original text is preserved verbatim). Fix commit series on
+`dioxus-migration-wip` after `e497cbe3`; evidence in
+`task21-out/` (rerun) and the Task 5 report's Fix Wave section.
+
+**Root cause (instrumented, `VHA_WINDOW_TRACE` env-gated trace +
+external Win32 measures, 2 heights × 2 positions):** the fork
+attaches its default menubar AFTER tao window creation
+(`muda::Menu::init_for_hwnd`), while tao's creation-time
+`AdjustWindowRectEx` never accounts for a menu (the fork never
+passes one to the builder). Trace stages: builder-request inner
+1262x728 → mount inner 1262x703 (menuPresent=true,
+menuHeight=25 at scale 1.25, settled identical) — the full −25px
+client-height loss occurs between creation and mount, outer rect
+unchanged; width/position exact. A second latent defect was
+found by the same trace: at builder-request time the process is
+still DPI-unaware (tao sets awareness only at EventLoop
+creation), so launch-time monitor queries returned virtualized
+1536x864 @ scale 1 instead of physical 1920x1080 @ 1.25 —
+clamping physical geometry against virtualized rects. The
+reported one-off first-restore Y offset did not reproduce at
+either probed geometry (top/client-origin exact pre- and
+post-fix); the extended gate below measures client edges on
+every trip regardless.
+
+**Fix (app-side only, no fork/core changes):** the sidecar now
+persists the canonical OUTER rect plus inner size, the
+creation-time frame delta (outer − inner − menubar height,
+menubar height measured live via `GetMenu` + `SM_CYMENU`, not a
+constant), and the capture scale factor. Restore requests
+builder inner = outer − frame (rescaled to the target monitor's
+scale), so tao creation reproduces the outer rect and the
+post-creation menubar loss lands back on the captured client
+rect. Clamping now uses OUTER dims against the work area
+(`rcWork`). `main` sets PER_MONITOR_AWARE_V2 before any monitor
+query so launch clamping runs in physical coordinates. Legacy
+five-field sidecars still load (outer := inner, frame := 0) and
+restore with the old derivation once, then upgrade on capture.
+
+**Rerun (full task21 on rebuilt payload, `SUMMARY pass=True`):**
+
+- (a) portable payload: PASS (settings locality live/after close,
+  wizard thumbnails). Face gate renamed/downgraded to
+  `a-face-provider-prescan-info`: pre-scan info only (provider
+  text present, zero failed attempts, ORT DLLs beside exe) —
+  ORT provider resolution explicitly uncovered (no scan run, no
+  model packs placed).
+- (b) cold open: PASS. (c) single instance: PASS.
+- (d) window state: PASS. Trip 1 (SetWindowPos 140,100 1280x800):
+  outer 140,100-1420,900 and client screen 149,163-1411,891
+  restored with **0px diff on all four edges of both rects**
+  (was B=25). Trip 2 and trip 3 (untouched close→relaunch): 0px
+  on all edges again (sidecar byte-stable; no compounding).
+  Maximized is now a core gate `d-window-maximized`: PASS —
+  IsZoomed true before/after, outer −9,−9-1929,1029 and client
+  0,54-1920,1020 restored at 0px.
+- (e) installer: PASS as SKIP-ENV (inspection only, makensis
+  absent; no tools installed). Controller waiver recorded:
+  **installer never exercised on this machine; NSIS script
+  inspection-only** — Phase 4 known gap.
+- Guards: PASS — guarded hub/settings SHAs and APPDATA settings
+  SHA unchanged, no APPDATA sidecar created, spike folder
+  listing/SHAs unchanged, zero leftover processes.
+
+Baselines after the fix: desktop tests 311 passed (306 + 5 new
+clamp/builder/legacy tests), workspace 65 passed / 2 ignored,
+exactly the 2 pre-existing warnings.
