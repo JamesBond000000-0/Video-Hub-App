@@ -985,3 +985,91 @@ gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1・2
 原本（保護対象）として使用した（スクリプトはDownloads側が
 存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
 する）。
+
+## Phase 3 スライス4完了記録（Statistics 画面、2026-12-14）
+
+統計画面（ソースフォルダ一覧、一般／抽出設定／動画の長さ／
+ファイルサイズの表）をDioxusデスクトップへ移植したスライスで
+ある（本記録はTask 2のGUI検証＋記録）。
+
+### GUI検証（Task 2）
+
+- **スクリプト**: `apps/vha-desktop/gate-regression/
+  task12-statistics.ps1`（再ビルドした `vha-desktop.exe` に
+  対して実行。ビルド時の空き容量は約44.6GB。証跡JSONL＋
+  スクリーンショット＋UIAダンプは
+  `apps/vha-desktop/gate-regression/task12-out/`、secretのため
+  コミット対象外）。確定runは `pass=true / corePass=true /
+  guardOk=true`（ただし下記のフォルダ数ゲート1件がFAIL）。
+- **フィクスチャの扱い**: `%TEMP%\opencode\visual-check2` の
+  freshなtempコピーに対してのみ実行。コピーの `.vha2` は
+  起動前にコピー上でのみ書き換え、`inputDirs` を
+  `C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos`
+  の1件のみにし（起動前に再読して文字列をassert）、アプリは
+  freshなtemp設定コピーに対して `PORTABLE_EXECUTABLE_DIR` で
+  起動。2件ハブは指定コピー2本のみからウィザードでfreshな
+  temp出力へ新規作成した。`Downloads\aniota` を指すハブは
+  一度も開いていない（guarded原本はTEMP側コピー。Downloads側
+  `visual-check2` は本環境に存在しない）。
+- **期待値の算出**: 期待値はハードコードせず、スクリプトが各
+  コピーのディスク上の `.vha2`（`durations`、`fileSizes`、
+  `numOfFolders`、`screenshotSettings`）から `statistics.rs`
+  と同じ丸め規則（長さはfolderフォーマッタ、サイズはWindows
+  MBフォーマッタ、平均は半分切り上げ丸め）でその都度計算した。
+  各行はUIAの1スナップショット内でラベルセルと値セルが同一行に
+  並ぶペアとして主張（count）し、見出し・ソースフォルダパス・
+  監視マーカーの有無、クリップ行の出し分けも検証した。
+- **コピー1（1件）**: 統計ナビ（`統計`）から画面を開き、一般
+  （フォルダ数1／ファイル数1）、抽出設定（`288px`、
+  fixedのため `5 per video`、`clipSnippets=0` のため
+  `do not extract` でクリップサイズ／長さ行は非表示）、
+  長さ（最短／最長／合計／平均がすべて単一値 `3 min`）、
+  サイズ（すべて `50 MB`）がスクリプト計算値と一致した。
+  スクリーンショット `task12-01-copy1-statistics.png` に
+  表が実際に描画されていることを確認した（新規の
+  `table > tr` rsx パターンの描画ゲートはPASS）。
+- **2件ハブ（ウィザード作成）**: ディスク上の `.vha2` から
+  計算した期待値は、長さ 最小180秒／最大411秒／合計591秒／
+  平均296秒（表示 `3 min`／`6 min`／`9 min`／`4 min`）、
+  サイズ 最小51291272／最大52518988／合計103810260／
+  平均51905130（表示 `49 MB`／`50 MB`／`99 MB`／`50 MB`）、
+  抽出設定は `288px`／`10 per video`／`do not extract`
+  （クリップ行なし）であり、これらはすべて画面と一致した。
+- **欠陥1件（フォルダ数、ウィザード作成直後）**: ウィザード
+  作成直後の統計画面では「フォルダ数」が **0** と表示された
+  （スクリプト期待値＝ディスク値 `1`。スクリーンショット
+  `task12-05-hub2-statistics.png`）。原因は、ウィザードの
+  テンプレートオブジェクトが `numOfFolders: 0`
+  （`crates/vha-core/src/handlers.rs` の `final_object`）の
+  ままシェルのインメモリハブとなり、ディスクへの保存時には
+  `hub::prepare_for_save` が再計算して1を書き込む一方、
+  `statistics.rs` が保存済みフィールドを優先するため0が
+  表示される、という不整合である。クローズしてハブを
+  ディスクから開き直した再起動レグでは **1** と正しく表示
+  され（スクリーンショット `task12-06-hub2-reopen-statistics.png`）、
+  全行が一致した。本タスクではアプリのコードは変更せず、
+  ゲート `hub2-folders-after-wizard` をFAILとして記録する
+  （修正はフォローアップ）。
+- **自動化側の反復**: 中間runの失敗はスクリプト側の要因
+  だった（`動画フォルダの場所:` 見出しの構築で末尾コロンが
+  落ちていた、診断用観測値の取得が誤った要素を拾っていた）。
+  アプリ側の残存問題は上記のフォルダ数1件のみである。
+  全runのJSONLは `task12-out/` に残置する。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml`
+  成功（Task 2で再ビルドしてから検証。警告は既存の2件のみ）。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の `portable/settings.json` も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜3
+と同様に `%TEMP%\opencode\visual-check2\gerrardon.vha2` を
+原本（保護対象）として使用した（スクリプトはDownloads側が
+存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
+する）。
