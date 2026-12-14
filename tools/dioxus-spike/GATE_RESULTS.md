@@ -1166,3 +1166,119 @@ gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜4
 原本（保護対象）として使用した（スクリプトはDownloads側が
 存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
 する）。
+
+## Phase 3 スライス6（ショートカット、2026-12-14）
+
+本章はグローバルショートカット配信（`app.rs` のroot dispatcher）と
+設定画面ショートカットエディタ（`settings.rs` のcapture）のGUI検証結果である。
+検証スクリプトは `apps/vha-desktop/gate-regression/task14-shortcuts.ps1`。
+フィクスチャハブコピー2個（原本 `.vha2`＋資産をコピーし、コピーの
+`inputDirs` のみ指定の `dioxus-spike-videos` へ書き換えて起動前にassert）と、
+原本 `settings.json` から作ったfreshなportable設定コピー
+（`PORTABLE_EXECUTABLE_DIR`）上で、1起動の旅程（途中で2個目のコピーハブを
+開くP6を含む）を実行した。最終run（3run目、JSONL最終行）は
+`pass=false / corePass=false / guardOk=true`。コア旅程のレグの大半はPASSしたが、
+Ctrl+Oで設定画面から戻るレグが全runでFAILした（P1参照）ためコアもFAILと記録する。
+アプリ側のFAILを発見したため、本タスクではアプリコードを修正していない
+（修正は後続のfix wave）。
+証跡JSONL・スクリーンショット・UIAダンプは
+`apps/vha-desktop/gate-regression/task14-out/` に未コミットで残置する。
+実行は3回のフルrun＋1回のミニプローブ（ビュー切替の対照）からなる。
+1〜2run目はスクリプト側の検出器バグ（後述）でビュー系ゲートが誤判定だったため、
+検出器を修正して3run目を最終runとした（全runのJSONLを残置）。
+
+### コア旅程の結果（最終run＋ミニプローブ対照）
+
+- ビュー切替 Ctrl+2→Ctrl+1：**PASS（ただし注記あり）**。判別器はビュー
+  ボタンの太字（bold比）である。タイル画像幅は判別器として無効だった
+  （フィルムストリップモードでもタイル画像は約288pxでサムネイルの約290pxと
+  ほぼ同じ［ボタンクリック対照で確認］ため、幅による判定は棄却した）。
+  Ctrl+2は、検索欄へのマウスクリックフォーカスから発火し、フィルムボタンの
+  bold比が0.1207→0.1675へ上昇してモードが切り替わったことを確認した
+  （最終runおよびミニプローブのスクリーンショット）。Ctrl+1での復帰は
+  ミニプローブで確認したが、最終runの1インスタンスでは切り替わらなかった
+  （bold比がピクセル同一のまま不変）。数字コードの配信の揺らぎとして
+  P2に併せて記録する。なお最終runのJSONLの `view-switch` ゲートは
+  タイル幅条件を含む緩い判定でPASSと出力されているが、上記の太字証跡と
+  ミニプローブ対照をもってPASSとする（判定ロジックの不備をここに明記する）。
+- Ctrl+Dのダークモード：**PASS**。設定コピーの `buttonSettings.darkMode.toggled` が
+  False→Trueへ永続化された（ディスク再読）。
+- Ctrl+Oの設定開閉：開く方は**PASS**（検索欄フォーカスからCtrl+Oで設定画面が
+  開く）。戻る方は**FAIL**（P1参照。クリックなしのCtrl+Oで戻れず、フォールバックの
+  Persons→Back to Homeで復帰した）。
+- 検索クエリとCtrl+0：**PASS**。クエリ `zzzqqq` でグリッドが `0..0 of 0` になり、
+  Ctrl+0で値が空に戻りグリッドが `0..1 of 1` へ復帰した（ズーム倍率の変化なし）。
+- エディタでの再バインド：**PASS**。`darkMode` チップをクリックして `e` を押すと、
+  設定コピーの `shortcuts` に即座に `e→darkMode` が入り `d` エントリが消えた
+  （25件中1件移動、他は保持）。
+- Ctrl+E発火／Ctrl+D inert：**PASS**。再バインド後、Ctrl+Eでダークが反転し、
+  Ctrl+Dでは反転しなかった。
+- `q` 再バインド拒否：**PASS**。チップをarmedして `q` を押しても
+  `e→darkMode`・`q→quit` が不変だった。
+- 同一キー（`e`）での削除：**PASS**。チップをarmedして `e` を押すと
+  `darkMode` のバインディングが完全に消えた（24件）。
+- Ctrl+W（最後に実行）：**PASS**。veto経路で終了（exitCode 0、25秒以内）。
+  終了後の設定コピーには完全な `shortcuts` オブジェクト（24件、
+  `q`/`w→quit` と `0→clearAllFilters` を含み、`darkMode` は無い）が残った。
+
+### プローブ P1〜P6（Task 2/3レビューからの必須プローブ）
+
+- **P1 フォーカス保持：FAIL**。検索欄にフォーカスした状態からCtrl+Oで設定画面は
+  開くが、その後クリックせずにCtrl+Dを押してもダークは反転せず、Ctrl+Oでも
+  戻れなかった（全runで再現）。画面切替後にフォーカスがPane/Documentへ落ちて
+  root handlerへ届かないことをUIAダンプで確認した（Task 2レビュー懸念#1の
+  実証）。スクリーンショット `task14-06/07/08` 参照。
+- **P2 prevent_default／WebView2アクセラレータ：FAIL（一部PASS）**。
+  ズーム副作用は無かった：Ctrl+0〜7の系列を通じて検索欄の幅が544pxで安定し、
+  Ctrl+0のクリアも正常だった。一方、数字コードのアクション発火は不揃いだった：
+  Ctrl+2／Ctrl+1の太字切り替わりは観測したが（上記）、最終runのCtrl+1の
+  1インスタンスでは切り替わらず、**Ctrl+7（クリップ表示）は3runすべてで
+  発火が観測できなかった**（太字が切り替わらなかった）。Ctrl+3〜6は
+  dispatcher上no-op腕であるため不発でも設計どおり。なお最終run JSONLの
+  `p2-prevent-default` ゲートは `ctrl7Ok` を判定条件に含めずPASSと出力して
+  いるが、本章ではCtrl+7未発火をもってP2をFAILと訂正する。
+- **P3 capture漏れ：FAIL**。`toggleSettings` チップをarmed（青ハイライト確認）
+  してCtrl+Dを押すと、キャプチャ側でbindされず（ディスクを300ms間隔で10回
+  監視しても `d→toggleSettings` は一度も現れなかった）、ダークモードが反転し、
+  チップはarmedのままだった（スクリーンショット `task14-13`）。単独文字キー
+  （`e`/`q`/`d`）ではキャプチャが正しくbind／拒否されるのに対し、
+  Ctrl修飾のキーだけroot dispatcherが処理してしまう。機構
+  （section handler未到達か、`stop_propagation` 無効＋陳腐化上書きか）は
+  本プローブでは分離できていない。
+- **P4 Space／Enter：FAIL-space／FAIL-enter（予測バグ再現）**。
+  `darkMode` チップをarmedしてSpace（およびEnter）を押してもキャプチャは
+  終了せず、ハイライト（青）がarmed時と同じ強さ（B−R=156）のまま残り、
+  続けて押した文字キー `e` が実際にbindした（`d→e` へ移動）。すなわち
+  Space／Enterではcaptureが終わらない。対照としてEscでのdisarmも
+  同様に失敗した（ハイライトが残存）ため、機構（ボタン活性化による
+  再armか、非文字キーでhandlerへ届かないか）は分離できていないが、
+  「Space／Enterでcaptureが終わらない」機能的事実は確認した。
+  修正（`prevent_default` 等）は後続のfix waveに委ねる。
+- **P5 フォーカス脱出：FAIL（文字は黙って失われる）**。
+  `darkMode` チップをarmedした後、非フォーカス要素である見出し
+  「キーボードショートカット」をクリックして `e` を押したが、ディスクは
+  不変（`darkMode` は `d` のまま）で、capture handlerに届かなかった。
+- **P6 ハブを開く際のクエリ保持：INFO-PERSISTS（情報提供）**。
+  クエリ `zzzqqq` を設定してグリッドを0件にした状態で、ヘッダー経路から
+  2個目のフィクスチャハブコピーを開くと、検索値がそのまま残り
+  グリッドも `0..0 of 0` のままだった（App所有のSignalにリフトされたため、
+  ハブ切替でもクエリは保持される）。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml`
+  成功（検証前に再ビルド。警告は既存の2件のみ。空き容量は約44GB）。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の `portable/settings.json` も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜5
+と同様に `%TEMP%\opencode\visual-check2\gerrardon.vha2` を
+原本（保護対象）として使用した（スクリプトはDownloads側が
+存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
+する）。指定動画フォルダ（`dioxus-spike-videos`）の一覧も前後で
+mp4ちょうど2件のまま不変だった。
