@@ -1832,7 +1832,7 @@ Task 3（本コミット: GUI検証＋記録）のビルドで検証した。ス
   画面外 heart のフィルタ除外、Ensure のホイール往復振動
   （heart+title 同時可視条件が粗いホイールで収束しないため point-mode に変更）、
   詳細見出し「詳細」のコードポイント誤り（U+8A30→U+8A73）。
-- 4run目には誤狙いの Ctrl+Shift+click で `defaultScreen=6` が記録されたが、
+- 3run目には誤狙いの Ctrl+Shift+click で `defaultScreen=6` が記録されたが、
   実際のクリック座標が column 2 を指しておりアプリ挙動は座標どおりで
   正常だった（最終runでは狙いどおり 5 を確認）。
 

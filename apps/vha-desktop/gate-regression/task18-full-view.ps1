@@ -503,7 +503,7 @@ function Launch-App {
     # 125% scaling a 140px CSS strip row is 175 physical px. The
     # script process is DPI-unaware (Graphics.FromHwnd reports
     # 96; a screenshot taken before the app is foreground also
-    # carries 96 -- run 4), so measure AFTER maximize/foreground
+    # carries 96 -- run 5), so measure AFTER maximize/foreground
     # from a screenshot bitmap's DPI metadata (120 here), with
     # GetDpiForSystem as an independent cross-check.
     $dpiSys = -1; $dpiPng = -1; $dpiGfx = -1
