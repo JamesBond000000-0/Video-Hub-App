@@ -5,7 +5,7 @@
 //! `close_state::save_settings_edit` (merge into the loaded settings
 //! Value, core `settings::save`, snapshot+Signal update only on
 //! success), so untouched settings keys (the ~97 other
-//! buttonSettings toggles, shortcuts, remoteSettings,
+//! buttonSettings toggles, remoteSettings,
 //! vhaFileHistory, face/photo blocks, resetSettings) survive
 //! verbatim. Those deferred blocks are intentionally not edited
 //! here; their keys are preserved untouched.
@@ -37,8 +37,21 @@
 //! `photo settings not saved: {error}`. Toggling does not rescan:
 //! it applies from the next import (Angular parity).
 //!
-//! Deferred with reasons (recorded): shortcuts editing (no MVP
-//! consumer), remote server settings,
+//! Keyboard shortcuts ARE included (Phase 3 Slice 6, Task 3):
+//! the editor section lists the 23 editable actions in
+//! `shortcuts::ACTION_DISPLAY_ORDER` with their current keys
+//! (`-` when unbound; `quit` as two disabled rows `w`/`q`).
+//! Clicking a chip arms capture for that action; the section's
+//! own keydown handler (an ancestor of the focused chip, so it
+//! consumes the keypress before the App root dispatcher — and
+//! stops propagation) ends capture on ANY key: a valid
+//! `[0-9a-z]` key (not `q`/`w`) applies through
+//! `shortcuts::set_key_binding` and saves immediately via the
+//! commit pattern below (a same-key press removes, per the
+//! helper); any other key (Esc, uppercase, symbol, `q`/`w`)
+//! changes nothing. Disabled while the startup load failed.
+//!
+//! Deferred with reasons (recorded): remote server settings,
 //! resetSettings, vhaFileHistory editing, and applying the selected
 //! language's translations (Phase 3 i18n; the dropdown only persists
 //! `appState.language`). Watch toggles ARE included: they reuse core
@@ -207,6 +220,81 @@ pub(crate) fn set_tag_toggle_value(settings: &mut Value, key: &str, on: bool) {
         .as_object_mut()
         .expect("object ensured above")
         .insert("toggled".to_string(), Value::Bool(on));
+}
+
+/// Japanese label for one shortcut action (`i18n/ja.json`
+/// `SHORTCUTS` strings — every display-order action plus `quit`
+/// has one, so no English fallback is needed). Unknown actions
+/// (never passed by the editor) fall back to a generic label.
+pub(crate) fn shortcut_action_label(action: &str) -> &'static str {
+    match action {
+        "showThumbnails" => "サムネイル表示",
+        "showFilmstrip" => "フィルム表示",
+        "showFullView" => "全表示",
+        "showDetails" => "詳細表示",
+        "showDetails2" => "詳細表示（2列）",
+        "showFiles" => "テキスト表示",
+        "showClips" => "動画プレビュー表示",
+        "focusOnFile" => "ファイル検索",
+        "focusOnMagic" => "Magic検索",
+        "fuzzySearch" => "あいまい検索",
+        "makeSmaller" => "サムネイルを縮小",
+        "makeLarger" => "サムネイルを拡大",
+        "shuffleGalleryNow" => "表示結果をシャッフル",
+        "toggleSettings" => "環境設定を表示",
+        "hideSidebar" => "サイドバーを隠す",
+        "clearAllFilters" => "すべてのフィルターをクリアする",
+        "showTagTray" => "タグトレイを表示",
+        "showAutoTags" => "自動タグを表示",
+        "showMoreInfo" => "ファイル名／解像度／長さを表示",
+        "compactView" => "コンパクト表示",
+        "toggleMinimalMode" => "キオスク／最小モード（すべてのパネルを非表示）",
+        "darkMode" => "ダークモード／ライトモード",
+        "startWizard" => "ウィザードを表示",
+        "quit" => "アプリケーションを終了",
+        _ => "ショートカット",
+    }
+}
+
+/// The key currently bound to `action` in an effective shortcuts
+/// map, if any. A hand-edited map could bind one action to
+/// several keys; the choice here is deterministic (smallest key)
+/// rather than hash-order dependent. The forced `"0"` entry of
+/// [`crate::shortcuts::shortcuts_map`] shows `clearAllFilters`
+/// as bound to `0` even when absent on disk — matching dispatch.
+pub(crate) fn shortcut_key_for_action(
+    map: &std::collections::HashMap<String, String>,
+    action: &str,
+) -> Option<String> {
+    map.iter()
+        .filter(|(_, bound)| bound.as_str() == action)
+        .map(|(key, _)| key)
+        .min()
+        .cloned()
+}
+
+/// Editor rows: every editable action in display order with its
+/// current key (`None` = unbound, rendered `-`). `quit` is
+/// excluded (the editor renders it as two disabled rows).
+pub(crate) fn shortcut_rows(settings: &Value) -> Vec<(&'static str, Option<String>)> {
+    let map = crate::shortcuts::shortcuts_map(settings);
+    crate::shortcuts::ACTION_DISPLAY_ORDER
+        .iter()
+        .map(|action| (*action, shortcut_key_for_action(&map, action)))
+        .collect()
+}
+
+/// The key text a capture keydown contributes: character keys
+/// pass their text through (validity — single `[0-9a-z]`, not
+/// `q`/`w` — is the `set_key_binding` helper's call, so an
+/// uppercase/symbol/q/w press reaches it and is rejected there);
+/// every non-character key (Esc, arrows, Enter, …) contributes
+/// nothing. Either way the section handler ends the capture.
+pub(crate) fn shortcut_capture_key(key: &Key) -> Option<String> {
+    match key {
+        Key::Character(text) => Some(text.clone()),
+        _ => None,
+    }
 }
 
 /// Clustering-threshold clamp/round (Angular `changeFaceThreshold`):
@@ -721,6 +809,42 @@ fn commit_tag_toggle(
     }
 }
 
+/// Commit one shortcut rebinding (Phase 3 Slice 6, Task 3):
+/// the same save-on-change shape as [`commit_tag_toggle`]
+/// (`shortcuts::set_key_binding` through `save_settings_edit`,
+/// settings Signal mirrored only on success — a failed save
+/// leaves the row showing the last-saved key). The helper
+/// rejects invalid keys and `q`/`w` without mutating, and
+/// `save_settings_edit` skips the write when nothing changed,
+/// so an invalid captured key is a silent no-op. BINDING
+/// (Task 2 review carry-forward): only actions from
+/// `ACTION_DISPLAY_ORDER` may ever reach `set_key_binding` —
+/// never `"quit"` (that would delete the `q`/`w` bindings);
+/// the guard below enforces it even if a future caller slips.
+fn commit_shortcut_binding(
+    snapshot: &SharedSnapshot,
+    state: &SharedState,
+    settings: &mut Signal<Value>,
+    error_dialog: &mut Signal<Option<ErrorDialog>>,
+    status_note: &mut Signal<String>,
+    key: &str,
+    action: &str,
+) {
+    if !crate::shortcuts::ACTION_DISPLAY_ORDER.contains(&action) {
+        return;
+    }
+    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
+        crate::shortcuts::set_key_binding(s, key, action);
+    }) {
+        Ok(merged) => {
+            if *settings.read() != merged {
+                settings.set(merged);
+            }
+        }
+        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
+    }
+}
+
 /// Commit one face-settings edit (whole-object patch flow):
 /// build `with_face_defaults(current core settings)` with `key`
 /// replaced, send it to core `face_settings_updated` FIRST, then
@@ -984,6 +1108,18 @@ pub fn SettingsView(
     let photo_now = with_photo_defaults(&state.0.photo_settings().unwrap_or(Value::Null));
     let photo_enabled_now = photo_enabled(&photo_now);
 
+    // Shortcuts editor (Phase 3 Slice 6, Task 3): capture is
+    // section-local (the Task 2 coordination). `capture_target`
+    // holds the action whose chip was clicked; the section's own
+    // keydown handler (ancestor of the focused chip) consumes
+    // the next keypress and stops propagation, so no App-owned
+    // capture Signal is threaded through `app.rs`. Rows read the
+    // effective map (defaults when `shortcuts` is absent; the
+    // forced `"0"` included) from the settings Signal.
+    let mut capture_target = use_signal(|| None::<&'static str>);
+    let capture_now = *capture_target.read();
+    let shortcut_rows_now = shortcut_rows(&settings_now);
+
     let face_status_now = face_model_status.read().clone();
     let status_known = face_status_now.is_object();
     let model_ready = face_status_now
@@ -1245,6 +1381,9 @@ pub fn SettingsView(
     let state_tag_exclusion = state.clone();
     let snap_photo = snapshot.clone();
     let state_photo = state.clone();
+    let snap_shortcut_capture = snapshot.clone();
+    let state_shortcut_capture = state.clone();
+    let quit_label = shortcut_action_label("quit");
     let state_download = state.clone();
     let sink_download = sink.clone();
     let state_download_cancel = state.clone();
@@ -2146,8 +2285,106 @@ pub fn SettingsView(
                     }
                 }
             }
+            // Keyboard shortcuts (Phase 3 Slice 6, Task 3): the
+            // 23 editable actions in display order, current key
+            // or `-`; `quit` as two disabled rows (`w`, `q` —
+            // never passed to `set_key_binding`). Clicking a chip
+            // arms capture for that action (highlighted); the
+            // section handler below is an ANCESTOR of the focused
+            // chip button, so the capture keypress bubbles to it
+            // before the App root dispatcher, and it stops
+            // propagation — the pressed key (Esc included) never
+            // reaches the root handler. ANY keypress ends
+            // capture (Angular parity): character keys go through
+            // `commit_shortcut_binding` (the helper applies or
+            // rejects; same-key removes), non-character keys
+            // change nothing. Disabled entirely while the
+            // startup load failed (chips disabled; the handler
+            // also refuses to commit in that state).
+            h3 { "キーボードショートカット" }
+            div {
+                style: "margin-bottom: 12px;",
+                onkeydown: move |e: KeyboardEvent| {
+                    let Some(action) = *capture_target.read() else {
+                        return;
+                    };
+                    e.stop_propagation();
+                    capture_target.set(None);
+                    if load_failed {
+                        return;
+                    }
+                    if let Some(key_text) = shortcut_capture_key(&e.key()) {
+                        commit_shortcut_binding(
+                            &snap_shortcut_capture, &state_shortcut_capture, &mut settings,
+                            &mut error_dialog, &mut status_note, &key_text, action,
+                        );
+                    }
+                },
+                p { "Ctrl キーを押しながら以下のキーを押すと:" }
+                for (action, bound_key) in shortcut_rows_now {
+                    {
+                        let action_static: &'static str = action;
+                        let mut chip_capture = capture_target;
+                        let is_capturing = capture_now == Some(action_static);
+                        let label = shortcut_action_label(action_static);
+                        let key_text =
+                            bound_key.unwrap_or_else(|| "-".to_string());
+                        let chip_style = if is_capturing {
+                            "min-width: 28px; padding: 2px 6px; font-family: monospace; background: #005a9c; color: #ffffff;"
+                        } else {
+                            "min-width: 28px; padding: 2px 6px; font-family: monospace;"
+                        };
+                        // Angular `space-after` grouping.
+                        let row_style = if matches!(
+                            action_static,
+                            "showClips"
+                                | "fuzzySearch"
+                                | "shuffleGalleryNow"
+                                | "showAutoTags"
+                                | "darkMode"
+                                | "startWizard"
+                        ) {
+                            "margin-bottom: 14px;"
+                        } else {
+                            "margin-bottom: 4px;"
+                        };
+                        rsx! {
+                            div { style: "{row_style}",
+                                button {
+                                    "aria-label": "shortcut {action_static}",
+                                    disabled: load_failed,
+                                    style: "{chip_style}",
+                                    onclick: move |_| chip_capture.set(Some(action_static)),
+                                    "{key_text}"
+                                }
+                                " - {label}"
+                            }
+                        }
+                    }
+                }
+                div { style: "margin-bottom: 4px;",
+                    button {
+                        "aria-label": "shortcut quit (w)",
+                        disabled: true,
+                        style: "min-width: 28px; padding: 2px 6px; font-family: monospace;",
+                        "w"
+                    }
+                    " - {quit_label}"
+                }
+                div { style: "margin-bottom: 14px;",
+                    button {
+                        "aria-label": "shortcut quit (q)",
+                        disabled: true,
+                        style: "min-width: 28px; padding: 2px 6px; font-family: monospace;",
+                        "q"
+                    }
+                    " - {quit_label}"
+                }
+                p { "ショートカットを変更するには、変更したい項目をクリックし、割り当てるキーを押してください。" }
+                p { "ショートカットを削除するには、ショートカットをクリックして、現在設定されているのと同じキーを押してください。" }
+            }
             // Deferred blocks (keys preserved untouched, see module docs):
-            // shortcuts, remote server, resetSettings,
+            // remote server, resetSettings,
             // vhaFileHistory, ~97 other buttonSettings toggles.
         }
     }
@@ -2617,5 +2854,120 @@ mod tests {
         // Nothing armed / nothing current -> no.
         assert!(!should_clear_face_download(3, 3, &None, &fp_done));
         assert!(!should_clear_face_download(3, 3, &fp_done, &None));
+    }
+
+    #[test]
+    fn shortcut_labels_cover_display_order_and_quit_from_ja_strings() {
+        // Every editable action plus quit has a non-empty label;
+        // spot-checks pin the `i18n/ja.json` SHORTCUTS spellings.
+        for action in crate::shortcuts::ACTION_DISPLAY_ORDER {
+            assert!(
+                !shortcut_action_label(action).is_empty(),
+                "{action} has no label"
+            );
+        }
+        assert_eq!(shortcut_action_label("showThumbnails"), "サムネイル表示");
+        assert_eq!(shortcut_action_label("darkMode"), "ダークモード／ライトモード");
+        assert_eq!(shortcut_action_label("toggleSettings"), "環境設定を表示");
+        assert_eq!(shortcut_action_label("clearAllFilters"), "すべてのフィルターをクリアする");
+        assert_eq!(shortcut_action_label("quit"), "アプリケーションを終了");
+        assert_eq!(shortcut_action_label("bogus"), "ショートカット");
+    }
+
+    #[test]
+    fn shortcut_rows_absent_reads_defaults_in_display_order() {
+        let rows = shortcut_rows(&json!({}));
+        assert_eq!(rows.len(), 23);
+        let actions: Vec<&str> = rows.iter().map(|(action, _)| *action).collect();
+        assert_eq!(actions, crate::shortcuts::ACTION_DISPLAY_ORDER);
+        let key_of = |action: &str| {
+            rows.iter()
+                .find(|(bound_action, _)| *bound_action == action)
+                .and_then(|(_, key)| key.clone())
+        };
+        assert_eq!(key_of("showThumbnails").as_deref(), Some("1"));
+        assert_eq!(key_of("showClips").as_deref(), Some("7"));
+        assert_eq!(key_of("darkMode").as_deref(), Some("d"));
+        assert_eq!(key_of("startWizard").as_deref(), Some("n"));
+        assert_eq!(key_of("clearAllFilters").as_deref(), Some("0"));
+        // quit is never an editable row.
+        assert!(!actions.contains(&"quit"));
+    }
+
+    #[test]
+    fn shortcut_rows_partial_map_unbound_except_forced_zero() {
+        let rows = shortcut_rows(&json!({ "shortcuts": { "d": "darkMode" } }));
+        let key_of = |action: &str| {
+            rows.iter()
+                .find(|(bound_action, _)| *bound_action == action)
+                .and_then(|(_, key)| key.clone())
+        };
+        assert_eq!(key_of("darkMode").as_deref(), Some("d"));
+        // Present-partial map is the whole map: removals stick…
+        assert_eq!(key_of("showThumbnails"), None);
+        assert_eq!(key_of("startWizard"), None);
+        // …except the forced "0" -> clearAllFilters.
+        assert_eq!(key_of("clearAllFilters").as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn shortcut_rows_duplicate_action_picks_smallest_key_deterministically() {
+        let rows = shortcut_rows(&json!({
+            "shortcuts": { "e": "darkMode", "d": "darkMode", "0": "clearAllFilters" }
+        }));
+        let dark = rows
+            .iter()
+            .find(|(action, _)| *action == "darkMode")
+            .and_then(|(_, key)| key.clone());
+        assert_eq!(dark.as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn shortcut_rows_reflect_rebind_and_same_key_removal() {
+        // Absent shortcuts: the first edit materializes the
+        // defaults, then applies (Task 1 helper semantics).
+        let mut settings = json!({});
+        assert!(crate::shortcuts::set_key_binding(&mut settings, "e", "darkMode"));
+        let rows = shortcut_rows(&settings);
+        let key_of = |action: &str| {
+            rows.iter()
+                .find(|(bound_action, _)| *bound_action == action)
+                .and_then(|(_, key)| key.clone())
+        };
+        assert_eq!(key_of("darkMode").as_deref(), Some("e"));
+        assert_eq!(key_of("showThumbnails").as_deref(), Some("1"));
+        assert_eq!(key_of("clearAllFilters").as_deref(), Some("0"));
+
+        // Same-key press removes the binding (row shows `-`).
+        assert!(crate::shortcuts::set_key_binding(&mut settings, "e", "darkMode"));
+        let rows = shortcut_rows(&settings);
+        let dark = rows
+            .iter()
+            .find(|(action, _)| *action == "darkMode")
+            .and_then(|(_, key)| key.clone());
+        assert_eq!(dark, None);
+    }
+
+    #[test]
+    fn shortcut_capture_key_character_passes_through_others_none() {
+        // Character keys reach the helper verbatim (it rejects
+        // uppercase/symbols/q/w); non-character keys contribute
+        // nothing — capture still ends in the handler either way.
+        assert_eq!(
+            shortcut_capture_key(&Key::Character("e".to_string())),
+            Some("e".to_string())
+        );
+        assert_eq!(
+            shortcut_capture_key(&Key::Character("D".to_string())),
+            Some("D".to_string())
+        );
+        assert_eq!(
+            shortcut_capture_key(&Key::Character("q".to_string())),
+            Some("q".to_string())
+        );
+        assert_eq!(shortcut_capture_key(&Key::Escape), None);
+        assert_eq!(shortcut_capture_key(&Key::Enter), None);
+        assert_eq!(shortcut_capture_key(&Key::ArrowLeft), None);
+        assert_eq!(shortcut_capture_key(&Key::Tab), None);
     }
 }
