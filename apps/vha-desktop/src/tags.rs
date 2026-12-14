@@ -29,7 +29,9 @@ pub(crate) struct TagChip {
 /// in occurrence order, then folder tokens. Dedupe is case-sensitive
 /// across sources with first occurrence winning; `removable` is true
 /// only for manual chips. Manual color is `tag_colors[name]` when it
-/// is a string, else the default `#f5f5f5`; auto-file `#a8bffb`,
+/// is a non-empty string (empty falls back to the default, matching
+/// Angular's `getTagColor(tag) || Colors.manualTags`), else the
+/// default `#f5f5f5`; auto-file `#a8bffb`,
 /// auto-folder `#fec02f` (Angular `Colors`).
 #[allow(dead_code)]
 pub(crate) fn display_tags(
@@ -54,6 +56,7 @@ pub(crate) fn display_tags(
             let color = tag_colors
                 .get(&name)
                 .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
                 .map(str::to_string)
                 .unwrap_or_else(|| "#f5f5f5".to_string());
             out.push(TagChip {
@@ -125,15 +128,13 @@ pub(crate) fn auto_file_tokens(clean_name: &str) -> Vec<String> {
     out
 }
 
-/// Auto-folder tokens from `partialPath`: strip the **first** `.`
-/// in the string, split on `/`, keep segments of at least 3 chars.
-/// Note the divergence from `tag-display.pipe.ts:59`, which
-/// lowercases the path before splitting: the slice-3 brief/spec
-/// prescribe no lowercasing for folder segments, so original case
-/// is preserved here (and dedupe stays case-sensitive).
+/// Auto-folder tokens from `partialPath`, mirroring
+/// `tag-display.pipe.ts:59` exactly: lowercase the whole path,
+/// strip the **first** `.`, split on `/`, keep segments of at
+/// least 3 chars.
 #[allow(dead_code)]
 pub(crate) fn auto_folder_tokens(partial_path: &str) -> Vec<String> {
-    let stripped = partial_path.replacen('.', "", 1);
+    let stripped = partial_path.to_lowercase().replacen('.', "", 1);
     stripped
         .split('/')
         .filter(|segment| segment.chars().count() >= 3)
@@ -427,13 +428,13 @@ mod tests {
     // ---- auto_folder_tokens ----
 
     #[test]
-    fn auto_folder_tokens_strips_first_dot_and_preserves_case() {
-        // Brief/spec: no lowercasing (Angular lowercases; divergence
-        // is prescribed by the task brief, noted in the impl).
-        assert_eq!(auto_folder_tokens("./Movies/Action"), vec!["Movies", "Action"]);
+    fn auto_folder_tokens_lowercases_and_strips_first_dot() {
+        // Angular parity (tag-display.pipe.ts:59): the whole path is
+        // lowercased before the first-`.` strip and `/` split.
+        assert_eq!(auto_folder_tokens("./Movies/Action"), vec!["movies", "action"]);
         assert_eq!(
             auto_folder_tokens("Movies.v2/Action Films"),
-            vec!["Moviesv2", "Action Films"]
+            vec!["moviesv2", "action films"]
         );
     }
 
@@ -475,8 +476,8 @@ mod tests {
                 chip("rock", TagSource::AutoFile, "#a8bffb", false),
                 chip("music", TagSource::AutoFile, "#a8bffb", false),
                 chip("live", TagSource::AutoFile, "#a8bffb", false),
-                chip("Movies", TagSource::AutoFolder, "#fec02f", false),
-                chip("Concerts", TagSource::AutoFolder, "#fec02f", false),
+                chip("movies", TagSource::AutoFolder, "#fec02f", false),
+                chip("concerts", TagSource::AutoFolder, "#fec02f", false),
             ]
         );
     }
@@ -491,7 +492,7 @@ mod tests {
             vec![
                 chip("rock", TagSource::AutoFile, "#a8bffb", false),
                 chip("music", TagSource::AutoFile, "#a8bffb", false),
-                chip("Movies", TagSource::AutoFolder, "#fec02f", false),
+                chip("movies", TagSource::AutoFolder, "#fec02f", false),
             ]
         );
         // file off
@@ -500,7 +501,7 @@ mod tests {
             chips,
             vec![
                 chip("rock", TagSource::Manual, "#f5f5f5", true),
-                chip("Movies", TagSource::AutoFolder, "#fec02f", false),
+                chip("movies", TagSource::AutoFolder, "#fec02f", false),
             ]
         );
         // folder off + all off
@@ -528,9 +529,11 @@ mod tests {
             true,
             &Value::Null,
         );
-        // Manual sorted: Movies, Rock. File tokens keep their lowercase
-        // names (case differs from manual). Folder "Movies" dropped
-        // (dup of manual), "ROCK" kept (differs in case from all above).
+        // Manual sorted: Movies, Rock. File tokens are lowercase (case
+        // differs from manual, so both survive). Folder tokens are
+        // lowercased too ("Movies/ROCK" -> "movies", "rock"), so they
+        // collide with the earlier auto-file chips and are dropped
+        // (first wins) — no AutoFolder chips remain.
         assert_eq!(
             chips,
             vec![
@@ -538,7 +541,6 @@ mod tests {
                 chip("Rock", TagSource::Manual, "#f5f5f5", true),
                 chip("rock", TagSource::AutoFile, "#a8bffb", false),
                 chip("movies", TagSource::AutoFile, "#a8bffb", false),
-                chip("ROCK", TagSource::AutoFolder, "#fec02f", false),
             ]
         );
         // Exact-case duplicate: manual wins over auto-file.
@@ -552,6 +554,22 @@ mod tests {
             &Value::Null,
         );
         assert_eq!(chips, vec![chip("rock", TagSource::Manual, "#f5f5f5", true)]);
+    }
+
+    #[test]
+    fn display_tags_manual_color_empty_string_falls_back_to_default() {
+        // Angular `getTagColor(tag) || Colors.manualTags`: an empty
+        // string color is falsy and reads as absent.
+        let colors = json!({ "zebra": "", "apple": "#FFADAD" });
+        let manual = vec!["zebra".to_string(), "apple".to_string()];
+        let chips = display_tags(&manual, "", "", true, false, false, &colors);
+        assert_eq!(
+            chips,
+            vec![
+                chip("apple", TagSource::Manual, "#FFADAD", true),
+                chip("zebra", TagSource::Manual, "#f5f5f5", true),
+            ]
+        );
     }
 
     // ---- tag_text_color ----
