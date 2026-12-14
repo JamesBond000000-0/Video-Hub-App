@@ -1735,3 +1735,123 @@ gerrardon.vha2` は存在せず（`Test-Path`でFalse）、スライス1〜8
 SHA-256も前後で不変だった。リネーム・置換レグが触れたのは
 tempコピー側のファイルのみであり（最終確認でもspike側の
 ファイル名・SHAは元の2本のまま）、アプリソースへの変更は無い。
+
+## Phase 3 スライス10: フルビュー（全画面モードのストリップ行・Ctrl+Shift defaultScreen・GUI検証）（2026-12-14）
+
+コミット `cb0a0b3d`（Task 1: ジオメトリ＋可変仮想化）+
+`70693fb4`（Task 2: 行レンダリング＋ツールバー/ディスパッチ配線）+
+Task 3（本コミット: GUI検証＋記録）のビルドで検証した。スクリプトは
+`apps/vha-desktop/gate-regression/task18-full-view.ps1`、証跡は同
+`task18-out/`（未コミット）。最終run（6run目）は
+**`pass=true / corePass=true / guardOk=true / spikeFinalOk=true`、
+コア12ゲート＋観察2件すべてPASS（exit 0）**。永続化の主張はすべて
+コピー`.vha2`のディスク再読で確認した。
+
+### フィクスチャ
+
+- ウィザード作成ハブ ×2（`dioxus task18 hub`）。ソースは指定コピー2本を
+  flat 配置した fresh temp ソース（`%TEMP%\opencode\dioxus-task18-src`。
+  A=Jeremy Zucker comethru コピー 52,518,888B、B=日本語名コピー
+  51,291,272B）。spike フォルダは一覧＋SHAのみで前後不変を assert
+  （A `DC12F600…F1B`、B `7A873A7F…237`）。
+- コピー`.vha2`ディスク実測: 画像2件（A hash `c28571fe…58a1`、B hash
+  `0d640034…31b`）、両方 `screens=10`、`inputDirs` は temp ソースと
+  完全一致（exact assert PASS）。設定コピーの wizardOptions は
+  `isFixed=true / ssConstant=10` だったが、期待行数はハードコード
+  せずコピー`.vha2`の `screens` から home.rs 定数
+  （`FULL_GALLERY_W=1000, FULL_IMG_H=140, FULL_ROW_PAD=30,
+  per_row=floor(1000/(140*16/9))=4`）で導出した:
+  `rows=ceil(max(screens,1)/4)=3`、`height=3*140+30=450`（CSS px）。
+- アプリは `settings.json` の fresh temp コピー（`PORTABLE_EXECUTABLE_DIR`）で
+  起動。コピー側 settings の実測: `showMoreInfo=true`（タイトル表示）。
+- `Downloads\aniota` は未参照。
+
+### レグ結果（最終run）
+
+- フルビュー起動（ツールバー）: 「全画面」ボタン Invoke → bold 比率は
+  full が最大（0.3298、thumb 0.1214）、両アイテムのタイトルを UIA で確認（PASS）。
+  なおボールド判定はボタン跨ぎの単純 argmax が不成立だったため
+  （非アクティブな全画面ラベルの比率 0.2038 ≒ アクティブなサムネイル
+  0.2043）、既知状態（初期 Thumbnail / ツールバー後 Full）から
+  非アクティブ基準値を実行時較正し、基準超過分で判定する方式に切り替えた。
+- Ctrl+3 ディスパッチ: Thumbnail に戻してからタイルをクリックし
+  Ctrl+3（keybd_event 0x33）→ bold が full に遷移（PASS）。
+- ストリップ行数 ×2: ストリップ div は AX ツリーに現れない（dump で確認）
+  ため、UIA 高さで証明した — heart→title 距離が item0 `420.04` CSS /
+  item1 `421.64` CSS（期待 `3*140=420`、DPI 125% スケール 1.2499 で
+  物理px→CSS換算）、title→title 増分は item0 が `451.24`（期待 `450`、
+  差 1.24 CSS）。スクリーンショットでも両アイテムとも 3 行
+  （4+4+2 サムネイル、その右は空き黒）を確認した（PASS ×2）。
+- スクロール: 初期位置では item1 タイトルはクライアント外
+  （Cy=1668、クライアント下限 1021）。AX ScrollIntoView（title）で
+  Cy=858 まで到達し、スクリーンショットで item1 の全ストリップ行と
+  タイトルが視認できた（PASS）。注記: 内側コンテナの最大スクロールは
+  50 CSS px しかなく、ページ自体もウィンドウより高いため、
+  item0 への再到達には外側ドキュメントのスクロール併用が必要だった
+  （自動化側の point-mode Ensure で処理）。
+- クリック選択 ×2: 各アイテムの strip0 を実クリック → 詳細ペインの
+  ファイル名が切り替わることを確認（item1→item0 の順に実施し、
+  事前選択による偽PASSを排除）（PASS ×2）。
+- Ctrl+Shift+click（2行目）: item0（screens=10>per_row）の strip_row=1、
+  column=1（frac_x=0.375、クリック物理座標 530,254 = stripLeft 63 +
+  373.33 CSS px）を keybd で Ctrl+Shift を保持して実クリック →
+  コピー`.vha2` の `defaultScreen=5`（期待値 `1*4+1=5` と完全一致）（PASS）。
+- dblclick open: item0 strip0 を dblclick → デフォルトプレイヤー VLC が
+  指定コピーで起動（ウィンドウ標題・03:00長さで確認、スクリーンショット
+  `task18-10`）→ WM_CLOSE で閉鎖、ディスク `timesPlayed 0→1` を確認（PASS）。
+- Thumbnail 回帰: ツールバーで戻るとグリッド2件・タイル画像2枚・両タイトルが
+  復帰し、較正済み bold 判定も thumb（scoreThumb=0.06 > scoreFull=0）（PASS）。
+- 終了: 全レグ後クリーンな×終了（exit 0）。終了後のコピー`.vha2`は
+  item0 `defaultScreen=5, timesPlayed=1`、item1 変更なしだった。
+
+### 観察（非致命的・コスメティック）
+
+- 固定幅クリッピング: **PASS（クリッピング無し）**。物理pxで stripRight=1307
+  < コンテナ右端推定 1430（詳細ペイン左端 1445 − flex gap 12 CSS、clipPx=-123）。
+  スクリーンショットでも4つ目のサムネイルが完全に収まり、右に白い余白と
+  スクロールバーが見えた。狭いウィンドウでは右サムネイルが切れる点は
+  Task 2 の記録どおり仕様上の既知の deviation で、本ウィンドウサイズ
+  （1920物理px / 1536 CSS クライアント）では発現しなかった。
+- 選択時タイトルのクリッピング: **PASS（切れ無し）**。選択中 item0 の
+  タイトルは 18 CSS px の行ボックスに 17.6 CSS のテキストランが収まり、
+  3倍ズーム crop（`task18-08b`）で「1080p」の descender（p）や「Jeremy」の
+  y が 2px 選択ボーダーの手前で完全に収まっていることを目視確認した
+  （ピクセル heuristic の darkBottom2Rows=8 も閾値内）。
+
+### 自動化側の反復
+
+6run の失敗はいずれも自動化側の要因であり、アプリ側の欠陥は検出されなかった。
+
+- 1run目: 保護対象ハブのファイル名を `gerrandon.vha2` とタイプミス
+  （正しくは `gerrardon.vha2`。SHA 一致で同一性を特定しスクリプトを修正）。
+- 2run目: ホイール delta の `[uint16](-120)` キャスト例外。
+  ストリップ div が AX に無いことと、UIA 座標が物理px（DPI 125%）である
+  こともこのrunで判明した。
+- 3–5run目: DPI スケール測定（プロセス非 DPI-aware のためスクリーンショット
+  起動直後は 96、最大化・前面化後に撮影した PNG の DPI 120 で 1.25 を取得）、
+  画面外 heart のフィルタ除外、Ensure のホイール往復振動
+  （heart+title 同時可視条件が粗いホイールで収束しないため point-mode に変更）、
+  詳細見出し「詳細」のコードポイント誤り（U+8A30→U+8A73）。
+- 4run目には誤狙いの Ctrl+Shift+click で `defaultScreen=6` が記録されたが、
+  実際のクリック座標が column 2 を指しておりアプリ挙動は座標どおりで
+  正常だった（最終runでは狙いどおり 5 を確認）。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml` は検証前に実施済み
+  （警告は既存の2件のみ。空き容量は約42GB）。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の`portable/settings.json`も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path`でFalse）、スライス1〜9と同様に
+`%TEMP%\opencode\visual-check2\gerrardon.vha2`を原本（保護対象）として
+使用した（スクリプトはDownloads側が存在すればそちらを優先し、
+使用したパスとSHAをJSONLへ記録する）。
+指定動画フォルダ（`dioxus-spike-videos`）の一覧と各mp4の
+SHA-256も前後で不変だった。dblclick が開いたのは temp コピー側の
+ファイルのみであり、アプリソースへの変更は無い。
