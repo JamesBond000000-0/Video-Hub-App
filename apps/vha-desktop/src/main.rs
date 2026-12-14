@@ -17,6 +17,7 @@ mod protocol;
 mod query;
 mod settings;
 mod shortcuts;
+mod single_instance;
 mod sink;
 mod statistics;
 mod tags;
@@ -141,9 +142,30 @@ fn main() {
     // pulls it via `take_launch_file` and opens that hub instead
     // of any settings-restored hub. Tolerates no args (the common
     // Start-menu/taskbar launch). Core's parser takes the first
-    // argument (after argv[0]) with a `.vha2` extension.
+    // argument (after argv[0]) with a `.vha2` extension. The same
+    // parse feeds the duplicate-process forwarding below.
     let launch_file =
         vha_core::handlers::launch_file_from_args(&std::env::args().collect::<Vec<_>>());
+
+    // Single-instance acquisition (Phase 4 Task 3) MUST run here:
+    // after portable detection (above) and BEFORE `VhaState::new()`
+    // and window creation. A duplicate process (`None` =>
+    // `ERROR_ALREADY_EXISTS`) forwards its `.vha2` argv path, if
+    // any, to the running instance over the named pipe and exits 0
+    // WITHOUT creating state or a window. The primary's guard is
+    // leaked with `forget` so the mutex handle is held for the
+    // process lifetime and can never be dropped early (see
+    // `single_instance.rs`).
+    let instance_guard = match single_instance::try_acquire_single_instance() {
+        Some(guard) => guard,
+        None => {
+            if let Some(path) = &launch_file {
+                let _ = single_instance::forward_launch_file(&path.to_string_lossy());
+            }
+            std::process::exit(0);
+        }
+    };
+    std::mem::forget(instance_guard);
 
     // Shared core state. Failure before launch is fatal: log and exit
     // nonzero instead of panicking into a blank window.
@@ -164,6 +186,18 @@ fn main() {
     let channel_sink = Arc::new(sink::ChannelSink::new(tx));
     let event_sink: Arc<dyn vha_core::EventSink> = channel_sink.clone();
     let rx_slot: sink::EventReceiverSlot = Arc::new(Mutex::new(Some(rx)));
+
+    // Warm-open pipe listener (Phase 4 Task 3): spawned here, as
+    // soon as the event sink exists and well before the window, so
+    // a duplicate launch can be forwarded at any point during
+    // startup. Received paths route through core
+    // `handle_external_hub_path` on the pipe thread (safe: atomic
+    // ready flag / Mutex stash / unbounded sink); its emit, when
+    // the frontend is ready, is opened by the bridge arm in
+    // `app.rs`. Handles arriving before the App mounts either
+    // stash (not ready; the cold-open future pulls them) or queue
+    // in the unbounded channel for the recv loop.
+    single_instance::spawn_pipe_listener(state.clone(), event_sink.clone());
 
     // No-op asset access is provided for later tasks' handler calls;
     // the media protocol resolves only the open hub itself.

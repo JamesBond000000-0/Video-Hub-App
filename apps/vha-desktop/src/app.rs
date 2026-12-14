@@ -196,6 +196,7 @@ fn handle_event(
     state: &Arc<VhaState>,
     snapshot: &Arc<Mutex<CloseSnapshot>>,
     sink: &Arc<dyn vha_core::EventSink>,
+    assets: &Arc<dyn vha_core::AssetAccess>,
     mut face_index: Signal<Value>,
     mut face_model_status: Signal<Value>,
     mut face_person_filter: Signal<String>,
@@ -519,6 +520,39 @@ fn handle_event(
         }
         "face-get-model-status" => {
             let _ = vha_core::handlers::face_model_status(state, sink);
+        }
+        // Warm open (Phase 4 Task 3): core `handle_external_hub_path`
+        // emits this channel (args: [path]) when the frontend is
+        // ready — the single-instance pipe thread calls it directly
+        // (see `single_instance.rs`). The channel was designed for
+        // the Angular listener (`loadThisVhaFile`, a save-and-load
+        // flow) and this bridge previously dropped it as unhandled,
+        // so simply routing the pipe here opened nothing. The open
+        // therefore happens directly in this bridge context: flush
+        // the previous (possibly dirty) hub first, exactly like the
+        // header open button, then core `open_hub_with_feedback`
+        // (its error dialog arrives back through this loop; the
+        // shell only records the status note). The not-ready branch
+        // never reaches here: core stashes the path and the
+        // cold-open future pulls it at startup.
+        "open-hub-file-from-os" => {
+            let path = arg_text(&args, 0);
+            if !path.is_empty() {
+                if let Err(error) = crate::close_state::flush_previous_hub_before_open(
+                    snapshot, state, sink,
+                ) {
+                    status_note.set(format!(
+                        "hub open aborted: previous hub could not be saved: {error}"
+                    ));
+                } else if let Err(error) = vha_core::handlers::open_hub_with_feedback(
+                    state,
+                    sink,
+                    &**assets,
+                    vec![Value::String(path)],
+                ) {
+                    status_note.set(format!("hub open failed: {error}"));
+                }
+            }
         }
         // Core `rename_media_file` reply (handlers.rs): args
         // [index, success, renameTo, oldFileName, errMsg?] where
@@ -1039,11 +1073,13 @@ pub fn App() -> Element {
     let state_for_events = state.clone();
     let snapshot_for_events = snapshot.clone();
     let sink_for_events = sink.clone();
+    let assets_for_events = assets.clone();
     use_future(move || {
         let event_rx_slot = event_rx_slot.clone();
         let state_for_events = state_for_events.clone();
         let snapshot_for_events = snapshot_for_events.clone();
         let sink_for_events = sink_for_events.clone();
+        let assets_for_events = assets_for_events.clone();
         async move {
             let receiver = event_rx_slot.lock().unwrap().take();
             if let Some(mut rx) = receiver {
@@ -1063,6 +1099,7 @@ pub fn App() -> Element {
                         &state_for_events,
                         &snapshot_for_events,
                         &sink_for_events,
+                        &assets_for_events,
                         face_index,
                         face_model_status,
                         face_person_filter,

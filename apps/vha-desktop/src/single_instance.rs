@@ -1,0 +1,397 @@
+//! Single-instance guard + launch forwarding (Phase 4 Task 3).
+//!
+//! Startup order in `main` is binding: this module is consulted
+//! after portable detection (env set) and BEFORE `VhaState::new()`
+//! and window creation.
+//!
+//! - Primary process: `try_acquire_single_instance` creates the
+//!   named mutex `Local\VideoHubApp3` (per-session scope). The guard
+//!   is leaked with `std::mem::forget` in `main`, so the handle is
+//!   intentionally never closed: the mutex must stay held for the
+//!   whole process lifetime, and an explicit forget makes an
+//!   accidental early drop (which would release the name while the
+//!   pipe listener is still running) impossible. The OS releases
+//!   the mutex when the process exits.
+//! - Duplicate process: mutex creation reports
+//!   `ERROR_ALREADY_EXISTS`, so `main` forwards its `.vha2` argv
+//!   path (if any) over the named pipe and exits 0 without creating
+//!   state or a window.
+//! - Primary listener: a spawned thread accepts one connection per
+//!   launch, reads the UTF-8 path up to the newline terminator (or
+//!   EOF), and routes it through core
+//!   `handlers::handle_external_hub_path` (below).
+//!
+//! Warm-open routing choice: `handle_external_hub_path` is safe to
+//! call directly from the pipe thread — it only loads an atomic
+//! (`frontend_ready`), writes a `Mutex` stash
+//! (`set_launch_file`), or emits into the unbounded channel sink
+//! (never blocks, never touches a Signal). When the frontend is
+//! ready it emits `open-hub-file-from-os`; the Dioxus event bridge
+//! in `app.rs` previously dropped that channel as unhandled (the
+//! channel was designed for the Angular listener), so the bridge
+//! now handles it by calling core `open_hub_with_feedback`
+//! directly from the event-bridge context (flush-before-switch +
+//! open), which is the path that actually opens the hub in the
+//! running UI. When the frontend is not ready yet, the core
+//! handler stashes the path and the existing cold-open future in
+//! `app.rs` pulls it at startup — that early-arrival case needs no
+//! bridge involvement and is preserved as-is.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use vha_core::state::VhaState;
+
+/// Shared base name for the mutex and the pipe (single source; the
+/// `Local\` prefix scopes the mutex to the logon session and the
+/// pipe lives in the same session namespace by default).
+pub(crate) const INSTANCE_NAME: &str = "VideoHubApp3";
+
+/// Named mutex created (before state/window) to claim the
+/// single-instance slot.
+pub(crate) const MUTEX_NAME: &str = "Local\\VideoHubApp3";
+
+/// Named pipe a duplicate process forwards its launch path through.
+pub(crate) const PIPE_NAME: &str = r"\\.\pipe\VideoHubApp3";
+
+/// Token holding the mutex handle for the process lifetime. The
+/// handle is intentionally never closed (see the module doc); the
+/// field exists so the value returned by `CreateMutexW` has an
+/// owner and is leaked via `std::mem::forget` in `main`.
+#[allow(dead_code)]
+pub(crate) struct SingleInstanceGuard {
+    handle: usize,
+}
+
+/// UTF-16LE, NUL-terminated form of an instance name for Win32 `*W`
+/// APIs.
+fn wide_name(name: &str) -> Vec<u16> {
+    name.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub(crate) fn mutex_name_wide() -> Vec<u16> {
+    wide_name(MUTEX_NAME)
+}
+
+pub(crate) fn pipe_name_wide() -> Vec<u16> {
+    wide_name(PIPE_NAME)
+}
+
+/// Forward payload: the path as UTF-8 terminated by `\n`. Windows
+/// paths cannot contain `\n`/`\r`, so the terminator is unambiguous.
+pub(crate) fn encode_forward_payload(path: &str) -> Vec<u8> {
+    let mut payload = path.trim_end_matches(['\r', '\n']).as_bytes().to_vec();
+    payload.push(b'\n');
+    payload
+}
+
+/// Inverse of `encode_forward_payload`: reads up to the first line
+/// terminator (or the whole payload at EOF). Empty / whitespace-only
+/// / non-UTF-8 payloads yield `None` (a duplicate launched without a
+/// `.vha2` argument forwards nothing, and a garbled connection must
+/// never reach the open handler).
+pub(crate) fn decode_forward_payload(payload: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(payload).ok()?;
+    let line = text.lines().next()?;
+    if line.trim().is_empty() {
+        return None;
+    }
+    Some(line.to_string())
+}
+
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE,
+};
+#[cfg(windows)]
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_MESSAGE,
+    PIPE_TYPE_MESSAGE, PIPE_WAIT,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CreateMutexW;
+
+/// Claim the single-instance slot. `Some(guard)` when this process
+/// created the mutex (primary); `None` when it already existed
+/// (`ERROR_ALREADY_EXISTS`, duplicate) or creation failed outright
+/// (logged; the caller treats both as "not primary").
+#[cfg(windows)]
+pub(crate) fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
+    let name = mutex_name_wide();
+    let handle = unsafe { CreateMutexW(std::ptr::null::<SECURITY_ATTRIBUTES>(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        eprintln!(
+            "vha-desktop: CreateMutexW({MUTEX_NAME}) failed, GetLastError={}",
+            unsafe { GetLastError() }
+        );
+        return None;
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            CloseHandle(handle);
+        }
+        return None;
+    }
+    Some(SingleInstanceGuard {
+        handle: handle as usize,
+    })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
+    // Non-Windows is unverified (entry condition 10): no named-mutex
+    // claim, always primary.
+    Some(SingleInstanceGuard { handle: 0 })
+}
+
+/// Read one forwarded payload from a connected pipe instance: until
+/// the `\n` terminator, EOF, or a sane size cap (a `.vha2` path is
+/// far below it; the cap only bounds a misbehaving local client).
+#[cfg(windows)]
+fn read_pipe_payload(server: HANDLE) -> Vec<u8> {
+    const MAX_PAYLOAD: usize = 8192;
+    let mut payload = Vec::new();
+    let mut buffer = [0u8; 1024];
+    loop {
+        let mut bytes_read: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                server,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut bytes_read,
+                std::ptr::null_mut(),
+            )
+        };
+        if bytes_read > 0 {
+            payload.extend_from_slice(&buffer[..bytes_read as usize]);
+        }
+        if ok == 0 || bytes_read == 0 || payload.contains(&b'\n') || payload.len() >= MAX_PAYLOAD {
+            break;
+        }
+    }
+    payload
+}
+
+/// Pipe server loop (primary process): one connection per launch,
+/// forever. A failed create/connect is logged, the instance is
+/// dropped, and the loop retries after a short pause instead of
+/// spinning or silently dying.
+#[cfg(windows)]
+fn run_pipe_server(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
+    loop {
+        let name = pipe_name_wide();
+        let server = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_INBOUND,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null::<SECURITY_ATTRIBUTES>(),
+            )
+        };
+        if server.is_null() || server == INVALID_HANDLE_VALUE {
+            eprintln!(
+                "vha-desktop: CreateNamedPipeW({PIPE_NAME}) failed, GetLastError={}; retrying",
+                unsafe { GetLastError() }
+            );
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            continue;
+        }
+        let connected = unsafe { ConnectNamedPipe(server, std::ptr::null_mut()) };
+        if connected == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
+            eprintln!(
+                "vha-desktop: ConnectNamedPipe failed, GetLastError={}; retrying",
+                unsafe { GetLastError() }
+            );
+            unsafe {
+                CloseHandle(server);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            continue;
+        }
+        let payload = read_pipe_payload(server);
+        unsafe {
+            DisconnectNamedPipe(server);
+            CloseHandle(server);
+        }
+        if let Some(path) = decode_forward_payload(&payload) {
+            vha_core::handlers::handle_external_hub_path(&state, &sink, PathBuf::from(path));
+        }
+    }
+}
+
+/// Spawn the pipe listener thread in the primary process. The
+/// thread is detached (its `JoinHandle` is dropped): it runs for
+/// the process lifetime, accepting one forwarded launch per
+/// connection. Received paths route through core
+/// `handle_external_hub_path` (see the module doc for why calling
+/// it from this thread is safe and how the resulting
+/// `open-hub-file-from-os` emission opens the hub in the UI).
+pub(crate) fn spawn_pipe_listener(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
+    #[cfg(windows)]
+    std::thread::spawn(move || run_pipe_server(state, sink));
+    #[cfg(not(windows))]
+    {
+        let _ = (state, sink);
+    }
+}
+
+/// Named-pipe client used by a duplicate process: connects (with
+/// retry, since the primary may still be starting its listener),
+/// writes the encoded path, flushes, and closes. Returns whether
+/// the payload was written in full. An empty path forwards nothing
+/// and returns `false`.
+pub fn forward_launch_file(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        if path.trim().is_empty() {
+            return false;
+        }
+        let payload = encode_forward_payload(path);
+        let name = pipe_name_wide();
+        // ~25 attempts x (<=100ms wait + 100ms pause) bounds the
+        // handoff at roughly five seconds; in practice the primary
+        // spawns its listener before its window, so the first
+        // attempts normally connect at once.
+        for _attempt in 0..25 {
+            unsafe {
+                WaitNamedPipeW(name.as_ptr(), 100);
+            }
+            let handle = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null::<SECURITY_ATTRIBUTES>(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                let mut offset = 0usize;
+                let mut written_ok = true;
+                while offset < payload.len() {
+                    let mut written: u32 = 0;
+                    let ok = unsafe {
+                        WriteFile(
+                            handle,
+                            payload.as_ptr().add(offset),
+                            (payload.len() - offset) as u32,
+                            &mut written,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if ok == 0 || written == 0 {
+                        written_ok = false;
+                        break;
+                    }
+                    offset += written as usize;
+                }
+                if written_ok {
+                    unsafe {
+                        FlushFileBuffers(handle);
+                    }
+                }
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return written_ok;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn payload_round_trips_spaces_and_japanese() {
+        let path = r"C:\Users\山田 太郎\私のハブ ファイル.vha2";
+        let encoded = encode_forward_payload(path);
+        assert_eq!(encoded.last(), Some(&b'\n'));
+        assert_eq!(decode_forward_payload(&encoded).as_deref(), Some(path));
+    }
+
+    #[test]
+    fn payload_round_trips_plain_ascii_path() {
+        let path = r"D:\videos\hub archive\demo.vha2";
+        assert_eq!(
+            decode_forward_payload(&encode_forward_payload(path)).as_deref(),
+            Some(path)
+        );
+    }
+
+    #[test]
+    fn empty_payload_decodes_to_none() {
+        assert_eq!(decode_forward_payload(&[]), None);
+        assert_eq!(decode_forward_payload(b"\n"), None);
+        assert_eq!(decode_forward_payload(b"\r\n"), None);
+        assert_eq!(decode_forward_payload(b"   \n"), None);
+        assert_eq!(decode_forward_payload(&encode_forward_payload("")), None);
+    }
+
+    #[test]
+    fn decode_reads_first_line_and_tolerates_eof_without_newline() {
+        assert_eq!(
+            decode_forward_payload(b"C:\\a b\\x.vha2\nignored\n").as_deref(),
+            Some(r"C:\a b\x.vha2")
+        );
+        assert_eq!(
+            decode_forward_payload(b"C:\\a b\\x.vha2").as_deref(),
+            Some(r"C:\a b\x.vha2")
+        );
+        assert_eq!(
+            decode_forward_payload(b"C:\\a b\\x.vha2\r\n").as_deref(),
+            Some(r"C:\a b\x.vha2")
+        );
+    }
+
+    #[test]
+    fn decode_rejects_non_utf8() {
+        assert_eq!(decode_forward_payload(&[0xff, 0xfe, b'\n']), None);
+    }
+
+    #[test]
+    fn instance_names_are_single_sourced() {
+        assert_eq!(INSTANCE_NAME, "VideoHubApp3");
+        assert_eq!(MUTEX_NAME, "Local\\VideoHubApp3");
+        assert_eq!(PIPE_NAME, r"\\.\pipe\VideoHubApp3");
+        assert_eq!(MUTEX_NAME, format!("Local\\{INSTANCE_NAME}"));
+        assert_eq!(PIPE_NAME, format!(r"\\.\pipe\{INSTANCE_NAME}"));
+    }
+
+    #[test]
+    fn wide_names_are_nul_terminated_without_interior_nuls() {
+        for (wide, expected) in [
+            (mutex_name_wide(), MUTEX_NAME),
+            (pipe_name_wide(), PIPE_NAME),
+        ] {
+            assert_eq!(wide.last(), Some(&0));
+            assert!(!wide[..wide.len() - 1].contains(&0));
+            assert_eq!(
+                String::from_utf16(&wide[..wide.len() - 1]).unwrap(),
+                expected
+            );
+        }
+    }
+}

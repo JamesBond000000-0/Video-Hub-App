@@ -5253,6 +5253,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "vha-core",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

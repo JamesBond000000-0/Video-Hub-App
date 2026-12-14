@@ -21,7 +21,7 @@ walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_Power"] }
+windows-sys = { version = "0.59", features = ["Win32_System_Power", "Win32_System_Threading"] }
 
 # GPU execution providers for the face engine, per platform (Phase D).
 # The provider ladder in face_infer.rs compiles the matching registration
