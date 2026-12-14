@@ -888,3 +888,100 @@ gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1
 原本（保護対象）として使用した（スクリプトはDownloads側が
 存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
 する）。
+
+## Phase 3 スライス3完了記録（タグエディタ、2026-12-14）
+
+タグの表示・手動タグ付け＋色付け（詳細ペイン）、チップクリック
+によるフィルター（union/intersection/exclusion）、バッチモード、
+タグ関連のSettingsトグルをDioxusデスクトップへ移植した
+スライスである（本記録はTask 5のGUI検証＋記録）。
+
+### GUI検証（Task 5）
+
+- **スクリプト**: `apps/vha-desktop/gate-regression/
+  task11-tags.ps1`（再ビルドした `vha-desktop.exe` に対して
+  実行。証跡JSONL＋スクリーンショット＋UIAダンプは
+  `apps/vha-desktop/gate-regression/task11-out/`、secretは
+  コミット対象外）。確定runはコアジャーニー全ステップPASS
+  （`pass=true / corePass=true / guardOk=true`）。
+- **フィクスチャの扱い**: `%TEMP%\opencode\visual-check2` の
+  freshなtempコピーに対してのみ実行。コピーの `.vha2` は
+  起動前にコピー上でのみ書き換え、`inputDirs` を
+  `C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos`
+  の1件のみにし（起動前に再読して文字列をassert）、アプリは
+  freshなtemp設定コピーに対して `PORTABLE_EXECUTABLE_DIR` で
+  起動。2件ハブは指定コピー2本のみからウィザードでfreshな
+  temp出力へ新規作成した。`Downloads\aniota` を指すハブは
+  一度も開いていない（guarded原本はTEMP側コピー。Downloads側
+  `visual-check2` は本環境に存在しない）。
+- **コアジャーニー（各ステップでコピー `.vha2` / 設定コピーを
+  ディスクから再読して検証）**: 詳細ペインで手動タグ
+  `task11test` を追加（画像hash `c28571fe…58a1` の `tags` へ
+  永続化）→色ピッカーで `#FFADAD` を設定（ディスク `tagColors`
+  へ永続化）→Reset（キーが消える）→チップShift+クリックで
+  除外が自動有効化され（設定コピー `tagExclusion.toggled=true`
+  へ永続化）、グリッドが0件→除外をクリアして復帰→素クリックで
+  intersectionが自動有効化され（`tagIntersection=true`）、
+  グリッド1件→Settingsで `tagIntersection` をOFFにすると
+  設定され（永続化）、そのセットがクリアされる（トークン消失）
+  →`tagUnion` をON→union入力に `nomatchtag` を入力してEnter
+  （グリッド0件）→Backspaceでポップして復帰→Settingsで
+  `manualTags` をOFF（詳細ペインの手動チップ／編集入力が消える）→
+  ONで復帰→クリーン×終了後もディスク上に `task11test` が残り、
+  再度開いてもチップが見えることを確認。バッチ: 2件ハブで
+  バッチモードON→両タイル選択（`2 selected`）→詳細入力から
+  `batchtag` を追加（ディスクで両画像hashが持つことを確認）→
+  `batchtag` チップのAlt+クリックで両方から除去（ディスクで
+  確認）。
+- **ランタイムゲート（レビュー指摘分。最終runの結果）**:
+  (a) 右クリックで色ピッカーが開き、チップの `onclick` は
+  発火しない（intersection の自動有効化なし、余分なトークン
+  なし）**PASS**。(b) Shift+クリック／Alt+クリックの修飾子は
+  実際に届き、除外追加／バッチ除去が動作した **PASS**。
+  (c) ピッカーのEscで閉じる **PASS**（ただし中間runで一度
+  不発火があり、フォーカス再取得付きの再試行を入れた。最終runは
+  1回目で成功）。(d) union入力のBackspaceポップ自体は成功
+  したが、Enter後にUIAのキーボードフォーカス要素は入力では
+  なくPaneであり「フォーカス保持」は満たさなかった
+  **FAIL**（ポップは再フォーカスなしで成功したため、DOM側の
+  フォーカスは残っていた可能性が高い。UIA上の観測としては
+  FAILとして記録する）。(e) チップの自動有効化がSettingsの
+  トグル状態（On）に反映される **PASS**。(f) IME: UIA
+  ValuePatternで日本語タグ `テストタグ` をunion入力へ入れ
+  Enterでトークン化でき、グリッドが0件になった **PASS**
+  （ValuePattern経由のため合成入力そのものの検証ではない。
+  composition guard不在の既知の軽微な問題はそのまま）。
+- **チップの「色」ボタンの扱い**: (a)がPASSしたため、右クリック
+  が正規の入口としてクリーンに動作する。したがってチップ内の
+  `色` ボタンは冗長であり、**削除を推奨**する（本タスクでは
+  コードを変更せず記録のみ。削除はフォローアップのコード変更
+  で行う）。
+- **自動化側の反復**: 確定runまでの失敗はすべてスクリプト側の
+  要因だった（既定ウィンドウサイズで詳細入力が折り目以下に
+  ありクリックが背後のウィンドウへ行った→可視確認後に最大化、
+  高速SendKeysで1文字落ちた→低速入力＋ValuePattern検証、
+  タイル画像がUIAツリーから間欠的に欠落→タイトルテキストへの
+  フォールバックとタイトル名指定、Settings往復でHomeViewが
+  再マウントされ選択が消える→再選択、インデックス指定の
+  タイルクリックがスクロール後にずれ→タイトル名指定）。
+  アプリ側の欠陥として残ったのはゲート(d)のフォーカス保持
+  のみで、機能（ポップ）は動作した。全runのJSONLは
+  `task11-out/` に残置する。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml`
+  成功（Task 5で再ビルドしてから検証。警告は既存の2件のみ）。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の `portable/settings.json` も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1・2
+と同様に `%TEMP%\opencode\visual-check2\gerrardon.vha2` を
+原本（保護対象）として使用した（スクリプトはDownloads側が
+存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
+する）。
