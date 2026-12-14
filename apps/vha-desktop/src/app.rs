@@ -1097,6 +1097,47 @@ pub fn App() -> Element {
         }
     });
 
+    // Cold-open startup branch (Phase 4 Task 2): a `.vha2` launch
+    // file stashed by `main` from argv (file association) opens
+    // here, after the UI is up, INSTEAD of the settings-restored
+    // hub. There is no settings-restored hub open in this shell
+    // today (the Angular parity point would be its
+    // `openRestoredHubOrWizard` in the settings-returning handler,
+    // which the Dioxus bridge does not replicate), so this branch
+    // is the whole startup-open behavior: no stash => startup
+    // state unchanged (empty Home, wizard via header nav). The
+    // pull mirrors the Tauri frontend's `get_launch_file` +
+    // `loadThisVhaFile` at startup: take the stash once, then open
+    // through core `open_hub_with_feedback` (its error dialog +
+    // wizard fallback emissions arrive through the event bridge
+    // above; at startup there is no previous hub to flush, unlike
+    // the header open button's flush-before-switch). The recv
+    // loop is already spawned, and the channel is unbounded, so
+    // even an early emission here is queued, never lost.
+    let state_for_launch = state.clone();
+    let sink_for_launch = sink.clone();
+    let assets_for_launch = assets.clone();
+    let mut status_for_launch = status_note;
+    use_future(move || {
+        let state_for_launch = state_for_launch.clone();
+        let sink_for_launch = sink_for_launch.clone();
+        let assets_for_launch = assets_for_launch.clone();
+        async move {
+            if let Some(path) = state_for_launch.take_launch_file() {
+                if let Err(error) = vha_core::handlers::open_hub_with_feedback(
+                    &state_for_launch,
+                    &sink_for_launch,
+                    assets_for_launch.as_ref(),
+                    vec![Value::String(path.to_string_lossy().to_string())],
+                ) {
+                    // Core emits the error dialog itself on failure;
+                    // the shell only records the status note.
+                    status_for_launch.set(format!("hub open failed: {error}"));
+                }
+            }
+        }
+    });
+
     // Wizard -> settings persistence (Task 6 seam): any change to
     // the wizard form Signal is merged into settings.wizardOptions
     // and saved immediately, even before a hub is created (Angular
@@ -1300,7 +1341,7 @@ pub fn App() -> Element {
         let menu = Menu::new();
         let quit = MenuItem::with_id("vha.quit", "Quit", true, None);
         menu.append(&quit).unwrap();
-        dioxus::desktop::trayicon::init_tray_icon(menu, None)
+        dioxus::desktop::trayicon::init_tray_icon(menu, crate::tray_icon())
     });
     let tray_desktop = desktop.clone();
     dioxus::desktop::use_muda_event_handler(move |ev| {

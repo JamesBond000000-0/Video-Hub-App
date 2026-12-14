@@ -28,6 +28,79 @@ use std::sync::{Arc, Mutex};
 use dioxus::prelude::*;
 use vha_core::state::VhaState;
 
+/// Application icon (`.ico` container) embedded for the window and
+/// tray icons. The fork's icon APIs take decoded RGBA
+/// (`Config::with_icon` takes a tao `Icon`; `init_tray_icon` takes a
+/// `tray_icon::Icon`), so the largest PNG entry is extracted from
+/// the container and handed to the fork's `icon_from_memory`
+/// decoder (see `window_icon` / `tray_icon`).
+const APP_ICON_BYTES: &[u8] = include_bytes!("../../../src-tauri/icons/icon.ico");
+
+/// Extract the largest PNG-compressed image entry from an `.ico`
+/// container. Entries whose image data is not PNG (BMP/DIB-based
+/// icons) are skipped, as are entries pointing outside the buffer;
+/// returns `None` when no PNG entry fits (callers then fall back
+/// to the fork's default icon). Width/height bytes of 0 mean 256.
+fn largest_png_from_ico(bytes: &[u8]) -> Option<&[u8]> {
+    // Header: reserved u16, type u16 (1 = icon), count u16.
+    let count = u16::from_le_bytes([*bytes.get(4)?, *bytes.get(5)?]) as usize;
+    let mut best: Option<(u32, usize, &[u8])> = None;
+    for index in 0..count {
+        let entry = 6 + index * 16;
+        // A dimension byte of 0 encodes 256.
+        let width = match bytes.get(entry)? {
+            0 => 256,
+            byte => *byte as u32,
+        };
+        let height = match bytes.get(entry + 1)? {
+            0 => 256,
+            byte => *byte as u32,
+        };
+        let size = u32::from_le_bytes([
+            *bytes.get(entry + 8)?,
+            *bytes.get(entry + 9)?,
+            *bytes.get(entry + 10)?,
+            *bytes.get(entry + 11)?,
+        ]) as usize;
+        let offset = u32::from_le_bytes([
+            *bytes.get(entry + 12)?,
+            *bytes.get(entry + 13)?,
+            *bytes.get(entry + 14)?,
+            *bytes.get(entry + 15)?,
+        ]) as usize;
+        let Some(image) = bytes
+            .get(offset..offset.checked_add(size)?)
+            .filter(|image| image.starts_with(b"\x89PNG\r\n\x1a\n"))
+        else {
+            continue;
+        };
+        let area = width * height;
+        if best.is_none_or(|(best_area, best_size, _)| {
+            area > best_area || (area == best_area && size > best_size)
+        }) {
+            best = Some((area, size, image));
+        }
+    }
+    best.map(|(_, _, image)| image)
+}
+
+/// Window icon decoded from the embedded `.ico` (largest PNG
+/// entry), for `dioxus::desktop::Config::with_icon`. `None` when
+/// the container holds no decodable PNG entry — the fork then
+/// supplies its default window icon.
+fn window_icon() -> Option<dioxus::desktop::tao::window::Icon> {
+    let png = largest_png_from_ico(APP_ICON_BYTES)?;
+    dioxus::desktop::icon_from_memory(png).ok()
+}
+
+/// Tray icon decoded from the same embedded `.ico`, for
+/// `dioxus::desktop::trayicon::init_tray_icon`. `None` falls back
+/// to the fork's default tray icon inside `init_tray_icon`.
+pub(crate) fn tray_icon() -> Option<dioxus::desktop::trayicon::Icon> {
+    let png = largest_png_from_ico(APP_ICON_BYTES)?;
+    dioxus::desktop::icon_from_memory(png).ok()
+}
+
 /// Portable layout for a candidate exe directory: portable iff a
 /// `portable` marker *file* or an existing `settings.json` sits in it.
 fn portable_dir_for(exe_dir: &Path) -> Option<PathBuf> {
@@ -60,6 +133,18 @@ fn main() {
     // (explicit or just assigned above), else no portable override.
     let effective_portable_dir = std::env::var_os("PORTABLE_EXECUTABLE_DIR").map(PathBuf::from);
 
+    // Cold-open argv (Phase 4 Task 2): a `.vha2` argument from file
+    // association / manual launch. Parsed here (after portable
+    // detection, before state creation so the parse sits with the
+    // other pre-state startup resolution) and stashed on the state
+    // immediately after `VhaState::new()`; the App startup branch
+    // pulls it via `take_launch_file` and opens that hub instead
+    // of any settings-restored hub. Tolerates no args (the common
+    // Start-menu/taskbar launch). Core's parser takes the first
+    // argument (after argv[0]) with a `.vha2` extension.
+    let launch_file =
+        vha_core::handlers::launch_file_from_args(&std::env::args().collect::<Vec<_>>());
+
     // Shared core state. Failure before launch is fatal: log and exit
     // nonzero instead of panicking into a blank window.
     let state = match VhaState::new() {
@@ -69,6 +154,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Some(path) = launch_file {
+        state.set_launch_file(path);
+    }
 
     // Event bridge: core threads emit into the unbounded channel; the
     // App's recv loop takes the receiver out of this slot once.
@@ -92,6 +180,13 @@ fn main() {
                 .with_title("Video Hub App 3"),
         )
         .with_custom_protocol("vha-media", protocol::media_handler(media_state));
+    // Window icon from the embedded app icon. `with_icon` must run
+    // after `with_window` above (which replaces the whole window
+    // builder); a missing/undecodable embedded icon leaves the
+    // fork's default in place.
+    if let Some(icon) = window_icon() {
+        desktop_config = desktop_config.with_icon(icon);
+    }
     // Portable mode only: keep WebView2's profile beside the exe too.
     if let Some(dir) = &effective_portable_dir {
         desktop_config = desktop_config.with_data_directory(dir.join("webview2-data"));
@@ -110,7 +205,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::portable_dir_for;
+    use super::{largest_png_from_ico, portable_dir_for, tray_icon, window_icon, APP_ICON_BYTES};
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -143,6 +238,34 @@ mod tests {
         let dir = temp_dir("neither");
         assert_eq!(portable_dir_for(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_ico_yields_largest_png_entry() {
+        let png = largest_png_from_ico(APP_ICON_BYTES).expect("a PNG entry exists");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        // PNG IHDR width is big-endian at bytes 16..20; the .ico's
+        // 256x256 entry (dimension byte 0) must win over 16..64.
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 256);
+    }
+
+    #[test]
+    fn embedded_icon_decodes_for_window_and_tray() {
+        assert!(window_icon().is_some());
+        assert!(tray_icon().is_some());
+    }
+
+    #[test]
+    fn ico_parser_rejects_truncated_and_non_png_containers() {
+        assert_eq!(largest_png_from_ico(&[]), None);
+        assert_eq!(largest_png_from_ico(&[0, 0, 1, 0, 1, 0]), None);
+        // One entry pointing at non-PNG (DIB-style) image data.
+        let mut container = vec![0u8, 0, 1, 0, 1, 0];
+        container.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
+        container.extend_from_slice(&4u32.to_le_bytes()); // bytes in res
+        container.extend_from_slice(&22u32.to_le_bytes()); // offset
+        container.extend_from_slice(&[0u8; 4]); // image data, not PNG
+        assert_eq!(largest_png_from_ico(&container), None);
     }
 
     #[test]
