@@ -103,6 +103,9 @@ pub struct GridItem {
     pub file_size: u64,
     pub last_played: u64,
     pub tags: Vec<String>,
+    /// `kind == "photo"` (string compare; absent/other/non-string
+    /// ⇒ false). Photos open the viewer, never the video player.
+    pub is_photo: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,9 +182,43 @@ pub fn map_images(hub_object: &Value) -> Vec<GridItem> {
             file_size: num_field(obj, "fileSize") as u64,
             last_played: num_field(obj, "lastPlayed") as u64,
             tags,
+            is_photo: obj.get("kind").and_then(Value::as_str) == Some("photo"),
         });
     }
     items
+}
+
+/// Positions in the hub `images` array whose element is an object
+/// with `kind == "photo"` and `deleted != true`, in array order.
+/// `images` is the array value itself (`hub["images"]`), not the
+/// hub object. Non-array input yields no positions; non-object
+/// elements are skipped. Consumed by the photo viewer (Task 2)
+/// for prev/next navigation over all hub photos in master order.
+pub(crate) fn photo_indices(images: &Value) -> Vec<usize> {
+    let Some(images) = images.as_array() else {
+        return Vec::new();
+    };
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(index, image)| {
+            let obj = image.as_object()?;
+            let is_photo = obj.get("kind").and_then(Value::as_str) == Some("photo");
+            let deleted = obj.get("deleted").and_then(Value::as_bool) == Some(true);
+            if is_photo && !deleted {
+                Some(index)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Details-pane duration row visibility: photos carry no duration
+/// (core stores 0), so the row — which would read `0:00` — is
+/// hidden for them and shown for videos.
+pub(crate) fn show_duration_row(item: &GridItem) -> bool {
+    !item.is_photo
 }
 
 /// Case-insensitive substring search over cleanName + fileName +
@@ -944,7 +981,11 @@ pub fn HomeView(
                                                         }
                                                     }
                                                     ViewMode::Clips => {
-                                                        if is_hovered {
+                                                        // Photos have no clips/<hash>.mp4:
+                                                        // hover keeps the poster image only
+                                                        // (no <video> element, no 404 clip
+                                                        // request) — see photo_indices.
+                                                        if is_hovered && !item.is_photo {
                                                             rsx! {
                                                                 video {
                                                                     key: "clip-{media_epoch}-{item.hash}",
@@ -987,7 +1028,9 @@ pub fn HomeView(
                                 p { strong { "名前: " } "{item.clean_name}" }
                                 p { strong { "ファイル名: " } "{item.file_name}" }
                                 p { strong { "パス: " } "{selected_path_text}" }
-                                p { strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
+                                if show_duration_row(item) {
+                                    p { strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
+                                }
                                 p { strong { "サイズ: " } "{format_file_size(item.file_size)}" }
                                 p { strong { "解像度: " } "{item.width}×{item.height}" }
                                 p { strong { "再生回数: " } "{item.times_played}" }
@@ -1185,7 +1228,14 @@ pub fn HomeView(
                                         move |_| on_open.call(idx)
                                     },
                                     style: "padding: 8px 16px; font-size: 14px;",
-                                    "再生 / 開く"
+                                    // Same on_open for both: for photos the
+                                    // App routes it to the photo viewer
+                                    // (no timesPlayed increment, no player).
+                                    if item.is_photo {
+                                        "写真を表示"
+                                    } else {
+                                        "再生 / 開く"
+                                    }
                                 }
                             }
                         },
@@ -1497,5 +1547,60 @@ mod tests {
         assert_eq!(visible_range(0, 0, 5, 4), (0, 0));
         assert_eq!(visible_range(3, 9, 5, 4), (3, 3));
         assert_eq!(visible_range(10, 0, 5, 0), (0, 5)); // columns clamp to 1
+    }
+
+    #[test]
+    fn map_images_kind_mapping_photo_video_absent_nonstring() {
+        let hub = json!({
+            "images": [
+                { "hash": "p1", "fileName": "a.jpg", "kind": "photo" },
+                { "hash": "v1", "fileName": "b.mp4", "kind": "video" },
+                { "hash": "a1", "fileName": "c.mp4" },
+                { "hash": "n1", "fileName": "d.mp4", "kind": 42 },
+                { "hash": "c1", "fileName": "e.jpg", "kind": "Photo" }
+            ]
+        });
+        let items = map_images(&hub);
+        assert_eq!(items.len(), 5);
+        assert!(items[0].is_photo); // kind == "photo"
+        assert!(!items[1].is_photo); // kind == "video"
+        assert!(!items[2].is_photo); // kind absent
+        assert!(!items[3].is_photo); // kind non-string
+        assert!(!items[4].is_photo); // case-sensitive string compare
+    }
+
+    #[test]
+    fn photo_indices_order_deleted_skip_nonobject_skip() {
+        let images = json!([
+            { "kind": "photo", "hash": "a" },
+            { "kind": "video", "hash": "b" },
+            42,
+            { "kind": "photo", "deleted": true, "hash": "c" },
+            { "kind": "photo", "deleted": false, "hash": "d" },
+            { "hash": "e" },
+            { "kind": 123 },
+            "text",
+            { "kind": "photo" }
+        ]);
+        // Array order; deleted photos and non-objects skipped; a
+        // photo without a hash still counts (kind + !deleted only).
+        assert_eq!(photo_indices(&images), vec![0, 4, 8]);
+        // Non-array inputs yield no photos.
+        assert!(photo_indices(&json!({ "hubName": "demo" })).is_empty());
+        assert!(photo_indices(&Value::Null).is_empty());
+        assert!(photo_indices(&json!([])).is_empty());
+    }
+
+    #[test]
+    fn duration_row_hidden_for_photos_only() {
+        let hub = json!({
+            "images": [
+                { "hash": "p1", "fileName": "a.jpg", "kind": "photo" },
+                { "hash": "v1", "fileName": "b.mp4", "kind": "video", "duration": 65.0 }
+            ]
+        });
+        let items = map_images(&hub);
+        assert!(!show_duration_row(&items[0])); // photo: no duration row
+        assert!(show_duration_row(&items[1])); // video: duration row shown
     }
 }

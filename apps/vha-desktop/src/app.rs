@@ -398,7 +398,20 @@ fn handle_event(
     }
 }
 
-/// Open one hub item (double-click / Play button), mirroring the
+/// Position of one hub `images` index within the photo list
+/// (`home::photo_indices`), or None when the index is not a
+/// (non-deleted) photo. This is the value `open_hub_item`'s photo
+/// branch stores in `photo_viewer_open` (Task 2 renders the
+/// overlay from it).
+fn photo_viewer_position(images: &Value, image_index: usize) -> Option<usize> {
+    crate::home::photo_indices(images)
+        .iter()
+        .position(|&index| index == image_index)
+}
+
+/// Open one hub item (double-click / Play button). Photos are
+/// routed FIRST to the photo viewer (no increment, no save, no
+/// player — see the branch inside); videos mirror the
 /// Angular `openVideo` order: increment timesPlayed + lastPlayed in
 /// the hub object, persist immediately via core `hub::save`
 /// (save-on-change early adoption), then launch. The preferred
@@ -417,6 +430,7 @@ fn open_hub_item(
     settings: Signal<Value>,
     mut error_dialog: Signal<Option<ErrorDialog>>,
     mut status_note: Signal<String>,
+    mut photo_viewer_open: Signal<Option<usize>>,
     sink: &Arc<dyn vha_core::EventSink>,
     snapshot: &Arc<Mutex<CloseSnapshot>>,
 ) {
@@ -427,6 +441,21 @@ fn open_hub_item(
         .into_iter()
         .find(|item| item.index == image_index);
     let Some(item) = item else { return };
+
+    // Photo branch FIRST (before any increment/save/launch):
+    // photos open the viewer — the Signal holds the index into
+    // `photo_indices` over the current hub object — and return
+    // without touching timesPlayed/lastPlayed and without
+    // launching any player (preferred or default-app). A photo
+    // that somehow has no viewer position still never increments.
+    if item.is_photo {
+        let images = hub.get("images").cloned().unwrap_or(Value::Null);
+        if let Some(position) = photo_viewer_position(&images, image_index) {
+            photo_viewer_open.set(Some(position));
+        }
+        return;
+    }
+
     let full_path = crate::home::full_path_for(&hub, &item);
 
     // Increment + persist (Angular updateNumberOfTimesPlayed).
@@ -600,6 +629,12 @@ pub fn App() -> Element {
     let tag_exclusion = use_signal(Vec::<String>::new);
     let batch_mode = use_signal(|| false);
     let tag_selection = use_signal(std::collections::HashSet::<usize>::new);
+    // Photo viewer state (Phase 3 Slice 5, Task 1): Some(position
+    // into `home::photo_indices` over the current hub) while the
+    // viewer is open. Set only by `open_hub_item`'s photo branch;
+    // Task 2 renders the PhotoViewer overlay from this Signal (the
+    // placeholder render arm below is replaced there).
+    let photo_viewer_open = use_signal(|| None::<usize>);
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
     let face_download = use_signal(|| Value::Null);
@@ -813,6 +848,7 @@ pub fn App() -> Element {
             settings,
             error_dialog,
             status_note,
+            photo_viewer_open,
             &open_sink,
             &open_snapshot,
         );
@@ -926,6 +962,7 @@ pub fn App() -> Element {
     });
 
     let screen_now = *screen.read();
+    let photo_viewer_open_now = *photo_viewer_open.read();
     let error_now = error_dialog.read().clone();
     let progress_now = progress_text.read().clone();
     let status_now = status_note.read().clone();
@@ -1153,6 +1190,17 @@ pub fn App() -> Element {
                     },
                 }
             }
+            // Photo viewer overlay placeholder (Task 1): Task 2
+            // replaces this arm with the real PhotoViewer overlay
+            // rendered when `photo_viewer_open` is Some. Task 1
+            // lands with the Signal wiring complete but renders
+            // nothing visible.
+            if let Some(photo_pos) = photo_viewer_open_now {
+                div {
+                    style: "display: none;",
+                    "photo viewer placeholder: {photo_pos}"
+                }
+            }
         }
     }
 }
@@ -1218,5 +1266,24 @@ mod tests {
         assert!(!append_media_element(&mut hub, json!({ "hash": "x" })));
         let mut hub = json!({ "images": "nope" });
         assert!(!append_media_element(&mut hub, json!({ "hash": "x" })));
+    }
+
+    #[test]
+    fn photo_viewer_position_maps_hub_index_into_photo_list() {
+        // `open_hub_item`'s photo branch sets `photo_viewer_open` to
+        // the position within `photo_indices`, not the raw hub index:
+        // videos and deleted photos do not occupy viewer slots.
+        let images = json!([
+            { "kind": "video", "hash": "v0" },
+            { "kind": "photo", "hash": "p1" },
+            { "kind": "photo", "deleted": true, "hash": "p2" },
+            { "kind": "photo", "hash": "p3" }
+        ]);
+        assert_eq!(photo_viewer_position(&images, 1), Some(0));
+        assert_eq!(photo_viewer_position(&images, 3), Some(1));
+        // Non-photos (and deleted photos) have no viewer position.
+        assert_eq!(photo_viewer_position(&images, 0), None);
+        assert_eq!(photo_viewer_position(&images, 2), None);
+        assert_eq!(photo_viewer_position(&images, 99), None);
     }
 }
