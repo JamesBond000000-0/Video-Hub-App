@@ -29,6 +29,59 @@ use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
 use crate::protocol::{face_crop_url, media_url};
+use crate::tags::{
+    TagMutation, TagSort, TagSource, display_tags, manual_tag_suggestion, tag_text_color,
+};
+
+/// Angular's exact 3×3 manual-tag color palette (spec Goal 5), in
+/// row order.
+const TAG_PALETTE: [&str; 9] = [
+    "#FFADAD", "#FFD6A5", "#FDFFB6", "#CAFFBF", "#9BF6FF", "#A0C4FF", "#BDB2FF", "#FFC6FF",
+    "#FFFFFF",
+];
+
+/// Add-tag submit glue for the details-pane input (Enter submits the
+/// typed tag, Tab submits the typeahead suggestion): trims, rejects
+/// empty input silently, and — outside batch mode — rejects an
+/// exact-case duplicate of the displayed item's manual tags with the
+/// inline `already exists` note and NO callback. In batch mode the
+/// mutation targets every selected index and per-item duplicates are
+/// skipped silently by the App callback (`add_manual_tag` no-ops per
+/// item). A fired callback clears the input and the note.
+fn submit_tag_input(
+    on_tag_mutate: EventHandler<TagMutation>,
+    raw_tag: &str,
+    batch_on: bool,
+    selection: &[usize],
+    displayed_index: usize,
+    displayed_manual_tags: &[String],
+    mut tag_input: Signal<String>,
+    mut tag_note: Signal<String>,
+) {
+    let tag = raw_tag.trim();
+    if tag.is_empty() {
+        return;
+    }
+    if batch_on {
+        if selection.is_empty() {
+            return;
+        }
+    } else if displayed_manual_tags.iter().any(|existing| existing == tag) {
+        tag_note.set("already exists".to_string());
+        return;
+    }
+    let indices = if batch_on {
+        selection.to_vec()
+    } else {
+        vec![displayed_index]
+    };
+    on_tag_mutate.call(TagMutation::AddTag {
+        indices,
+        tag: tag.to_string(),
+    });
+    tag_input.set(String::new());
+    tag_note.set(String::new());
+}
 
 /// One hub image mapped for display. `index` is the position in the
 /// hub object's `images` array (used for open/increment mapping).
@@ -131,7 +184,7 @@ pub fn map_images(hub_object: &Value) -> Vec<GridItem> {
 }
 
 /// Case-insensitive substring search over cleanName + fileName +
-/// partialPath. Empty query matches everything.
+/// partialPath + any manual tag. Empty query matches everything.
 pub fn matches_search(item: &GridItem, query: &str) -> bool {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
@@ -140,6 +193,10 @@ pub fn matches_search(item: &GridItem, query: &str) -> bool {
     item.clean_name.to_lowercase().contains(&needle)
         || item.file_name.to_lowercase().contains(&needle)
         || item.partial_path.to_lowercase().contains(&needle)
+        || item
+            .tags
+            .iter()
+            .any(|tag| tag.to_lowercase().contains(&needle))
 }
 
 /// Person-filter predicate: with no filter (`person_filter` empty)
@@ -279,22 +336,20 @@ pub fn HomeView(
     /// `buttonSettings.tagExclusion.toggled` (default false).
     exclusion_on: bool,
 ) -> Element {
-    // Task 2 is plumbing only: the tag props above are consumed by
-    // the Tasks 3–4 UI. Bind them unused here so the signature is
-    // complete without rendering anything yet.
+    // Task 3 consumes the editor props (mutation/autoset callbacks,
+    // intersection/exclusion sets, batch/selection Signals, the three
+    // chip-source toggles). The union set + all three filter toggles
+    // are consumed by the Task 4 filter UI.
     let _tag_union = tag_union;
-    let _tag_intersection = tag_intersection;
-    let _tag_exclusion = tag_exclusion;
-    let _batch_mode = batch_mode;
-    let _tag_selection = tag_selection;
-    let _on_tag_mutate = on_tag_mutate;
-    let _on_tag_filter_autoset = on_tag_filter_autoset;
-    let _manual_tags_on = manual_tags_on;
-    let _auto_file_on = auto_file_on;
-    let _auto_folder_on = auto_folder_on;
     let _union_on = union_on;
     let _intersection_on = intersection_on;
     let _exclusion_on = exclusion_on;
+    let tag_intersection = tag_intersection;
+    let tag_exclusion = tag_exclusion;
+    let batch_mode = batch_mode;
+    let tag_selection = tag_selection;
+    let on_tag_mutate = on_tag_mutate;
+    let on_tag_filter_autoset = on_tag_filter_autoset;
     let mut person_filter = person_filter;
     let mut query = use_signal(String::new);
     let mut view_mode = use_signal(|| ViewMode::Thumbnail);
@@ -304,6 +359,13 @@ pub fn HomeView(
     // element-relative mouse coordinates over the fixed-width tile.
     let mut scrub = use_signal(|| 0.0f64);
     let mut first_row = use_signal(|| 0usize);
+    // Details-pane tag editor (Task 3): add-tag input text, the
+    // duplicate inline note, and the color-picker popover state
+    // (tag name + client coordinates of the opening right-click).
+    let tag_input = use_signal(String::new);
+    let tag_note = use_signal(String::new);
+    let picker_tag = use_signal(|| None::<String>);
+    let picker_pos = use_signal(|| (0.0f64, 0.0f64));
 
     let Some(hub_object) = hub_object else {
         return rsx! {
@@ -367,6 +429,44 @@ pub fn HomeView(
             }
         })
         .unwrap_or_default();
+
+    // Details-pane tag editor state (Task 3): chips for the selected
+    // item, the typeahead suggestion over ALL hub manual tags
+    // (recomputed per keystroke from the current input), the sorted
+    // batch-selection indices, and the picker popover state.
+    let tag_colors = hub_object
+        .get("tagColors")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let selected_chips = selected
+        .as_ref()
+        .map(|item| {
+            display_tags(
+                &item.tags,
+                &item.clean_name,
+                &item.partial_path,
+                manual_tags_on,
+                auto_file_on,
+                auto_folder_on,
+                &tag_colors,
+            )
+        })
+        .unwrap_or_default();
+    let tag_input_now = tag_input.read().clone();
+    let all_manual_tags: Vec<String> = items
+        .iter()
+        .flat_map(|item| item.tags.iter().cloned())
+        .collect();
+    let tag_suggestion = manual_tag_suggestion(&all_manual_tags, tag_input_now.trim());
+    let tag_note_now = tag_note.read().clone();
+    let batch_on = *batch_mode.read();
+    let selection_indices: Vec<usize> = {
+        let mut indices: Vec<usize> = tag_selection.read().iter().copied().collect();
+        indices.sort_unstable();
+        indices
+    };
+    let picker_now = picker_tag.read().clone();
+    let picker_pos_now = *picker_pos.read();
 
     let (columns, row_h) = match mode {
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
@@ -598,8 +698,192 @@ pub fn HomeView(
                                 p { strong { "解像度: " } "{item.width}×{item.height}" }
                                 p { strong { "再生回数: " } "{item.times_played}" }
                                 p { strong { "スター: " } "{selected_stars_text}" }
-                                if !item.tags.is_empty() {
-                                    p { strong { "タグ: " } "{item.tags.join(\", \")}" }
+                                if !selected_chips.is_empty() {
+                                    div {
+                                        style: "margin-top: 4px;",
+                                        strong { "タグ: " }
+                                        for chip in selected_chips {
+                                            {
+                                                let is_manual = chip.source == TagSource::Manual;
+                                                let chip_title = if is_manual {
+                                                    "クリック: フィルターに追加 / Shift+クリック: 除外に追加 / 右クリック・色ボタン: 色を変更"
+                                                } else {
+                                                    "クリック: フィルターに追加 / Shift+クリック: 除外に追加"
+                                                };
+                                                let removable = chip.removable;
+                                                let chip_bg = chip.color.clone();
+                                                let chip_fg = tag_text_color(&chip.color);
+                                                let chip_name = chip.name.clone();
+                                                let click_name = chip.name.clone();
+                                                let context_name = chip.name.clone();
+                                                let palette_name = chip.name.clone();
+                                                let remove_name = chip.name.clone();
+                                                let displayed_index = item.index;
+                                                let chip_batch = batch_on;
+                                                let chip_selection = selection_indices.clone();
+                                                let chip_mutate = on_tag_mutate;
+                                                let chip_mutate_remove = on_tag_mutate;
+                                                let chip_autoset = on_tag_filter_autoset;
+                                                let mut chip_intersection = tag_intersection;
+                                                let mut chip_exclusion = tag_exclusion;
+                                                let mut context_picker = picker_tag;
+                                                let mut context_pos = picker_pos;
+                                                let mut palette_picker = picker_tag;
+                                                let mut palette_pos = picker_pos;
+                                                rsx! {
+                                                    span {
+                                                        key: "{chip_name}",
+                                                        title: "{chip_title}",
+                                                        style: format!("display: inline-flex; align-items: center; gap: 2px; background: {chip_bg}; color: {chip_fg}; border-radius: 10px; padding: 2px 8px; margin: 2px 4px 2px 0; cursor: pointer; font-size: 12px;"),
+                                                        onclick: move |e: MouseEvent| {
+                                                            e.stop_propagation();
+                                                            let modifiers = e.modifiers();
+                                                            // Gesture precedence: batch > Alt-remove-batch >
+                                                            // Shift-exclusion > plain. In batch mode the
+                                                            // mutation targets the SELECTION indices.
+                                                            if chip_batch {
+                                                                if chip_selection.is_empty() {
+                                                                    return;
+                                                                }
+                                                                let mutation = if modifiers.contains(Modifiers::ALT) {
+                                                                    TagMutation::RemoveTag {
+                                                                        indices: chip_selection.clone(),
+                                                                        tag: click_name.clone(),
+                                                                    }
+                                                                } else {
+                                                                    TagMutation::AddTag {
+                                                                        indices: chip_selection.clone(),
+                                                                        tag: click_name.clone(),
+                                                                    }
+                                                                };
+                                                                chip_mutate.call(mutation);
+                                                            } else if modifiers.contains(Modifiers::SHIFT) {
+                                                                chip_autoset.call(TagSort::Exclusion);
+                                                                let mut set = chip_exclusion.write();
+                                                                if !set.iter().any(|tag| tag == &click_name) {
+                                                                    set.push(click_name.clone());
+                                                                }
+                                                            } else {
+                                                                chip_autoset.call(TagSort::Intersection);
+                                                                let mut set = chip_intersection.write();
+                                                                if !set.iter().any(|tag| tag == &click_name) {
+                                                                    set.push(click_name.clone());
+                                                                }
+                                                            }
+                                                        },
+                                                        oncontextmenu: move |e: MouseEvent| {
+                                                            if is_manual {
+                                                                e.prevent_default();
+                                                                e.stop_propagation();
+                                                                context_pos.set((e.client_coordinates().x, e.client_coordinates().y));
+                                                                context_picker.set(Some(context_name.clone()));
+                                                            }
+                                                        },
+                                                        "{chip_name}"
+                                                        if removable {
+                                                            button {
+                                                                title: "タグを削除",
+                                                                style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                                                onclick: move |e: MouseEvent| {
+                                                                    e.stop_propagation();
+                                                                    chip_mutate_remove.call(TagMutation::RemoveTag {
+                                                                        indices: vec![displayed_index],
+                                                                        tag: remove_name.clone(),
+                                                                    });
+                                                                },
+                                                                "×"
+                                                            }
+                                                        }
+                                                        if is_manual {
+                                                            button {
+                                                                title: "タグ色を変更",
+                                                                style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                                                onclick: move |e: MouseEvent| {
+                                                                    e.stop_propagation();
+                                                                    let point = e.client_coordinates();
+                                                                    if palette_picker.read().as_deref() == Some(palette_name.as_str()) {
+                                                                        palette_picker.set(None);
+                                                                    } else {
+                                                                        palette_pos.set((point.x, point.y));
+                                                                        palette_picker.set(Some(palette_name.clone()));
+                                                                    }
+                                                                },
+                                                                "色"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if manual_tags_on {
+                                    {
+                                        let input_value = tag_input_now.clone();
+                                        let mut input_signal = tag_input;
+                                        let mut input_note_signal = tag_note;
+                                        let key_mutate = on_tag_mutate;
+                                        let key_batch = batch_on;
+                                        let key_selection = selection_indices.clone();
+                                        let key_index = item.index;
+                                        let key_manual = item.tags.clone();
+                                        let mut key_input = tag_input;
+                                        let mut key_note = tag_note;
+                                        let key_suggestion = tag_suggestion.clone();
+                                        let note_text = tag_note_now.clone();
+                                        let suggestion_text = tag_suggestion.clone().unwrap_or_default();
+                                        let has_suggestion = tag_suggestion.is_some();
+                                        rsx! {
+                                            div {
+                                                style: "margin-top: 6px;",
+                                                div {
+                                                    style: "display: flex; gap: 6px; align-items: center;",
+                                                    input {
+                                                        r#type: "text",
+                                                        placeholder: "タグを追加",
+                                                        value: "{input_value}",
+                                                        oninput: move |e: FormEvent| {
+                                                            input_signal.set(e.value());
+                                                            input_note_signal.set(String::new());
+                                                        },
+                                                        onkeydown: move |e: KeyboardEvent| {
+                                                            match e.key() {
+                                                                Key::Enter => {
+                                                                    let typed = key_input.read().clone();
+                                                                    submit_tag_input(key_mutate, &typed, key_batch, &key_selection, key_index, &key_manual, key_input, key_note);
+                                                                }
+                                                                Key::Tab => {
+                                                                    if let Some(suggestion) = &key_suggestion {
+                                                                        e.prevent_default();
+                                                                        let suggestion = suggestion.clone();
+                                                                        submit_tag_input(key_mutate, &suggestion, key_batch, &key_selection, key_index, &key_manual, key_input, key_note);
+                                                                    }
+                                                                }
+                                                                Key::Escape => {
+                                                                    key_input.set(String::new());
+                                                                    key_note.set(String::new());
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                        },
+                                                        style: "flex: 1; max-width: 200px; padding: 4px;",
+                                                    }
+                                                    if has_suggestion {
+                                                        span {
+                                                            style: "color: #666; font-size: 12px;",
+                                                            "{suggestion_text}"
+                                                        }
+                                                    }
+                                                }
+                                                if !note_text.is_empty() {
+                                                    div {
+                                                        style: "color: #b00020; font-size: 12px; margin-top: 2px;",
+                                                        "{note_text}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 button {
                                     onclick: {
@@ -614,6 +898,71 @@ pub fn HomeView(
                         None => rsx! {
                             p { "アイテムをクリックすると詳細がここに表示されます" }
                         },
+                    }
+                    if picker_now.is_some() {
+                        {
+                            let open_tag = picker_now.clone().unwrap_or_default();
+                            let mut overlay_close = picker_tag;
+                            let popover_close = picker_tag;
+                            let mut popover_close_esc = picker_tag;
+                            let reset_tag = open_tag.clone();
+                            let reset_mutate = on_tag_mutate;
+                            let mut reset_close = picker_tag;
+                            rsx! {
+                                div {
+                                    style: "position: fixed; inset: 0; z-index: 40;",
+                                    onclick: move |_| overlay_close.set(None),
+                                    div {
+                                        style: format!("position: fixed; left: min({}px, calc(100vw - 180px)); top: {}px; z-index: 50; background: #fff; border: 1px solid #999; padding: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.3);", picker_pos_now.0, picker_pos_now.1 + 6.0),
+                                        tabindex: "0",
+                                        autofocus: true,
+                                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                                        onkeydown: move |e: KeyboardEvent| {
+                                            if e.key() == Key::Escape {
+                                                popover_close_esc.set(None);
+                                            }
+                                        },
+                                        div {
+                                            style: "display: grid; grid-template-columns: repeat(3, 26px); gap: 4px;",
+                                            for hex in TAG_PALETTE {
+                                                {
+                                                    let pick_tag = open_tag.clone();
+                                                    let pick_mutate = on_tag_mutate;
+                                                    let mut pick_close = popover_close;
+                                                    rsx! {
+                                                        button {
+                                                            key: "{hex}",
+                                                            title: "{hex}",
+                                                            style: format!("width: 26px; height: 26px; background: {hex}; border: 1px solid #999; cursor: pointer; padding: 0; margin: 0;"),
+                                                            onclick: move |e: MouseEvent| {
+                                                                e.stop_propagation();
+                                                                pick_mutate.call(TagMutation::SetColor {
+                                                                    tag: pick_tag.clone(),
+                                                                    color: Some(hex.to_string()),
+                                                                });
+                                                                pick_close.set(None);
+                                                            },
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        button {
+                                            style: "margin-top: 6px; width: 100%;",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                reset_mutate.call(TagMutation::SetColor {
+                                                    tag: reset_tag.clone(),
+                                                    color: None,
+                                                });
+                                                reset_close.set(None);
+                                            },
+                                            "色をリセット"
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -736,6 +1085,20 @@ mod tests {
         assert!(matches_search(first, "/MUSIC/"));
         assert!(!matches_search(first, "second"));
         assert!(matches_search(&items[1], "second video"));
+    }
+
+    #[test]
+    fn search_predicate_includes_manual_tags() {
+        let items = map_images(&sample_hub());
+        let first = &items[0]; // tags: ["music", "live"]
+        // Tag-only terms (absent from name/file/path) match,
+        // case-insensitive substring over manual tags.
+        assert!(matches_search(first, "LIVE"));
+        assert!(matches_search(first, "liv"));
+        assert!(matches_search(first, "usic"));
+        assert!(!matches_search(first, "jazz"));
+        // Item without tags is unaffected.
+        assert!(!matches_search(&items[1], "live"));
     }
 
     #[test]
