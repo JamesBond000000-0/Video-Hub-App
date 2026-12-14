@@ -168,20 +168,39 @@ fn main() {
 
     // Single-instance acquisition (Phase 4 Task 3) MUST run here:
     // after portable detection (above) and BEFORE `VhaState::new()`
-    // and window creation. A duplicate process (`None` =>
+    // and window creation. A duplicate process (`Duplicate` =>
     // `ERROR_ALREADY_EXISTS`) forwards its `.vha2` argv path, if
     // any, to the running instance over the named pipe and exits 0
-    // WITHOUT creating state or a window. The primary's guard is
-    // leaked with `forget` so the mutex handle is held for the
-    // process lifetime and can never be dropped early (see
-    // `single_instance.rs`).
+    // WITHOUT creating state or a window — but a failed forward of
+    // a present launch file exits 1 (`duplicate_exit_code`), since
+    // exiting 0 would silently lose the launch. A hard mutex
+    // failure (`Failed`) logs and exits 1 WITHOUT forwarding. The
+    // primary's guard is leaked with `forget` so the mutex handle
+    // is held for the process lifetime and can never be dropped
+    // early (see `single_instance.rs`).
     let instance_guard = match single_instance::try_acquire_single_instance() {
-        Some(guard) => guard,
-        None => {
+        single_instance::SingleInstance::Primary(guard) => guard,
+        single_instance::SingleInstance::Duplicate => {
+            let mut forwarded = true;
             if let Some(path) = &launch_file {
-                let _ = single_instance::forward_launch_file(&path.to_string_lossy());
+                forwarded = single_instance::forward_launch_file(&path.to_string_lossy());
+                if !forwarded {
+                    eprintln!(
+                        "vha-desktop: another instance is already running, but forwarding launch file '{}' over the named pipe failed; the hub was not opened in the running instance",
+                        path.display()
+                    );
+                }
             }
-            std::process::exit(0);
+            std::process::exit(single_instance::duplicate_exit_code(
+                launch_file.is_some(),
+                forwarded,
+            ));
+        }
+        single_instance::SingleInstance::Failed(error) => {
+            eprintln!(
+                "vha-desktop: failed to create the single-instance mutex (GetLastError={error}); refusing to start or forward"
+            );
+            std::process::exit(1);
         }
     };
     std::mem::forget(instance_guard);

@@ -15,7 +15,12 @@
 //! - Duplicate process: mutex creation reports
 //!   `ERROR_ALREADY_EXISTS`, so `main` forwards its `.vha2` argv
 //!   path (if any) over the named pipe and exits 0 without creating
-//!   state or a window.
+//!   state or a window. A failed forward reports failure instead
+//!   (exit 1 via `duplicate_exit_code`): exiting 0 would silently
+//!   lose the launch file. A hard `CreateMutexW` failure is a
+//!   distinct tri-state (`Failed`): `main` logs it and exits
+//!   non-zero WITHOUT forwarding — conflating it with `Duplicate`
+//!   would silently drop the launch the same way.
 //! - Primary listener: a spawned thread accepts one connection per
 //!   launch, reads the UTF-8 path up to the newline terminator (or
 //!   EOF), and routes it through core
@@ -63,6 +68,65 @@ pub(crate) struct SingleInstanceGuard {
     handle: usize,
 }
 
+/// Win32 `ERROR_ALREADY_EXISTS` code (mirrors the windows-sys
+/// constant of the same name; kept local so the pure classifier
+/// below needs no Win32 types).
+const ERROR_ALREADY_EXISTS_CODE: u32 = 183;
+
+/// Outcome of one `CreateMutexW` attempt, classified purely from
+/// (handle-is-null, last-error) so the decision is unit-testable
+/// without touching Win32.
+#[derive(Debug, PartialEq, Eq)]
+enum MutexOutcome {
+    /// Handle obtained and the mutex was created by this process
+    /// (a non-183 last-error alongside a live handle is stale
+    /// thread state from before the call and is ignored).
+    Created,
+    /// Handle obtained but the named mutex already existed:
+    /// another instance owns the slot.
+    AlreadyExists,
+    /// No handle: creation failed outright with this code.
+    Failed(u32),
+}
+
+fn classify_mutex_outcome(handle_is_null: bool, last_error: u32) -> MutexOutcome {
+    if handle_is_null {
+        MutexOutcome::Failed(last_error)
+    } else if last_error == ERROR_ALREADY_EXISTS_CODE {
+        MutexOutcome::AlreadyExists
+    } else {
+        MutexOutcome::Created
+    }
+}
+
+/// Tri-state result of claiming the single-instance slot. The
+/// distinction matters to the caller: `Duplicate` may forward and
+/// exit 0, while `Failed` must neither forward nor exit 0 (the
+/// launch file would be silently lost and the failure invisible).
+pub(crate) enum SingleInstance {
+    /// This process created the mutex and owns the slot.
+    Primary(SingleInstanceGuard),
+    /// The mutex already existed (`ERROR_ALREADY_EXISTS`): a
+    /// primary instance is running.
+    Duplicate,
+    /// `CreateMutexW` failed outright (no handle) with this
+    /// `GetLastError` code.
+    Failed(u32),
+}
+
+/// Exit code for the duplicate branch: 0 when there was nothing to
+/// forward or the forward succeeded; 1 when a launch file was
+/// present but forwarding it failed (the hub never reaches the
+/// running instance, so the duplicate launch must not report
+/// success).
+pub(crate) fn duplicate_exit_code(has_launch_file: bool, forwarded: bool) -> i32 {
+    if has_launch_file && !forwarded {
+        1
+    } else {
+        0
+    }
+}
+
 /// UTF-16LE, NUL-terminated form of an instance name for Win32 `*W`
 /// APIs.
 fn wide_name(name: &str) -> Vec<u16> {
@@ -101,8 +165,7 @@ pub(crate) fn decode_forward_payload(payload: &[u8]) -> Option<String> {
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 #[cfg(windows)]
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -118,37 +181,36 @@ use windows_sys::Win32::System::Pipes::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::CreateMutexW;
 
-/// Claim the single-instance slot. `Some(guard)` when this process
-/// created the mutex (primary); `None` when it already existed
-/// (`ERROR_ALREADY_EXISTS`, duplicate) or creation failed outright
-/// (logged; the caller treats both as "not primary").
+/// Claim the single-instance slot. `Primary` when this process
+/// created the mutex; `Duplicate` when it already existed
+/// (`ERROR_ALREADY_EXISTS`); `Failed(code)` when `CreateMutexW`
+/// failed outright. The last-error code is captured immediately
+/// after the call, before any other Win32 call can overwrite it
+/// (e.g. the `CloseHandle` on the duplicate path).
 #[cfg(windows)]
-pub(crate) fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
+pub(crate) fn try_acquire_single_instance() -> SingleInstance {
     let name = mutex_name_wide();
     let handle = unsafe { CreateMutexW(std::ptr::null::<SECURITY_ATTRIBUTES>(), 0, name.as_ptr()) };
-    if handle.is_null() {
-        eprintln!(
-            "vha-desktop: CreateMutexW({MUTEX_NAME}) failed, GetLastError={}",
-            unsafe { GetLastError() }
-        );
-        return None;
-    }
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        unsafe {
-            CloseHandle(handle);
+    let last_error = unsafe { GetLastError() };
+    match classify_mutex_outcome(handle.is_null(), last_error) {
+        MutexOutcome::Created => SingleInstance::Primary(SingleInstanceGuard {
+            handle: handle as usize,
+        }),
+        MutexOutcome::AlreadyExists => {
+            unsafe {
+                CloseHandle(handle);
+            }
+            SingleInstance::Duplicate
         }
-        return None;
+        MutexOutcome::Failed(code) => SingleInstance::Failed(code),
     }
-    Some(SingleInstanceGuard {
-        handle: handle as usize,
-    })
 }
 
 #[cfg(not(windows))]
-pub(crate) fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
+pub(crate) fn try_acquire_single_instance() -> SingleInstance {
     // Non-Windows is unverified (entry condition 10): no named-mutex
     // claim, always primary.
-    Some(SingleInstanceGuard { handle: 0 })
+    SingleInstance::Primary(SingleInstanceGuard { handle: 0 })
 }
 
 /// Read one forwarded payload from a connected pipe instance: until
@@ -393,5 +455,38 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn mutex_outcome_classifies_created_duplicate_and_failure() {
+        // Live handle, no error: this process created the mutex.
+        assert_eq!(classify_mutex_outcome(false, 0), MutexOutcome::Created);
+        // Live handle with a stale non-183 code: still Created (the
+        // code is pre-call thread state, ignored on success).
+        assert_eq!(classify_mutex_outcome(false, 5), MutexOutcome::Created);
+        // Live handle + ERROR_ALREADY_EXISTS: a primary owns it.
+        assert_eq!(
+            classify_mutex_outcome(false, ERROR_ALREADY_EXISTS_CODE),
+            MutexOutcome::AlreadyExists
+        );
+        // Null handle always Failed, whatever the code says — the
+        // duplicate branch must never see a hard failure.
+        assert_eq!(classify_mutex_outcome(true, 5), MutexOutcome::Failed(5));
+        assert_eq!(
+            classify_mutex_outcome(true, ERROR_ALREADY_EXISTS_CODE),
+            MutexOutcome::Failed(ERROR_ALREADY_EXISTS_CODE)
+        );
+    }
+
+    #[test]
+    fn duplicate_exit_code_requires_successful_forward_when_file_present() {
+        // Nothing to forward: success either way.
+        assert_eq!(duplicate_exit_code(false, false), 0);
+        assert_eq!(duplicate_exit_code(false, true), 0);
+        // File forwarded: success.
+        assert_eq!(duplicate_exit_code(true, true), 0);
+        // File present but forward failed: the launch is lost, so
+        // the duplicate must not report success.
+        assert_eq!(duplicate_exit_code(true, false), 1);
     }
 }
