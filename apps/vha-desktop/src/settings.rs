@@ -24,8 +24,21 @@
 //! the status line (the hub snapshot keeps the merged object dirty
 //! for the close-save retry, mirroring the watch-toggle flow).
 //!
-//! Deferred with reasons (recorded): the photo settings block and
-//! shortcuts editing (no MVP consumer), remote server settings,
+//! Photo settings ARE included (Phase 3 Slice 5): the same
+//! whole-object patch flow for the single `enabled` key —
+//! `with_photo_defaults(current)` (core defaults `{enabled: false}`)
+//! with `enabled` replaced goes to core `photo_settings_updated`
+//! first, then the same object is merged into the hub object's
+//! `photoSettings` and saved through `save_hub_object`. The UI
+//! reads the current value from core state
+//! (`VhaState::photo_settings()`, seeded from the hub object at
+//! hub open), so a failed core patch leaves the displayed value
+//! at the last-saved one and a failed hub save only notes
+//! `photo settings not saved: {error}`. Toggling does not rescan:
+//! it applies from the next import (Angular parity).
+//!
+//! Deferred with reasons (recorded): shortcuts editing (no MVP
+//! consumer), remote server settings,
 //! resetSettings, vhaFileHistory editing, and applying the selected
 //! language's translations (Phase 3 i18n; the dropdown only persists
 //! `appState.language`). Watch toggles ARE included: they reuse core
@@ -226,6 +239,33 @@ pub fn face_settings_patch(current: &Value, key: &str, value: Value) -> Value {
         object.insert(key.to_string(), value);
     }
     patch
+}
+
+/// Photo settings with missing keys filled from the core defaults
+/// (`photo_settings_with_defaults`: `{enabled: false}` overlaid
+/// with the saved object's keys, extra keys preserved; a
+/// non-object `settings` yields the defaults object itself),
+/// mirroring [`face_settings_patch`]'s defaults fill.
+pub(crate) fn with_photo_defaults(settings: &Value) -> Value {
+    vha_core::photo::photo_settings_with_defaults(Some(settings))
+}
+
+/// Whole-object photo-settings patch: the defaults-filled current
+/// settings with `enabled` replaced.
+pub(crate) fn photo_settings_patch(current: &Value, enabled: bool) -> Value {
+    let mut patch = with_photo_defaults(current);
+    if let Some(object) = patch.as_object_mut() {
+        object.insert("enabled".to_string(), Value::Bool(enabled));
+    }
+    patch
+}
+
+/// Current `photoSettings.enabled` (false when absent/non-bool).
+pub(crate) fn photo_enabled(settings: &Value) -> bool {
+    settings
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Whether a committed face-settings patch must also trigger a
@@ -764,6 +804,56 @@ fn commit_face_edit(
     }
 }
 
+/// Commit one photo-settings edit (whole-object patch flow,
+/// mirroring [`commit_face_edit`]): build the defaults-filled
+/// current settings (`VhaState::photo_settings()`, seeded from the
+/// hub object at hub open) with `enabled` replaced, send it to
+/// core `photo_settings_updated` FIRST (its args are
+/// `(state, [patch])` — no sink), then merge the same object into
+/// the hub object's `photoSettings` and save immediately via
+/// `save_hub_object`. A failed core patch changes nothing (the UI
+/// reads core state, so the controlled checkbox reverts) and a
+/// failed hub save leaves the core patch standing; both only note
+/// `photo settings not saved: {error}` in the status line (the hub
+/// snapshot keeps the merged object dirty for the close-save
+/// retry). Toggling never rescans — it applies from the next
+/// import.
+fn commit_photo_edit(
+    state: &SharedState,
+    snapshot: &SharedSnapshot,
+    hub_object: &mut Signal<Option<Value>>,
+    status_note: &mut Signal<String>,
+    enabled: bool,
+) {
+    let current = state.0.photo_settings().unwrap_or(Value::Null);
+    let patch = photo_settings_patch(&current, enabled);
+    if let Err(error) =
+        vha_core::handlers::photo_settings_updated(&state.0, vec![patch.clone()])
+    {
+        status_note.set(format!("photo settings not saved: {error}"));
+        return;
+    }
+
+    // Merge the same object into the hub snapshot object + save
+    // (face-edit pattern): the hub-object Signal updates before
+    // the save attempt; on failure the merged object stays in the
+    // snapshot dirty for the close-save retry.
+    let mut hub = hub_object.read().clone();
+    if let Some(hub_value) = hub.as_mut() {
+        if !hub_value.is_object() {
+            *hub_value = json!({});
+        }
+        if let Some(object) = hub_value.as_object_mut() {
+            object.insert("photoSettings".to_string(), patch.clone());
+        }
+        let saved_hub = hub_value.clone();
+        hub_object.set(Some(saved_hub.clone()));
+        if let Err(error) = save_hub_object(&snapshot.0, &saved_hub) {
+            status_note.set(format!("photo settings not saved: {error}"));
+        }
+    }
+}
+
 /// Settings screen. All controls are disabled (and the load error
 /// is shown) when the startup settings load failed — saving is
 /// blocked in that state, see `close_state::save_settings_edit`.
@@ -888,6 +978,11 @@ pub fn SettingsView(
     let tag_union_now = get_tag_toggle(&settings_now, "tagUnion", false);
     let tag_intersection_now = get_tag_toggle(&settings_now, "tagIntersection", false);
     let tag_exclusion_now = get_tag_toggle(&settings_now, "tagExclusion", false);
+    // Photo toggle (Phase 3 Slice 5): current value read from core
+    // state (seeded from the hub object at hub open), defaults
+    // filled (`{enabled: false}`).
+    let photo_now = with_photo_defaults(&state.0.photo_settings().unwrap_or(Value::Null));
+    let photo_enabled_now = photo_enabled(&photo_now);
 
     let face_status_now = face_model_status.read().clone();
     let status_known = face_status_now.is_object();
@@ -1148,6 +1243,8 @@ pub fn SettingsView(
     let state_tag_intersection = state.clone();
     let snap_tag_exclusion = snapshot.clone();
     let state_tag_exclusion = state.clone();
+    let snap_photo = snapshot.clone();
+    let state_photo = state.clone();
     let state_download = state.clone();
     let sink_download = sink.clone();
     let state_download_cancel = state.clone();
@@ -1877,6 +1974,39 @@ pub fn SettingsView(
                     }
                 }
             }
+            // Photos (Phase 3 Slice 5): whole-object patch flow
+            // (core first, then hub save — see `commit_photo_edit`),
+            // disabled without an open hub. Like the face section
+            // it writes the hub file, not settings.json, so a
+            // failed startup load does not gate it. Toggling does
+            // not rescan — it applies from the next import.
+            h3 { "写真 (Photos)" }
+            div { style: "margin-bottom: 12px;",
+                if !hub_present {
+                    p { "No hub open: photo settings cannot be changed until a hub is opened (they are stored per hub)." }
+                }
+                div { style: "margin-bottom: 6px;",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "photo enabled",
+                            checked: photo_enabled_now,
+                            disabled: !hub_present,
+                            onclick: {
+                                let next = !photo_enabled_now;
+                                move |_| {
+                                    commit_photo_edit(
+                                        &state_photo, &snap_photo,
+                                        &mut hub_object, &mut status_note, next,
+                                    );
+                                }
+                            },
+                        }
+                        " 写真を取り込む"
+                    }
+                }
+                p { "Note: applies from the next import; enabling this does not rescan the current hub." }
+            }
             // Tag toggles (Phase 3 Slice 3, Task 4): settings.json
             // `buttonSettings.<key>.toggled` via `commit_tag_toggle`
             // (merge-preserving save-on-change; disabled while the
@@ -2017,7 +2147,7 @@ pub fn SettingsView(
                 }
             }
             // Deferred blocks (keys preserved untouched, see module docs):
-            // photo settings, shortcuts, remote server, resetSettings,
+            // shortcuts, remote server, resetSettings,
             // vhaFileHistory, ~97 other buttonSettings toggles.
         }
     }
@@ -2278,6 +2408,31 @@ mod tests {
         assert_eq!(from_null["enabled"], json!(true));
         assert_eq!(from_null["autoScanNew"], json!(true));
         assert_eq!(from_null["modelPack"], json!("quality"));
+    }
+
+    #[test]
+    fn photo_settings_patch_fills_defaults_replaces_enabled_preserves_extras() {
+        let current = json!({
+            "enabled": true,
+            "futureKey": { "keep": [1, 2] }
+        });
+        let patch = photo_settings_patch(&current, false);
+        assert_eq!(patch["enabled"], json!(false));
+        // Unknown extra keys survive verbatim.
+        assert_eq!(patch["futureKey"], json!({ "keep": [1, 2] }));
+        // Missing keys filled from the core defaults.
+        assert_eq!(with_photo_defaults(&json!({})), json!({ "enabled": false }));
+        assert_eq!(with_photo_defaults(&Value::Null), json!({ "enabled": false }));
+        // Non-object current -> defaults object + the edited key.
+        let from_null = photo_settings_patch(&Value::Null, true);
+        assert_eq!(from_null, json!({ "enabled": true }));
+        let from_string = photo_settings_patch(&json!("sparse"), false);
+        assert_eq!(from_string, json!({ "enabled": false }));
+        // Enabled reads: absent/non-bool -> false.
+        assert!(!photo_enabled(&json!({})));
+        assert!(!photo_enabled(&json!({ "enabled": "yes" })));
+        assert!(photo_enabled(&json!({ "enabled": true })));
+        assert!(!photo_enabled(&patch));
     }
 
     #[test]

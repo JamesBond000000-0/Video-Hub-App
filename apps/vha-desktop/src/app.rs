@@ -139,6 +139,7 @@ fn handle_event(
     mut face_faces_person: Signal<String>,
     mut face_download: Signal<Value>,
     mut face_index_version: Signal<u64>,
+    mut photo_viewer_open: Signal<Option<usize>>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -260,6 +261,11 @@ fn handle_event(
             tag_exclusion.set(Vec::new());
             batch_mode.set(false);
             tag_selection.set(std::collections::HashSet::new());
+            // Photo viewer state is hub-scoped too: a position from
+            // the previous hub must never resolve against the new
+            // hub's photos (Task 2 render validation is the second
+            // belt; this clear is the first).
+            photo_viewer_open.set(None);
             // Bump the payload version so any mounted Persons view
             // resets its two-click arms against the cleared index.
             let mut version = face_index_version.write();
@@ -632,8 +638,8 @@ pub fn App() -> Element {
     // Photo viewer state (Phase 3 Slice 5, Task 1): Some(position
     // into `home::photo_indices` over the current hub) while the
     // viewer is open. Set only by `open_hub_item`'s photo branch;
-    // Task 2 renders the PhotoViewer overlay from this Signal (the
-    // placeholder render arm below is replaced there).
+    // the PhotoViewer overlay renders from this Signal (cleared
+    // on hub switch in `handle_event`, validated at render).
     let photo_viewer_open = use_signal(|| None::<usize>);
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
@@ -686,6 +692,7 @@ pub fn App() -> Element {
                         face_faces_person,
                         face_download,
                         face_index_version,
+                        photo_viewer_open,
                     );
                 }
             }
@@ -723,6 +730,26 @@ pub fn App() -> Element {
             }
             Err(error) => {
                 status_for_effect.set(format!("wizard settings not saved: {error}"));
+            }
+        }
+    });
+
+    // Photo viewer position validation (Phase 3 Slice 5, Task 2):
+    // a position that no longer resolves against the current hub
+    // (hub switched without the final-object-returning clear, hub
+    // closed, or photos removed) is cleared here; the render arm
+    // below additionally renders nothing for such a position.
+    // Reading both Signals subscribes this effect to hub switches
+    // and viewer navigation; clearing to None re-runs it as a no-op.
+    let mut photo_open_for_effect = photo_viewer_open;
+    let hub_for_photo_effect = hub_object;
+    use_effect(move || {
+        let open_snapshot = *photo_open_for_effect.read();
+        if let Some(pos) = open_snapshot {
+            let hub_snapshot = hub_for_photo_effect.read().clone();
+            if crate::photo_viewer::validated_photo_position(hub_snapshot.as_ref(), pos).is_none()
+            {
+                photo_open_for_effect.set(None);
             }
         }
     });
@@ -1190,15 +1217,24 @@ pub fn App() -> Element {
                     },
                 }
             }
-            // Photo viewer overlay placeholder (Task 1): Task 2
-            // replaces this arm with the real PhotoViewer overlay
-            // rendered when `photo_viewer_open` is Some. Task 1
-            // lands with the Signal wiring complete but renders
-            // nothing visible.
+            // Photo viewer overlay (Phase 3 Slice 5, Task 2):
+            // rendered only when the Signal position still
+            // resolves against a freshly computed
+            // `photo_indices(hub["images"])` — no hub or an
+            // out-of-range position renders nothing (and the
+            // validation effect above clears the Signal). The
+            // component re-resolves the item the same way.
             if let Some(photo_pos) = photo_viewer_open_now {
-                div {
-                    style: "display: none;",
-                    "photo viewer placeholder: {photo_pos}"
+                if crate::photo_viewer::validated_photo_position(
+                    hub_now.as_ref(),
+                    photo_pos,
+                )
+                .is_some()
+                {
+                    crate::photo_viewer::PhotoViewer {
+                        hub_object: hub_now.clone(),
+                        photo_viewer_open,
+                    }
                 }
             }
         }

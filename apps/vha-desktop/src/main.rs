@@ -12,6 +12,7 @@ mod app;
 mod close_state;
 mod home;
 mod persons;
+mod photo_viewer;
 mod protocol;
 mod settings;
 mod sink;
