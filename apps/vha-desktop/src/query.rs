@@ -9,10 +9,6 @@
 //! Angular `home.component.ts`. Pipeline integration (applying the
 //! predicates to the grid) lands in Task 2.
 
-// Task 2 wires this module into the home pipeline; until then the
-// helpers are only exercised by unit tests.
-#![allow(dead_code)]
-
 use crate::home::GridItem;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
@@ -427,6 +423,11 @@ pub(crate) fn starts_with_matches(clean_name: &str, needle: &str) -> bool {
 /// An invalid pattern matches all (the pipe falls back to an empty
 /// regex and flags the error via a side effect; surfacing that error
 /// note is the caller's job in Task 2).
+// The home pipeline hoists compilation once per render cycle and
+// matches with the compiled regex directly (Task 2 carry-forward),
+// so this per-call helper is exercised only by unit tests; kept as
+// the pinned pure predicate.
+#[allow(dead_code)]
 pub(crate) fn regex_matches(file_name: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return true;

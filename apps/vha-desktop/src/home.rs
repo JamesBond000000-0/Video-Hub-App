@@ -29,6 +29,11 @@ use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
 use crate::protocol::{face_crop_url, media_url};
+use crate::query::{
+    DupMode, RangeState, SortMode, TokenMode, apply_duplicate_filter, folder_token_matches,
+    fuzzy_rank, in_strict_range, magic_matches, sort_items, starts_with_matches,
+    token_set_substring_matches,
+};
 use crate::tags::{
     TagMutation, TagSort, TagSource, display_tags, item_matches_tag_filters,
     manual_tag_suggestion, tag_text_color,
@@ -341,6 +346,51 @@ pub fn matches_tag_filters_for_item(
     item_matches_tag_filters(&display, union, intersection, exclusion)
 }
 
+/// File/notes token-set predicate with the Angular
+/// `fileSearchPipe` `/`-prefix shortcut (Task 2 choice, per the
+/// Task 1 carry-forward): the shortcut is global per token-set
+/// invocation — whenever a set's FIRST token starts with `/`, that
+/// set's predicate is the CASE-SENSITIVE `partialPath` prefix test
+/// (even for file/notes sets, whose haystack is otherwise
+/// `fileName`/`notes`), regardless of mode or remaining tokens.
+/// Folder sets use [`folder_token_matches`], which embeds the same
+/// rule over `partialPath`.
+fn file_notes_token_matches(
+    item: &GridItem,
+    haystack: &str,
+    tokens: &[String],
+    mode: TokenMode,
+) -> bool {
+    if let Some(first) = tokens.first() {
+        if first.starts_with('/') {
+            return item.partial_path.starts_with(first.as_str());
+        }
+    }
+    token_set_substring_matches(haystack, tokens, mode)
+}
+
+/// Compile one regex search pattern once (case-insensitive, per
+/// Angular `regexSearchPipe`); empty pattern ⇒ `None` (pass-all,
+/// no error). The pipeline compiles at most once per render cycle
+/// from the pattern and matches with the compiled form — never
+/// per item (Task 1 carry-forward).
+fn compile_regex_pattern(pattern: &str) -> Option<regex::Regex> {
+    if pattern.is_empty() {
+        None
+    } else {
+        regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+            .ok()
+    }
+}
+
+/// Whether a regex pattern is invalid (non-empty and fails to
+/// compile) — the pass-all + error-note condition.
+fn regex_pattern_is_invalid(pattern: &str) -> bool {
+    !pattern.is_empty() && compile_regex_pattern(pattern).is_none()
+}
+
 /// Full media path for an item: inputDirs[inputSource].path +
 /// partialPath + fileName, joined through core `hub::video_path`
 /// (traversal-safe). `None` when the source is unknown.
@@ -577,6 +627,71 @@ pub fn HomeView(
     intersection_on: bool,
     /// `buttonSettings.tagExclusion.toggled` (default false).
     exclusion_on: bool,
+    // Query pipeline props (Phase 3 Slice 7, Task 2): App-owned
+    // Signals (sort mode + shuffle seed, seven token sets, six
+    // range bounds, connected sources, the three search-variant
+    // strings + regex error flag) and the settings-toggle bools
+    // the pipeline reads at render. Task 3 renders the controls
+    // that write the Signals / flip the toggles; its inputs bind
+    // `regex_query`/`fuzzy_query`/`starts_with_query` directly.
+    /// App-owned sort mode (init/persisted in app.rs).
+    sort_mode: Signal<SortMode>,
+    /// App-owned Random shuffle seed (reseeded by Task 3 on select).
+    sort_shuffle_seed: Signal<u64>,
+    /// App-owned folder token sets (union/intersection/exclusion).
+    folder_union: Signal<Vec<String>>,
+    folder_intersection: Signal<Vec<String>>,
+    folder_exclusion: Signal<Vec<String>>,
+    /// App-owned file token sets (union/intersection/exclusion).
+    file_union: Signal<Vec<String>>,
+    file_intersection: Signal<Vec<String>>,
+    file_exclusion: Signal<Vec<String>>,
+    /// App-owned notes tokens (intersection mode, Angular filters[9]).
+    notes_tokens: Signal<Vec<String>>,
+    /// App-owned range bounds (hub-init in app.rs).
+    duration_range: Signal<RangeState>,
+    size_range: Signal<RangeState>,
+    times_played_range: Signal<RangeState>,
+    year_range: Signal<RangeState>,
+    resolution_range: Signal<RangeState>,
+    star_range: Signal<RangeState>,
+    /// App-owned connected input-source numbers (hide-offline).
+    connected_sources: Signal<std::collections::HashSet<i64>>,
+    /// App-owned regex search string (fileName, case-insensitive).
+    regex_query: Signal<String>,
+    /// App-owned fuzzy search string (cleanName, len >= 3 engages).
+    fuzzy_query: Signal<String>,
+    /// App-owned startsWith search string (cleanName words).
+    starts_with_query: Signal<String>,
+    /// App-owned regex compile-error flag (HomeView effect syncs it;
+    /// Task 3 styles the note from it).
+    regex_error: Signal<bool>,
+    /// `buttonSettings.showOnlyPlaylist.toggled` (default false).
+    playlist_only_on: bool,
+    /// `buttonSettings.showOnlyFavorites.toggled` (default false).
+    favorites_only_on: bool,
+    /// `buttonSettings.hideOffline.toggled` (default false).
+    hide_offline_on: bool,
+    /// `buttonSettings.magic.toggled` (default true): main search
+    /// box semantics switch.
+    magic_on: bool,
+    /// `buttonSettings.regex.toggled` (default false).
+    regex_on: bool,
+    /// `buttonSettings.fuzzy.toggled` (default true).
+    fuzzy_on: bool,
+    /// `buttonSettings.startsWith.toggled` (default false).
+    starts_with_on: bool,
+    /// Duplicate toggles (defaults false).
+    dup_length_on: bool,
+    dup_size_on: bool,
+    dup_hash_on: bool,
+    /// Range-filter toggles (defaults false).
+    duration_filter_on: bool,
+    size_filter_on: bool,
+    times_played_filter_on: bool,
+    year_filter_on: bool,
+    resolution_filter_on: bool,
+    star_filter_on: bool,
 ) -> Element {
     // All tag props are consumed below: the editor (Task 3) uses the
     // mutation/autoset callbacks, intersection/exclusion sets,
@@ -605,6 +720,21 @@ pub fn HomeView(
     let tag_note = use_signal(String::new);
     let picker_tag = use_signal(|| None::<String>);
     let picker_pos = use_signal(|| (0.0f64, 0.0f64));
+    // Regex error-flag sync (Task 2): the App-owned `regex_error`
+    // Signal mirrors "current pattern is invalid" for Task 3's
+    // note styling. The pipeline/toolbar use the same render's
+    // local compile result (toggle-gated); this effect keys off
+    // the pattern string alone so no prop capture goes stale.
+    // The equality guard keeps the write from looping.
+    let regex_query_for_effect = regex_query;
+    let mut regex_error_for_effect = regex_error;
+    use_effect(move || {
+        let pattern = regex_query_for_effect.read().clone();
+        let invalid = regex_pattern_is_invalid(&pattern);
+        if *regex_error_for_effect.read() != invalid {
+            regex_error_for_effect.set(invalid);
+        }
+    });
 
     let Some(hub_object) = hub_object else {
         return rsx! {
@@ -638,10 +768,55 @@ pub fn HomeView(
         .get("tagColors")
         .cloned()
         .unwrap_or(Value::Null);
-    let filtered: Vec<GridItem> = items
+    // --- Query pipeline (Phase 3 Slice 7, Task 2) ---
+    // Order: the pre-existing search/person/tag stage first (as
+    // today; the magic toggle switches that stage's search fields,
+    // folding Angular's magic stage into it — pure filters commute,
+    // so the result matches the Angular chain), then in Angular
+    // `home.component.html` order: playlistOnly → favoritesOnly →
+    // hideOffline → folder/file token sets → notes tokens → regex
+    // → fuzzy → startsWith → duplicates (Length→Size→Hash) →
+    // ranges → sort. Token sets apply as-is like the tag sets
+    // above (empty = pass; Task 3 clears a set when its settings
+    // toggle goes off — no double-gating here). The regex/fuzzy/
+    // startsWith strings are toggle-gated (spec Goal 6; Angular
+    // clears magic/fuzzy/startsWith strings on toggle-off).
+    // Person display names per video hash for magic matches:
+    // `persons_from_payload` display names (incl. `Person N`
+    // fallback) of every person whose `video_hashes` contains the
+    // item hash — the shell's reverse index for Angular's
+    // per-item `persons` ids. Built only when magic can engage.
+    let magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
+        if magic_on && !query_now.is_empty() {
+            let mut map: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            for person in &persons {
+                for hash in &person.video_hashes {
+                    map.entry(hash.clone())
+                        .or_default()
+                        .push(person.display_name.clone());
+                }
+            }
+            map
+        } else {
+            std::collections::HashMap::new()
+        };
+    let empty_names: Vec<String> = Vec::new();
+    let mut filtered: Vec<GridItem> = items
         .iter()
         .filter(|item| {
-            matches_search(item, &query_now)
+            let search_ok = if magic_on {
+                magic_matches(
+                    &item.partial_path,
+                    &item.file_name,
+                    &item.tags,
+                    magic_names_by_hash.get(&item.hash).unwrap_or(&empty_names),
+                    &query_now,
+                )
+            } else {
+                matches_search(item, &query_now)
+            };
+            search_ok
                 && matches_person_filter(&item.hash, &person_filter_now, &persons)
                 && matches_tag_filters_for_item(
                     item,
@@ -656,6 +831,145 @@ pub fn HomeView(
         })
         .cloned()
         .collect();
+    if playlist_only_on {
+        filtered.retain(|item| item.playlist.is_some());
+    }
+    if favorites_only_on {
+        filtered.retain(|item| item.stars == 5.5);
+    }
+    if hide_offline_on {
+        let connected = connected_sources.read().clone();
+        filtered.retain(|item| connected.contains(&(item.input_source as i64)));
+    }
+    let folder_union_now = folder_union.read().clone();
+    let folder_intersection_now = folder_intersection.read().clone();
+    let folder_exclusion_now = folder_exclusion.read().clone();
+    let file_union_now = file_union.read().clone();
+    let file_intersection_now = file_intersection.read().clone();
+    let file_exclusion_now = file_exclusion.read().clone();
+    let notes_now = notes_tokens.read().clone();
+    filtered.retain(|item| {
+        folder_token_matches(&item.partial_path, &folder_union_now, TokenMode::Union)
+            && folder_token_matches(
+                &item.partial_path,
+                &folder_intersection_now,
+                TokenMode::Intersection,
+            )
+            && folder_token_matches(
+                &item.partial_path,
+                &folder_exclusion_now,
+                TokenMode::Exclusion,
+            )
+            && file_notes_token_matches(item, &item.file_name, &file_union_now, TokenMode::Union)
+            && file_notes_token_matches(
+                item,
+                &item.file_name,
+                &file_intersection_now,
+                TokenMode::Intersection,
+            )
+            && file_notes_token_matches(
+                item,
+                &item.file_name,
+                &file_exclusion_now,
+                TokenMode::Exclusion,
+            )
+            && file_notes_token_matches(item, &item.notes, &notes_now, TokenMode::Intersection)
+    });
+    // Regex (toggle-gated): compiled once this render; invalid ⇒
+    // pass-all (compiled stays None) with the error note shown in
+    // the toolbar count area below.
+    let regex_now = regex_query.read().clone();
+    let regex_compiled = if regex_on {
+        compile_regex_pattern(&regex_now)
+    } else {
+        None
+    };
+    let regex_is_error = regex_on && regex_pattern_is_invalid(&regex_now);
+    if let Some(compiled) = &regex_compiled {
+        filtered.retain(|item| compiled.is_match(&item.file_name));
+    }
+    // Fuzzy (toggle-gated): when engaged (>= 3 chars, Some), its
+    // score order replaces the input order and sorting is skipped
+    // below. Later retain stages preserve that order.
+    let fuzzy_now = fuzzy_query.read().clone();
+    let mut fuzzy_active = false;
+    if fuzzy_on && fuzzy_now.chars().count() >= 3 {
+        // fuzzy_rank consumes the vec; its None path (query < 3) is
+        // excluded by the gate above, so the None arm is unreachable
+        // but must still produce a vec for the compiler.
+        match fuzzy_rank(filtered, &fuzzy_now) {
+            Some(ranked) => {
+                filtered = ranked;
+                fuzzy_active = true;
+            }
+            None => filtered = Vec::new(),
+        }
+    }
+    if starts_with_on {
+        let needle = starts_with_query.read().clone();
+        filtered.retain(|item| starts_with_matches(&item.clean_name, &needle));
+    }
+    // Duplicates (Angular order Length→Size→Hash when several are
+    // on); sorting is skipped while any duplicate toggle is on.
+    let any_dup_on = dup_length_on || dup_size_on || dup_hash_on;
+    if dup_length_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Length);
+    }
+    if dup_size_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Size);
+    }
+    if dup_hash_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Hash);
+    }
+    // Ranges (only when their toggles are on; strict bounds).
+    // timesPlayed's right bound gets +1 per the Angular pipe;
+    // a missing year never matches; star uses the pipe's
+    // `stars || 0.5` value (0 ⇒ 0.5 sentinel).
+    if duration_filter_on {
+        let range = *duration_range.read();
+        filtered.retain(|item| in_strict_range(item.duration, &range));
+    }
+    if size_filter_on {
+        let range = *size_range.read();
+        filtered.retain(|item| in_strict_range(item.file_size as f64, &range));
+    }
+    if times_played_filter_on {
+        let base = *times_played_range.read();
+        let range = RangeState {
+            left: base.left,
+            right: base.right + 1.0,
+        };
+        filtered.retain(|item| in_strict_range(item.times_played as f64, &range));
+    }
+    if year_filter_on {
+        let range = *year_range.read();
+        filtered.retain(|item| {
+            item.year
+                .map(|year| in_strict_range(year as f64, &range))
+                .unwrap_or(false)
+        });
+    }
+    if resolution_filter_on {
+        let range = *resolution_range.read();
+        filtered.retain(|item| in_strict_range(item.res_bucket, &range));
+    }
+    if star_filter_on {
+        let range = *star_range.read();
+        filtered.retain(|item| {
+            let value = if item.stars == 0.0 { 0.5 } else { item.stars };
+            in_strict_range(value, &range)
+        });
+    }
+    // Toolbar count = filtered length before sorting (Angular
+    // countPipe position; sorting never changes the count).
+    let filtered_count = filtered.len();
+    // Sort last, skipped while any duplicate toggle is on or fuzzy
+    // is active (fuzzy order stands).
+    if !any_dup_on && !fuzzy_active {
+        let mode_now = *sort_mode.read();
+        let seed = *sort_shuffle_seed.read();
+        sort_items(&mut filtered, mode_now, seed);
+    }
     // ALL filtered indices (batch Select-all-visible target — every
     // filtered item, not just the virtualized window).
     let filtered_indices: Vec<usize> = filtered.iter().map(|item| item.index).collect();
@@ -764,6 +1078,14 @@ pub fn HomeView(
                         onclick: move |_| person_filter.set(String::new()),
                         "人物フィルターをクリア: {person_filter_label} ✕"
                     }
+                }
+                // Filtered count (pre-sort; Angular countPipe) +
+                // regex compile-error note (Task 3 styles it; the
+                // local compile result drives both the pipeline
+                // pass-all above and this text this render).
+                span { style: "font-size: 12px;", "{filtered_count} items" }
+                if regex_is_error {
+                    span { style: "font-size: 12px; color: #b00020;", "regex error: invalid pattern" }
                 }
                 // Inactive branches spell out `font-weight: normal`
                 // (never ""): the interpreter's style setter
@@ -1406,6 +1728,56 @@ mod tests {
         assert_eq!(second.screens, 0); // missing -> default
         assert_eq!(second.width, 0);
         assert_eq!(second.stars, 0.0);
+    }
+
+    #[test]
+    fn file_notes_slash_shortcut_uses_partial_path_prefix() {
+        // Task 2 invocation-level shortcut: a first token starting
+        // with '/' makes even file/notes sets test partialPath.
+        let items = map_images(&sample_hub());
+        let first = &items[0]; // partialPath "/music/"
+        let second = &items[1]; // partialPath "sub"
+        assert!(file_notes_token_matches(
+            first,
+            &first.file_name,
+            &["/music".to_string()],
+            TokenMode::Union
+        ));
+        assert!(!file_notes_token_matches(
+            first,
+            &first.file_name,
+            &["/Music".to_string()],
+            TokenMode::Union
+        ));
+        assert!(!file_notes_token_matches(
+            second,
+            &second.file_name,
+            &["/music".to_string()],
+            TokenMode::Union
+        ));
+        // Non-slash tokens keep the haystack substring rule.
+        assert!(file_notes_token_matches(
+            second,
+            &second.file_name,
+            &["second".to_string()],
+            TokenMode::Union
+        ));
+        assert!(file_notes_token_matches(
+            first,
+            &first.notes,
+            &[],
+            TokenMode::Intersection
+        ));
+    }
+
+    #[test]
+    fn regex_compile_helpers_gate_empty_and_invalid() {
+        assert!(compile_regex_pattern("").is_none());
+        assert!(!regex_pattern_is_invalid(""));
+        assert!(compile_regex_pattern("song").is_some());
+        assert!(!regex_pattern_is_invalid("song"));
+        assert!(compile_regex_pattern("([unclosed").is_none());
+        assert!(regex_pattern_is_invalid("([unclosed"));
     }
 
     #[test]
