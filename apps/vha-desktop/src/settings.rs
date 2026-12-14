@@ -53,6 +53,15 @@
 //! uppercase, symbol, `q`/`w`) cancels and changes nothing.
 //! Disabled while the startup load failed.
 //!
+//! Metadata visibility toggles ARE included (Phase 3 Slice 9,
+//! Task 3): the eight `buttonSettings.metaShow*` /
+//! `showVideoNotes` rows under the Metadata heading commit
+//! through `commit_tag_toggle` (no clear target — no App-owned
+//! set is gated by them). The App already reads the same keys
+//! from the settings Signal each render (Slice 9, Task 2) and
+//! passes plain bools to HomeView, so the success-gated Signal
+//! mirror here is the whole flow — no extra plumbing.
+//!
 //! Deferred with reasons (recorded): remote server settings,
 //! resetSettings, vhaFileHistory editing, and applying the selected
 //! language's translations (Phase 3 i18n; the dropdown only persists
@@ -263,6 +272,27 @@ pub(crate) const QUERY_TOGGLE_SPECS: [(&str, &str, bool); 39] = [
     ("sortOptionTime", "並び替えオプション: 長さ", true),
     ("sortOptionTimesPlayed", "並び替えオプション: 再生回数", false),
     ("sortOptionYear", "並び替えオプション: 年", false),
+];
+
+/// Phase 3 Slice 9 metadata-visibility toggle specs: `(key,
+/// label, Angular default)` for the seven `metaShow*` keys plus
+/// `showVideoNotes`, defaults copied from
+/// `src/app/common/settings-buttons.ts` (`toggled` fields:
+/// duration/size/resolution/timesPlayed/year true, bitrate/fps
+/// false; `showVideoNotes` false). Labels follow the
+/// details-pane row names in `home.rs` (長さ, 解像度, 再生回数)
+/// with を表示; `showVideoNotes` uses `i18n/ja.json`'s hint
+/// verbatim. The App reads the same keys/defaults from the
+/// settings Signal each render (Task 2) — these rows only write.
+pub(crate) const META_TOGGLE_SPECS: [(&str, &str, bool); 8] = [
+    ("metaShowDuration", "長さを表示", true),
+    ("metaShowSize", "サイズを表示", true),
+    ("metaShowResolution", "解像度を表示", true),
+    ("metaShowBitrate", "ビットレートを表示", false),
+    ("metaShowFps", "FPSを表示", false),
+    ("metaShowTimesPlayed", "再生回数を表示", true),
+    ("metaShowYear", "年を表示", true),
+    ("showVideoNotes", "動画のメモを表示", false),
 ];
 
 /// Set one tag-related `buttonSettings.<key>.toggled` flag,
@@ -1284,6 +1314,18 @@ pub fn SettingsView(
     // `commit_tag_toggle` (no filter set to clear on toggle-off).
     let randomize_folders_screenshots_now =
         get_tag_toggle(&settings_now, "randomizeFoldersScreenshots", true);
+    // Metadata visibility toggles (Phase 3 Slice 9, Task 3):
+    // rows built from `META_TOGGLE_SPECS` (Angular defaults in
+    // settings-buttons.ts) and committed via `commit_tag_toggle`
+    // with no clear target (the rows gate details-pane display
+    // only). The inputs read the same settings Signal the App
+    // reads each render to pass the `metaShow*`/`showVideoNotes`
+    // bools to HomeView (Task 2), so a successful commit here
+    // updates the details pane with no extra plumbing.
+    let meta_toggle_rows: Vec<(&'static str, &'static str, bool)> = META_TOGGLE_SPECS
+        .iter()
+        .map(|&(key, label, default)| (key, label, get_tag_toggle(&settings_now, key, default)))
+        .collect();
     // Photo toggle (Phase 3 Slice 5): current value read from core
     // state (seeded from the hub object at hub open), defaults
     // filled (`{enabled: false}`).
@@ -2533,6 +2575,49 @@ pub fn SettingsView(
                     " フォルダにランダムなプレビュー画像を表示"
                 }
             }
+            // Metadata visibility toggles (Phase 3 Slice 9,
+            // Task 3): one row per `META_TOGGLE_SPECS` entry,
+            // committed via `commit_tag_toggle` (the generic
+            // `buttonSettings.<key>.toggled` save-on-change path;
+            // success-gated Signal mirror, no set to clear on
+            // toggle-off). Disabled while the startup load
+            // failed, like every other settings.json control.
+            // The App reads the same Signal each render and gates
+            // the details-pane rows (Task 2), so toggling here
+            // takes effect in HomeView with no extra wiring.
+            h3 { "Metadata" }
+            div { style: "margin-bottom: 12px;",
+                for (key, label, checked_now) in meta_toggle_rows {
+                    {
+                        let snap_meta = snapshot.clone();
+                        let state_meta = state.clone();
+                        let mut settings_meta = settings;
+                        let mut error_meta = error_dialog;
+                        let mut status_meta = status_note;
+                        let next = !checked_now;
+                        rsx! {
+                            div { style: "margin-bottom: 6px;",
+                                label {
+                                    input {
+                                        r#type: "checkbox",
+                                        "aria-label": "{key}",
+                                        checked: checked_now,
+                                        disabled: load_failed,
+                                        onclick: move |_| {
+                                            commit_tag_toggle(
+                                                &snap_meta, &state_meta, &mut settings_meta,
+                                                &mut error_meta, &mut status_meta,
+                                                key, next, None,
+                                            );
+                                        },
+                                    }
+                                    " {label}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Keyboard shortcuts (Phase 3 Slice 6, Task 3; capture
             // consumption moved to the App root dispatcher in the
             // fix wave): the 23 editable actions in display order,
@@ -3076,6 +3161,63 @@ mod tests {
             json!(false)
         );
         assert_eq!(settings["buttonSettings"]["darkMode"], json!({ "toggled": true }));
+    }
+
+    #[test]
+    fn meta_toggle_specs_carry_angular_defaults() {
+        // Defaults copied from settings-buttons.ts `toggled`
+        // fields (see META_TOGGLE_SPECS doc): the five meta rows
+        // on, bitrate/fps/showVideoNotes off.
+        assert_eq!(META_TOGGLE_SPECS.len(), 8);
+        let default_of = |key: &str| {
+            META_TOGGLE_SPECS
+                .iter()
+                .find(|(spec_key, _, _)| *spec_key == key)
+                .map(|(_, _, default)| *default)
+        };
+        for key in [
+            "metaShowDuration",
+            "metaShowSize",
+            "metaShowResolution",
+            "metaShowTimesPlayed",
+            "metaShowYear",
+        ] {
+            assert_eq!(default_of(key), Some(true), "{key} must default on");
+        }
+        for key in ["metaShowBitrate", "metaShowFps", "showVideoNotes"] {
+            assert_eq!(default_of(key), Some(false), "{key} must default off");
+        }
+        assert_eq!(default_of("noSuchKey"), None);
+        // Absent settings read the spec defaults through the
+        // shared getter (the same call SettingsView and the App
+        // visibility reads make).
+        assert!(get_tag_toggle(&json!({}), "metaShowDuration", true));
+        assert!(!get_tag_toggle(&json!({}), "showVideoNotes", false));
+        // Present bools win over the defaults, in both directions.
+        assert!(!get_tag_toggle(
+            &json!({ "buttonSettings": { "metaShowYear": { "toggled": false } } }),
+            "metaShowYear",
+            true
+        ));
+        assert!(get_tag_toggle(
+            &json!({ "buttonSettings": { "metaShowBitrate": { "toggled": true } } }),
+            "metaShowBitrate",
+            false
+        ));
+        // The commit path (`set_tag_toggle_value`, via
+        // `commit_tag_toggle`) flips the stored bool while
+        // preserving sibling toggle keys (e.g. `hidden`).
+        let mut settings = json!({
+            "buttonSettings": {
+                "metaShowSize": { "hidden": true, "toggled": true }
+            }
+        });
+        set_tag_toggle_value(&mut settings, "metaShowSize", false);
+        assert!(!get_tag_toggle(&settings, "metaShowSize", true));
+        assert_eq!(
+            settings["buttonSettings"]["metaShowSize"]["hidden"],
+            json!(true)
+        );
     }
 
     #[test]
