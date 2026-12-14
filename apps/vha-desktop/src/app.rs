@@ -1672,6 +1672,9 @@ pub fn App() -> Element {
                     "showClips" => {
                         view_mode_for_dispatch.set(crate::home::ViewMode::Clips)
                     }
+                    "showFiles" => {
+                        view_mode_for_dispatch.set(crate::home::ViewMode::Files)
+                    }
                     "darkMode" => {
                         // Same write path as the Settings dark-mode
                         // toggle: `set_dark_mode` via the guarded

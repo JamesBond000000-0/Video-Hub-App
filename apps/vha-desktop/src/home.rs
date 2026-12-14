@@ -1,5 +1,5 @@
 //! Home screen (Phase 2 Task 4): hub item grid (Thumbnail /
-//! Filmstrip / Clips view modes, virtualized), search filter, and the
+//! Filmstrip / Clips / Files view modes, virtualized), search filter, and the
 //! read-only details pane for the selected item.
 //!
 //! Data comes from the `final-object-returning` hub object stored in
@@ -17,8 +17,8 @@
 //!
 //! Deferred (recorded in the Task 4 report): filmstrip scrubbing in
 //! Filmstrip rows (full-width rows have no cheap element width),
-//! Full/Files/Details2 views, folder synthetic items, metadata
-//! editing, sorting UI.
+//! Full/Details2 views, metadata editing, sorting UI. (Files view
+//! and folder synthetics landed in Phase 3 Slice 8.)
 
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,7 @@ use crate::query::{
     folder_token_matches, folder_view, format_folder_count, fuzzy_rank, in_strict_range,
     magic_matches, sort_items, sort_rows, starts_with_matches, token_set_substring_matches,
 };
+use crate::statistics::{format_file_size_mb, format_length_folder};
 use crate::tags::{
     TagMutation, TagSort, TagSource, display_tags, item_matches_tag_filters,
     manual_tag_suggestion, tag_text_color,
@@ -131,6 +132,7 @@ pub enum ViewMode {
     Thumbnail,
     Filmstrip,
     Clips,
+    Files,
 }
 
 fn str_field(obj: &serde_json::Map<String, Value>, key: &str) -> String {
@@ -483,6 +485,56 @@ pub fn format_file_size(bytes: u64) -> String {
     }
 }
 
+/// Files-view file-row labels (Phase 3 Slice 8, Task 3; Angular
+/// `file.component.html`): the hub-inserted display strings win
+/// when present (`resolution` / `fileSizeDisplay` /
+/// `durationDisplay`, core-inserted on load — Task 1), otherwise
+/// the shell derives them (`{width}×{height}`, [`format_file_size`],
+/// [`format_duration`]) without changing the details-pane
+/// formatting. The size label carries the Angular parentheses.
+pub(crate) fn file_row_resolution(item: &GridItem) -> String {
+    if !item.resolution.is_empty() {
+        item.resolution.clone()
+    } else {
+        format!("{}×{}", item.width, item.height)
+    }
+}
+
+pub(crate) fn file_row_size_label(item: &GridItem) -> String {
+    if !item.file_size_display.is_empty() {
+        format!("({})", item.file_size_display)
+    } else {
+        format!("({})", format_file_size(item.file_size))
+    }
+}
+
+pub(crate) fn file_row_duration_label(item: &GridItem) -> String {
+    if !item.duration_display.is_empty() {
+        item.duration_display.clone()
+    } else {
+        format_duration(item.duration)
+    }
+}
+
+/// Files-view heart (`♥`): lit exactly at the favorite rating,
+/// mirroring Angular's `video.stars === 5.5` heart-lit class (the
+/// details pane's `>= 5.5` text reads the same for every rating
+/// the hub can store).
+pub(crate) fn file_row_is_favorite(item: &GridItem) -> bool {
+    item.stars == 5.5
+}
+
+/// Files-view folder-row aggregate labels: total size through the
+/// statistics `fileSizePipe` port and total duration through the
+/// `lengthPipe:'folder'` port (exactly the Angular folder row).
+pub(crate) fn folder_files_size_label(folder: &FolderItem) -> String {
+    format_file_size_mb(folder.total_size)
+}
+
+pub(crate) fn folder_files_duration_label(folder: &FolderItem) -> String {
+    format_length_folder(folder.total_duration)
+}
+
 /// Spike `ThumbGrid::visible_range`, ported with the windowed-spacer
 /// virtualization approach.
 pub fn visible_range(
@@ -502,16 +554,28 @@ const GRID_COLUMNS: usize = 4;
 const GRID_ROW_H: usize = 195;
 const VISIBLE_ROWS: usize = 5;
 const FILM_ROW_H: usize = 185;
+/// Files rows are single text lines: Angular's `.element-container`
+/// is 20px content with 5px padding top/bottom (`file.component.scss`),
+/// so the fixed virtualizer row is 30px with one column.
+const FILES_ROW_H: usize = 30;
+
+/// Fixed-row virtualizer geometry per mode: `(columns, row_height)`.
+/// Thumbnail/Clips are the 4-column tile grid, Filmstrip and Files
+/// are single-column row lists (Files rows are short text rows).
+pub(crate) fn grid_geometry(mode: ViewMode) -> (usize, usize) {
+    match mode {
+        ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
+        ViewMode::Filmstrip => (1, FILM_ROW_H),
+        ViewMode::Files => (1, FILES_ROW_H),
+    }
+}
 
 /// Whether the folder-view stage (Slice 8) applies: `showFolders`
 /// on AND the view is one of Angular's folder-capable set
 /// (Thumbnail / Files / Clips — `breadcrumbs.component.html` gate).
-/// `ViewMode::Files` arrives in Task 3: add that variant to this
-/// match arm (and its rendering) then — the stage condition
-/// already names the full set so Task 3 only adds the variant +
-/// Files row rendering. Filmstrip never collapses.
+/// Filmstrip never collapses.
 pub(crate) fn folder_stage_active(show_folders: bool, mode: ViewMode) -> bool {
-    show_folders && matches!(mode, ViewMode::Thumbnail | ViewMode::Clips)
+    show_folders && matches!(mode, ViewMode::Thumbnail | ViewMode::Files | ViewMode::Clips)
 }
 
 /// Breadcrumb chips for a nav path in core `partialPath` format
@@ -750,9 +814,11 @@ fn FolderTile(
                         }
                     },
                     // Unreachable: the folder stage never runs in
-                    // Filmstrip. Kept as a name-only fallback so the
-                    // match stays exhaustive if that ever changes.
-                    ViewMode::Filmstrip => rsx! {
+                    // Filmstrip, and Files mode renders
+                    // `FolderFilesRow` instead of this tile. Kept as
+                    // a name-only fallback so the match stays
+                    // exhaustive if that ever changes.
+                    ViewMode::Filmstrip | ViewMode::Files => rsx! {
                         div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: #ffffff;",
                             "{folder.name}"
                         }
@@ -770,7 +836,7 @@ fn FolderTile(
                 ViewMode::Clips => rsx! {
                     p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{clips_title}" }
                 },
-                ViewMode::Filmstrip => rsx! {
+                ViewMode::Filmstrip | ViewMode::Files => rsx! {
                     p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
                 },
             }
@@ -803,6 +869,69 @@ fn UpTile(
                 span { style: "font-size: 48px;", "⌃" }
             }
             p { style: "margin: 4px 0 0 0; font-size: 12px; text-align: center;", ".." }
+        }
+    }
+}
+
+/// Synthetic folder row in Files view (Slice 8, Task 3; Angular
+/// `file.component.html` folder block): a text-glyph marker
+/// (`▸` — the shell has no icon font, so no `📁`), the file
+/// count, the folder name, the total size (`fileSizePipe` port)
+/// and the total duration (`lengthPipe:'folder'` port). Single
+/// short text row at `FILES_ROW_H`. Navigation-only, exactly like
+/// `FolderTile`: the click sets `folder_path` and resets scroll,
+/// with no double-click/right-click handlers and no batch
+/// targeting (the folder stage already excludes synthetics from
+/// selection).
+#[component]
+fn FolderFilesRow(
+    folder: FolderItem,
+    folder_path: Signal<String>,
+    first_row: Signal<usize>,
+) -> Element {
+    let mut folder_path = folder_path;
+    let mut first_row = first_row;
+    let target_path = folder.partial_path.clone();
+    let count_label = format_folder_count(folder.count);
+    let size_label = folder_files_size_label(&folder);
+    let duration_label = folder_files_duration_label(&folder);
+    rsx! {
+        div {
+            onclick: move |_| {
+                folder_path.set(target_path.clone());
+                first_row.set(0);
+            },
+            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:baseline; gap:8px; overflow:hidden; white-space:nowrap; font-size:12px;",
+            span { style: "flex: none;", "▸" }
+            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{count_label}" }
+            span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;", "{folder.name}" }
+            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{size_label}" }
+            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{duration_label}" }
+        }
+    }
+}
+
+/// `*UP*` row in Files view (Slice 8, Task 3): chevron only (the
+/// same `⌃` text glyph as `UpTile` — no `..` label in the text
+/// row). Click sets `folder_path` to the parent path and resets
+/// scroll (same recorded scroll-memory deviation as `UpTile`).
+#[component]
+fn UpFilesRow(
+    parent_path: String,
+    folder_path: Signal<String>,
+    first_row: Signal<usize>,
+) -> Element {
+    let mut folder_path = folder_path;
+    let mut first_row = first_row;
+    let target_path = parent_path.clone();
+    rsx! {
+        div {
+            onclick: move |_| {
+                folder_path.set(target_path.clone());
+                first_row.set(0);
+            },
+            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; font-size:12px;",
+            span { "⌃" }
         }
     }
 }
@@ -1271,7 +1400,7 @@ pub fn HomeView(
     // Folder stage (Slice 8, Task 2): AFTER the count, BEFORE
     // sorting, only when showFolders is on in a folder-capable
     // view (`folder_stage_active` — the {Thumbnail, Files, Clips}
-    // set; Files joins in Task 3). Sorting then operates on rows
+    // set). Sorting then operates on rows
     // (`sort_rows`, UP pinned first); without folders the existing
     // file sort applies unchanged. Either sort is skipped while
     // any duplicate toggle is on or fuzzy is active (the fuzzy /
@@ -1528,10 +1657,7 @@ pub fn HomeView(
         ),
     ];
 
-    let (columns, row_h) = match mode {
-        ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
-        ViewMode::Filmstrip => (1, FILM_ROW_H),
-    };
+    let (columns, row_h) = grid_geometry(mode);
     let total = rows.len();
     let first = (*first_row.read()).min(total.div_ceil(columns).saturating_sub(1).max(0));
     let (start, end) = visible_range(total, first, VISIBLE_ROWS, columns);
@@ -1583,6 +1709,11 @@ pub fn HomeView(
                     onclick: move |_| view_mode.set(ViewMode::Clips),
                     style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "font-weight: normal;" },
                     "クリップ"
+                }
+                button {
+                    onclick: move |_| view_mode.set(ViewMode::Files),
+                    style: if mode == ViewMode::Files { "font-weight: bold;" } else { "font-weight: normal;" },
+                    "テキスト表示"
                 }
                 button {
                     "aria-label": "batchModeButton",
@@ -2029,7 +2160,7 @@ pub fn HomeView(
                                         "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px);",
                                         first * row_h
                                     ),
-                                    ViewMode::Filmstrip => format!(
+                                    ViewMode::Filmstrip | ViewMode::Files => format!(
                                         "position:absolute; top:{}px; left:0; right:0;",
                                         first * row_h
                                     ),
@@ -2052,6 +2183,15 @@ pub fn HomeView(
                                         let is_batch_selected =
                                             batch_on && selection_indices.contains(&item.index);
                                         let title = if item.clean_name.is_empty() { item.file_name.clone() } else { item.clean_name.clone() };
+                                        // Files-row labels (Task 3): mapped
+                                        // display strings with derived
+                                        // fallbacks; cloned title so the
+                                        // tile caption below keeps its own.
+                                        let files_title = title.clone();
+                                        let files_resolution = file_row_resolution(&item);
+                                        let files_size = file_row_size_label(&item);
+                                        let files_duration = file_row_duration_label(&item);
+                                        let files_favorite = file_row_is_favorite(&item);
                                         let border = if is_batch_selected {
                                             "2px solid #2e7d32;"
                                         } else if is_selected {
@@ -2132,32 +2272,67 @@ pub fn HomeView(
                                                             img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
                                                         }
                                                     }
+                                                    ViewMode::Files => rsx! {
+                                                        div { style: "display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; font-size: 12px;",
+                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_resolution}" }
+                                                            if files_favorite {
+                                                                span { style: "color: #ff2255; flex: none;", "♥" }
+                                                            }
+                                                            span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;", "{files_title}" }
+                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_size}" }
+                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_duration}" }
+                                                        }
+                                                    },
                                                 }
-                                                p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
+                                                if mode != ViewMode::Files {
+                                                    p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
+                                                }
                                             }
                                         }
                                         }
                                         GridRow::Folder(folder) => {
                                             let folder_key = folder.partial_path.clone();
-                                            rsx! {
-                                                FolderTile {
-                                                    key: "{folder_key}",
-                                                    folder,
-                                                    mode,
-                                                    media_epoch,
-                                                    folder_path,
-                                                    first_row,
+                                            if mode == ViewMode::Files {
+                                                rsx! {
+                                                    FolderFilesRow {
+                                                        key: "{folder_key}",
+                                                        folder,
+                                                        folder_path,
+                                                        first_row,
+                                                    }
+                                                }
+                                            } else {
+                                                rsx! {
+                                                    FolderTile {
+                                                        key: "{folder_key}",
+                                                        folder,
+                                                        mode,
+                                                        media_epoch,
+                                                        folder_path,
+                                                        first_row,
+                                                    }
                                                 }
                                             }
                                         }
                                         GridRow::Up { parent_path } => {
                                             let up_key = format!("up-{parent_path}");
-                                            rsx! {
-                                                UpTile {
-                                                    key: "{up_key}",
-                                                    parent_path,
-                                                    folder_path,
-                                                    first_row,
+                                            if mode == ViewMode::Files {
+                                                rsx! {
+                                                    UpFilesRow {
+                                                        key: "{up_key}",
+                                                        parent_path,
+                                                        folder_path,
+                                                        first_row,
+                                                    }
+                                                }
+                                            } else {
+                                                rsx! {
+                                                    UpTile {
+                                                        key: "{up_key}",
+                                                        parent_path,
+                                                        folder_path,
+                                                        first_row,
+                                                    }
                                                 }
                                             }
                                         }
@@ -2903,15 +3078,96 @@ mod tests {
     }
 
     #[test]
-    fn folder_stage_active_only_thumbnail_and_clips_when_on() {
-        // Task 3 note: ViewMode::Files joins this set when the
-        // variant lands (see `folder_stage_active` doc).
+    fn folder_stage_active_only_thumbnail_files_and_clips_when_on() {
         assert!(folder_stage_active(true, ViewMode::Thumbnail));
+        assert!(folder_stage_active(true, ViewMode::Files));
         assert!(folder_stage_active(true, ViewMode::Clips));
         assert!(!folder_stage_active(true, ViewMode::Filmstrip));
         assert!(!folder_stage_active(false, ViewMode::Thumbnail));
+        assert!(!folder_stage_active(false, ViewMode::Files));
         assert!(!folder_stage_active(false, ViewMode::Clips));
         assert!(!folder_stage_active(false, ViewMode::Filmstrip));
+    }
+
+    #[test]
+    fn grid_geometry_per_mode() {
+        // Thumbnail/Clips keep the tile grid; Filmstrip keeps its
+        // tall single column; Files is a single column of short
+        // 30px text rows (Angular 20px content + 5px×2 padding).
+        assert_eq!(grid_geometry(ViewMode::Thumbnail), (GRID_COLUMNS, GRID_ROW_H));
+        assert_eq!(grid_geometry(ViewMode::Clips), (GRID_COLUMNS, GRID_ROW_H));
+        assert_eq!(grid_geometry(ViewMode::Filmstrip), (1, FILM_ROW_H));
+        assert_eq!(grid_geometry(ViewMode::Files), (1, 30));
+    }
+
+    #[test]
+    fn files_file_row_labels_prefer_mapped_display_strings() {
+        let hub = json!({
+            "images": [
+                {
+                    "hash": "f1", "fileName": "A.mp4", "cleanName": "A",
+                    "duration": 65.0, "width": 1920, "height": 1080,
+                    "fileSize": 52518988, "stars": 5.5,
+                    "durationDisplay": "1:05", "fileSizeDisplay": "50 MB",
+                    "resolution": "1080p"
+                }
+            ]
+        });
+        let items = map_images(&hub);
+        let item = &items[0];
+        assert_eq!(file_row_resolution(item), "1080p");
+        assert_eq!(file_row_size_label(item), "(50 MB)");
+        assert_eq!(file_row_duration_label(item), "1:05");
+        assert!(file_row_is_favorite(item));
+    }
+
+    #[test]
+    fn files_file_row_labels_fall_back_when_display_strings_absent() {
+        let hub = json!({
+            "images": [
+                {
+                    "hash": "f2", "fileName": "B.mp4", "cleanName": "B",
+                    "duration": 65.0, "width": 1920, "height": 1080,
+                    "fileSize": 52518988, "stars": 0.5
+                },
+                {
+                    "hash": "f3", "fileName": "C.mp4", "cleanName": "C",
+                    "duration": 180.0, "width": 1280, "height": 720,
+                    "fileSize": 1024, "stars": 5.0
+                }
+            ]
+        });
+        let items = map_images(&hub);
+        let item = &items[0];
+        assert_eq!(file_row_resolution(item), "1920×1080");
+        assert_eq!(file_row_size_label(item), "(50.1 MiB)");
+        assert_eq!(file_row_duration_label(item), "1:05");
+        assert!(!file_row_is_favorite(item));
+        // Only the exact favorite rating lights the heart.
+        assert!(!file_row_is_favorite(&items[1]));
+    }
+
+    #[test]
+    fn files_folder_row_labels_use_statistics_helpers() {
+        let folder = FolderItem {
+            name: "sub".to_string(),
+            partial_path: "/sub".to_string(),
+            count: 123_456,
+            total_duration: 3660.0,
+            total_size: 2 * 1024 * 1024,
+            stars_avg: 0.0,
+            times_played_max: 0.0,
+            last_played_max: 0.0,
+            mtime_max: 0.0,
+            birthtime_min: 0.0,
+            preview_hashes: Vec::new(),
+        };
+        // Count goes through `format_folder_count` (Nk), size
+        // through `format_file_size_mb`, duration through
+        // `format_length_folder` — the Angular folder row splits.
+        assert_eq!(format_folder_count(folder.count), "123k");
+        assert_eq!(folder_files_size_label(&folder), "2 MB");
+        assert_eq!(folder_files_duration_label(&folder), "1 hr 01 min");
     }
 
     #[test]

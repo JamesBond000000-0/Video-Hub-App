@@ -1277,6 +1277,13 @@ pub fn SettingsView(
                 )
             })
             .collect();
+    // Folder-screenshot randomization (Phase 3 Slice 8, Task 3):
+    // `buttonSettings.randomizeFoldersScreenshots.toggled`,
+    // default true (Angular `settings-buttons.ts`); read through
+    // the shared toggle getter and committed below via
+    // `commit_tag_toggle` (no filter set to clear on toggle-off).
+    let randomize_folders_screenshots_now =
+        get_tag_toggle(&settings_now, "randomizeFoldersScreenshots", true);
     // Photo toggle (Phase 3 Slice 5): current value read from core
     // state (seeded from the hub object at hub open), defaults
     // filled (`{enabled: false}`).
@@ -1557,6 +1564,8 @@ pub fn SettingsView(
     let state_tag_exclusion = state.clone();
     let snap_photo = snapshot.clone();
     let state_photo = state.clone();
+    let snap_rand_folders = snapshot.clone();
+    let state_rand_folders = state.clone();
     let quit_label = shortcut_action_label("quit");
     let state_download = state.clone();
     let sink_download = sink.clone();
@@ -2497,6 +2506,33 @@ pub fn SettingsView(
                     }
                 }
             }
+            // Folder-screenshot randomization (Phase 3 Slice 8,
+            // Task 3): `randomizeFoldersScreenshots` (default
+            // true), committed via `commit_tag_toggle` — the
+            // generic `buttonSettings.<key>.toggled` save path,
+            // with no App-owned set to clear on toggle-off.
+            // Label is Angular's Japanese `randFolderScreen`.
+            div { style: "margin-bottom: 12px;",
+                label {
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "randomizeFoldersScreenshots",
+                        checked: randomize_folders_screenshots_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !randomize_folders_screenshots_now;
+                            move |_| {
+                                commit_tag_toggle(
+                                    &snap_rand_folders, &state_rand_folders, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    "randomizeFoldersScreenshots", next, None,
+                                );
+                            }
+                        },
+                    }
+                    " フォルダにランダムなプレビュー画像を表示"
+                }
+            }
             // Keyboard shortcuts (Phase 3 Slice 6, Task 3; capture
             // consumption moved to the App root dispatcher in the
             // fix wave): the 23 editable actions in display order,
@@ -3013,6 +3049,33 @@ mod tests {
             "autoFolderTags",
             false
         ));
+    }
+
+    #[test]
+    fn randomize_folders_screenshots_defaults_true_and_commits() {
+        // Angular `settings-buttons.ts`: toggled defaults true.
+        // The Settings row reads it with default true and commits
+        // through `set_tag_toggle_value` (the `commit_tag_toggle`
+        // path), preserving siblings like every other toggle.
+        assert!(get_tag_toggle(&json!({}), "randomizeFoldersScreenshots", true));
+        assert!(get_tag_toggle(
+            &json!({ "buttonSettings": { "randomizeFoldersScreenshots": { "hidden": true } } }),
+            "randomizeFoldersScreenshots",
+            true
+        ));
+        let mut settings = json!({
+            "buttonSettings": {
+                "darkMode": { "toggled": true },
+                "randomizeFoldersScreenshots": { "hidden": false, "toggled": true }
+            }
+        });
+        set_tag_toggle_value(&mut settings, "randomizeFoldersScreenshots", false);
+        assert!(!get_tag_toggle(&settings, "randomizeFoldersScreenshots", true));
+        assert_eq!(
+            settings["buttonSettings"]["randomizeFoldersScreenshots"]["hidden"],
+            json!(false)
+        );
+        assert_eq!(settings["buttonSettings"]["darkMode"], json!({ "toggled": true }));
     }
 
     #[test]
