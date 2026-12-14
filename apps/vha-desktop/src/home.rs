@@ -140,6 +140,7 @@ pub enum ViewMode {
     Filmstrip,
     Clips,
     Files,
+    Full,
 }
 
 fn str_field(obj: &serde_json::Map<String, Value>, key: &str) -> String {
@@ -891,15 +892,129 @@ const FILM_ROW_H: usize = 185;
 /// so the fixed virtualizer row is 30px with one column.
 const FILES_ROW_H: usize = 30;
 
+/// Full-view assumed gallery width (px). Angular measures the
+/// scroller width at runtime; the shell has no measured-width
+/// mechanism, so the width is this fixed constant (recorded
+/// deviation in the Slice 10 spec).
+const FULL_GALLERY_W: f64 = 1000.0;
+/// Full-view strip image height (px): the Filmstrip row image
+/// height used by the existing Filmstrip rendering (140px). The
+/// 185px `FILM_ROW_H` is that image plus caption/padding, so it
+/// is deliberately not reused here.
+const FULL_IMG_H: f64 = 140.0;
+/// Full-view per-item pad (px): Angular's exact `+30` container
+/// allowance (`full.component.html` height `rows * imgHeight + 30`,
+/// commented there as the padding for the text). Not scaled:
+/// 30px is an absolute text allowance and `FULL_IMG_H` already
+/// matches Angular's strip height family.
+const FULL_ROW_PAD: f64 = 30.0;
+/// Nominal Full block height: one strip row plus pad
+/// (140 + 30). Only the placeholder fixed-row tuple value for
+/// Full — the variable prefix sums are authoritative there.
+const FULL_NOMINAL_ROW_H: usize = 170;
+/// Full scroll viewport height (px): `VISIBLE_ROWS` nominal
+/// blocks (5 * 170), mirroring the fixed modes' 5-row window.
+const FULL_VIEWPORT_H: f64 = 850.0;
+
 /// Fixed-row virtualizer geometry per mode: `(columns, row_height)`.
 /// Thumbnail/Clips are the 4-column tile grid, Filmstrip and Files
 /// are single-column row lists (Files rows are short text rows).
+/// Full is single-column with the nominal minimum block height;
+/// its real heights are variable (see `full_prefix_heights`).
 pub(crate) fn grid_geometry(mode: ViewMode) -> (usize, usize) {
     match mode {
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
         ViewMode::Filmstrip => (1, FILM_ROW_H),
         ViewMode::Files => (1, FILES_ROW_H),
+        ViewMode::Full => (1, FULL_NOMINAL_ROW_H),
     }
+}
+
+/// Thumbs per Full strip row: Angular `render()` computes
+/// `floor(metaWidth / (imgHeight * 16/9)) || 1` (never zero).
+/// With the constants above: `floor(1000 / (140 * 16/9)) = 4`.
+pub(crate) fn full_per_row() -> usize {
+    let img_w = FULL_IMG_H * 16.0 / 9.0;
+    ((FULL_GALLERY_W / img_w).floor() as usize).max(1)
+}
+
+/// Height of one Full item block: `rows * FULL_IMG_H +
+/// FULL_ROW_PAD` where `rows = ceil(max(screens, 1) / per_row)`
+/// (photo screens = 1 and screens = 0 both take one strip row).
+pub(crate) fn full_row_height(screens: u64) -> f64 {
+    let rows = screens.max(1).div_ceil(full_per_row() as u64);
+    rows as f64 * FULL_IMG_H + FULL_ROW_PAD
+}
+
+/// Prefix sums over per-item Full heights for a screens list in
+/// display order: `prefix[0] = 0.0`, `prefix[i + 1] = prefix[i] +
+/// full_row_height(screens[i])`, so `prefix[i]` is item `i`'s top
+/// offset and the last entry is the total spacer height. An empty
+/// list yields `[0.0]`.
+///
+/// The caller passes each display row's `screens`. In Full mode
+/// the rows are File rows only — the folder stage is inactive
+/// (`folder_stage_active` excludes Full), so no Folder/UP
+/// synthetic ever needs a height here.
+pub(crate) fn full_prefix_heights(screens: &[u64]) -> Vec<f64> {
+    let mut prefix = Vec::with_capacity(screens.len() + 1);
+    prefix.push(0.0);
+    for &screens in screens {
+        let next = prefix.last().copied().unwrap_or(0.0) + full_row_height(screens);
+        prefix.push(next);
+    }
+    prefix
+}
+
+/// Visible Full window `(start, end)` (end exclusive) for a
+/// `scroll_top`/`viewport_h` pixel pair over prefix sums from
+/// `full_prefix_heights` (precondition: monotonically increasing,
+/// as those sums are). Binary search via `partition_point`: the
+/// raw start is the first item with `prefix[i + 1] > scroll_top`,
+/// the raw end is the first item whose top is at or past
+/// `scroll_top + viewport_h` (items with `prefix[i] <
+/// scroll_top + viewport_h`). Both are clamped to the item range
+/// (scrolling past the end lands on the last item), and the
+/// ±1 overscan is applied HERE — callers must not add it again.
+/// Negative/NaN scroll or viewport inputs clamp to 0; an empty
+/// prefix (or `[0.0]`) yields `(0, 0)`.
+pub(crate) fn full_visible_window(prefix: &[f64], scroll_top: f64, viewport_h: f64) -> (usize, usize) {
+    let items = prefix.len().saturating_sub(1);
+    if items == 0 {
+        return (0, 0);
+    }
+    let scroll_top = scroll_top.max(0.0);
+    let bottom = scroll_top + viewport_h.max(0.0);
+    let mut start = prefix[1..].partition_point(|&edge| edge <= scroll_top);
+    if start >= items {
+        start = items - 1;
+    }
+    let mut end = prefix.partition_point(|&edge| edge < bottom).min(items);
+    if end <= start {
+        end = (start + 1).min(items);
+    }
+    (start.saturating_sub(1), (end + 1).min(items))
+}
+
+/// Thumb index for a click on strip row `strip_row` at horizontal
+/// fraction `frac_x` of the strip: `strip_row * per_row +
+/// floor(frac_x * per_row)`, clamped to `screens - 1` (and
+/// `screens == 0` yields 0). `frac_x` is clamped to `[0, 1]`
+/// first (the existing scrub handlers clamp the same way), so
+/// exactly 1.0 spills to the next strip row's first thumb per
+/// the literal formula. Consumed by the Full row click handlers
+/// in Task 2; test-only until then.
+#[allow(dead_code)]
+pub(crate) fn full_thumb_index_at(screens: u64, strip_row: usize, frac_x: f64) -> usize {
+    if screens == 0 {
+        return 0;
+    }
+    let per_row = full_per_row() as u64;
+    let column = (frac_x.clamp(0.0, 1.0) * per_row as f64).floor() as u64;
+    let index = (strip_row as u64)
+        .saturating_mul(per_row)
+        .saturating_add(column);
+    index.min(screens - 1) as usize
 }
 
 /// Whether the folder-view stage (Slice 8) applies: `showFolders`
@@ -1146,11 +1261,11 @@ fn FolderTile(
                         }
                     },
                     // Unreachable: the folder stage never runs in
-                    // Filmstrip, and Files mode renders
+                    // Filmstrip or Full, and Files mode renders
                     // `FolderFilesRow` instead of this tile. Kept as
                     // a name-only fallback so the match stays
                     // exhaustive if that ever changes.
-                    ViewMode::Filmstrip | ViewMode::Files => rsx! {
+                    ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full => rsx! {
                         div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: #ffffff;",
                             "{folder.name}"
                         }
@@ -1168,7 +1283,7 @@ fn FolderTile(
                 ViewMode::Clips => rsx! {
                     p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{clips_title}" }
                 },
-                ViewMode::Filmstrip | ViewMode::Files => rsx! {
+                ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full => rsx! {
                     p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
                 },
             }
@@ -1512,6 +1627,12 @@ pub fn HomeView(
     // element-relative mouse coordinates over the fixed-width tile.
     let mut scrub = use_signal(|| 0.0f64);
     let mut first_row = use_signal(|| 0usize);
+    // Full-view pixel scroll (Slice 10, Task 1): variable row
+    // heights have no fixed row_h to invert `scroll_top` through,
+    // so the Full virtualizer branch keeps the raw pixel value
+    // here and derives its window from prefix sums. Other modes
+    // never read it.
+    let full_scroll_top = use_signal(|| 0.0f64);
     // Details-pane tag editor (Task 3): add-tag input text, the
     // duplicate inline note, and the color-picker popover state
     // (tag name + client coordinates of the opening right-click).
@@ -2058,11 +2179,55 @@ pub fn HomeView(
 
     let (columns, row_h) = grid_geometry(mode);
     let total = rows.len();
+    // Full-view variable virtualization (Slice 10, Task 1): only
+    // Full derives its window and spacer height from prefix sums
+    // over the per-item `screens` counts; every other mode keeps
+    // the fixed-row math below byte-identical. The folder stage
+    // is inactive in Full (`folder_stage_active` excludes it), so
+    // display rows are File rows only; the Folder/UP arms map
+    // defensively to one strip row and are unreachable here.
+    let is_full = mode == ViewMode::Full;
+    let full_screens: Vec<u64> = if is_full {
+        rows.iter()
+            .map(|row| match row {
+                GridRow::File(item) => item.screens,
+                GridRow::Folder(_) | GridRow::Up { .. } => 1,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let full_prefix: Vec<f64> = if is_full {
+        full_prefix_heights(&full_screens)
+    } else {
+        Vec::new()
+    };
+    let full_scroll_top_now = *full_scroll_top.read();
     let first = (*first_row.read()).min(total.div_ceil(columns).saturating_sub(1).max(0));
-    let (start, end) = visible_range(total, first, VISIBLE_ROWS, columns);
+    let (start, end) = if is_full {
+        full_visible_window(&full_prefix, full_scroll_top_now, FULL_VIEWPORT_H)
+    } else {
+        visible_range(total, first, VISIBLE_ROWS, columns)
+    };
+    // In Full the status line reads the window start item (the
+    // fixed-row `first` index has no meaning for variable rows).
+    let first = if is_full { start } else { first };
     let total_rows = total.div_ceil(columns.max(1));
     let visible: Vec<GridRow> = rows.get(start..end).map(|s| s.to_vec()).unwrap_or_default();
-    let view_height = VISIBLE_ROWS * row_h;
+    let view_height = if is_full {
+        FULL_VIEWPORT_H as usize
+    } else {
+        VISIBLE_ROWS * row_h
+    };
+    // Full spacer/top geometry (prefix-sum total and the window's
+    // top offset); zero/unused in the fixed-row modes.
+    let full_total_height = full_prefix.last().copied().unwrap_or(0.0);
+    let full_top_px = full_prefix.get(start).copied().unwrap_or(0.0);
+    // Scroll-handler copies: the Full branch needs the prefix sums
+    // to translate raw pixel scroll into an item index.
+    let full_prefix_scroll = full_prefix.clone();
+    let mut full_scroll_top_scroll = full_scroll_top;
+    let full_mode_scroll = is_full;
 
     rsx! {
         div { style: "width: 100%;",
@@ -2548,11 +2713,32 @@ pub fn HomeView(
                     p { "rendering {start}..{end} of {total} (first row {first})" }
                     div {
                         onscroll: move |e: ScrollEvent| {
-                            first_row.set((e.scroll_top() / row_h as f64) as usize);
+                            if full_mode_scroll {
+                                // Full: keep the raw pixel scroll
+                                // (the window derives from prefix
+                                // sums at render); `first_row` also
+                                // tracks the window start item so a
+                                // later mode switch keeps an
+                                // approximate single-column index.
+                                let scroll_top = e.scroll_top();
+                                full_scroll_top_scroll.set(scroll_top);
+                                let (window_start, _) = full_visible_window(
+                                    &full_prefix_scroll,
+                                    scroll_top,
+                                    FULL_VIEWPORT_H,
+                                );
+                                first_row.set(window_start);
+                            } else {
+                                first_row.set((e.scroll_top() / row_h as f64) as usize);
+                            }
                         },
                         style: format!("height:{view_height}px; overflow-y: scroll; overflow-x: hidden; border: 1px solid #999;"),
                         div {
-                            style: format!("position:relative; height:{}px;", total_rows * row_h),
+                            style: if is_full {
+                                format!("position:relative; height:{full_total_height}px;")
+                            } else {
+                                format!("position:relative; height:{}px;", total_rows * row_h)
+                            },
                             div {
                                 style: match mode {
                                     ViewMode::Thumbnail | ViewMode::Clips => format!(
@@ -2562,6 +2748,9 @@ pub fn HomeView(
                                     ViewMode::Filmstrip | ViewMode::Files => format!(
                                         "position:absolute; top:{}px; left:0; right:0; display:flex; flex-direction:column;",
                                         first * row_h
+                                    ),
+                                    ViewMode::Full => format!(
+                                        "position:absolute; top:{full_top_px}px; left:0; right:0; display:flex; flex-direction:column;"
                                     ),
                                 },
                                 for row in visible {
@@ -2755,6 +2944,13 @@ pub fn HomeView(
                                                             span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_duration}" }
                                                         }
                                                     },
+                                                    // Full row rendering lands in
+                                                    // Task 2; this arm only keeps
+                                                    // the match exhaustive (no UI
+                                                    // path sets Full yet — toolbar
+                                                    // and dispatch wiring are
+                                                    // Task 2 as well).
+                                                    ViewMode::Full => rsx! {},
                                                 }
                                                 if mode != ViewMode::Files {
                                                     p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
@@ -3841,6 +4037,132 @@ mod tests {
         assert_eq!(grid_geometry(ViewMode::Clips), (GRID_COLUMNS, GRID_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Filmstrip), (1, FILM_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Files), (1, 30));
+    }
+
+    #[test]
+    fn full_constants_and_per_row_derivation() {
+        // Gallery width is the brief's fixed 1000px (the shell has
+        // no measured-width mechanism). Image height is the
+        // Filmstrip row image height (140px in the Filmstrip
+        // rendering), pad is Angular's exact +30 text allowance.
+        assert_eq!(FULL_GALLERY_W, 1000.0);
+        assert_eq!(FULL_IMG_H, 140.0);
+        assert_eq!(FULL_ROW_PAD, 30.0);
+        // floor(1000 / (140 * 16/9)) = floor(4.017...) = 4.
+        assert_eq!(full_per_row(), 4);
+        // The Full viewport mirrors the fixed modes' 5 visible rows
+        // at the minimum (single strip row + pad) block height.
+        assert_eq!(FULL_VIEWPORT_H, 850.0);
+        assert_eq!(FULL_VIEWPORT_H, VISIBLE_ROWS as f64 * (FULL_IMG_H + FULL_ROW_PAD));
+    }
+
+    #[test]
+    fn full_row_height_at_screen_edges() {
+        // per_row = 4: screens 0/1/4 fit one strip row, 5..=8 two,
+        // 9 three; height = rows * 140 + 30.
+        assert_eq!(full_row_height(0), 170.0); // max(screens, 1)
+        assert_eq!(full_row_height(1), 170.0); // photo screens = 1
+        assert_eq!(full_row_height(4), 170.0); // exactly per_row
+        assert_eq!(full_row_height(5), 310.0); // per_row + 1
+        assert_eq!(full_row_height(8), 310.0);
+        assert_eq!(full_row_height(9), 450.0);
+        assert_eq!(full_row_height(100), 3530.0); // 25 rows
+        assert_eq!(full_row_height(1000), 35030.0); // 250 rows
+    }
+
+    #[test]
+    fn full_prefix_heights_start_at_zero_and_sum_heights() {
+        // Prefix sums start at 0.0; prefix[i] is item i's top and
+        // the last entry is the total spacer height.
+        assert_eq!(full_prefix_heights(&[]), vec![0.0]);
+        assert_eq!(full_prefix_heights(&[1]), vec![0.0, 170.0]);
+        assert_eq!(full_prefix_heights(&[0, 1]), vec![0.0, 170.0, 340.0]);
+        assert_eq!(
+            full_prefix_heights(&[1, 5, 9]),
+            vec![0.0, 170.0, 480.0, 930.0]
+        );
+        assert_eq!(
+            full_prefix_heights(&[4, 4, 4]),
+            vec![0.0, 170.0, 340.0, 510.0]
+        );
+    }
+
+    #[test]
+    fn full_visible_window_boundaries_overscan_and_clamping() {
+        // Heights [170, 310, 170, 450] -> prefix below. The
+        // returned window already includes +-1 overscan, clamped
+        // to the item range.
+        let prefix = full_prefix_heights(&[1, 5, 1, 9]);
+        assert_eq!(prefix, vec![0.0, 170.0, 480.0, 650.0, 1100.0]);
+        // Top: viewport covers items 0..2 raw, overscan extends end.
+        assert_eq!(full_visible_window(&prefix, 0.0, 340.0), (0, 3));
+        assert_eq!(full_visible_window(&prefix, 0.0, 170.0), (0, 2));
+        // Exactly on a boundary: the item ending there is out, the
+        // item starting there is in (raw), overscan widens both.
+        assert_eq!(full_visible_window(&prefix, 170.0, 310.0), (0, 3));
+        assert_eq!(full_visible_window(&prefix, 480.0, 170.0), (1, 4));
+        // Inside an item.
+        assert_eq!(full_visible_window(&prefix, 200.0, 170.0), (0, 3));
+        assert_eq!(full_visible_window(&prefix, 650.0, 170.0), (2, 4));
+        // Near / at / past the end clamps to the last items.
+        assert_eq!(full_visible_window(&prefix, 1099.0, 170.0), (2, 4));
+        assert_eq!(full_visible_window(&prefix, 1100.0, 170.0), (2, 4));
+        assert_eq!(full_visible_window(&prefix, 99999.0, 850.0), (2, 4));
+        // Negative scroll behaves as 0.
+        assert_eq!(full_visible_window(&prefix, -500.0, 170.0), (0, 2));
+        // Zero-height viewport still yields the item at scroll_top
+        // (plus overscan).
+        assert_eq!(full_visible_window(&prefix, 170.0, 0.0), (0, 3));
+        // Empty inputs.
+        assert_eq!(full_visible_window(&[], 0.0, 850.0), (0, 0));
+        assert_eq!(full_visible_window(&[0.0], 0.0, 850.0), (0, 0));
+        // Single item always covers the whole (one-item) range.
+        assert_eq!(full_visible_window(&[0.0, 170.0], 0.0, 850.0), (0, 1));
+        assert_eq!(full_visible_window(&[0.0, 170.0], 500.0, 850.0), (0, 1));
+    }
+
+    #[test]
+    fn full_thumb_index_at_maps_strip_row_and_fraction_with_clamping() {
+        // screens = 0 always yields 0.
+        assert_eq!(full_thumb_index_at(0, 0, 0.5), 0);
+        assert_eq!(full_thumb_index_at(0, 3, 1.0), 0);
+        // A single screen clamps every column/row back to 0.
+        assert_eq!(full_thumb_index_at(1, 0, 0.99), 0);
+        assert_eq!(full_thumb_index_at(1, 5, 0.9), 0);
+        // per_row = 4: row 0 columns by quarter fraction.
+        assert_eq!(full_thumb_index_at(20, 0, 0.0), 0);
+        assert_eq!(full_thumb_index_at(20, 0, 0.24), 0);
+        assert_eq!(full_thumb_index_at(20, 0, 0.25), 1);
+        assert_eq!(full_thumb_index_at(20, 0, 0.99), 3);
+        // Later strip rows offset by whole per_row strides.
+        assert_eq!(full_thumb_index_at(20, 1, 0.0), 4);
+        assert_eq!(full_thumb_index_at(20, 1, 0.5), 6);
+        assert_eq!(full_thumb_index_at(20, 1, 0.99), 7);
+        assert_eq!(full_thumb_index_at(20, 2, 0.75), 11);
+        // frac_x = 1.0 exactly spills to the next row's first thumb
+        // (the brief's literal floor formula).
+        assert_eq!(full_thumb_index_at(20, 1, 1.0), 8);
+        // Out-of-range fractions clamp to [0, 1] first.
+        assert_eq!(full_thumb_index_at(20, 1, -0.5), 4);
+        assert_eq!(full_thumb_index_at(20, 0, 1.5), 4);
+        // Partial last rows and far rows clamp to screens - 1.
+        assert_eq!(full_thumb_index_at(10, 2, 0.99), 9);
+        assert_eq!(full_thumb_index_at(10, 2, 0.5), 9);
+        assert_eq!(full_thumb_index_at(20, 99, 0.5), 19);
+        assert_eq!(full_thumb_index_at(5, 1, 0.99), 4);
+    }
+
+    #[test]
+    fn full_mode_geometry_and_folder_stage_exclusion() {
+        // Full is single-column; its fixed-geometry tuple carries
+        // the nominal minimum block height (one strip row + pad)
+        // for stray fixed-row arithmetic only — the variable
+        // prefix sums are authoritative in the Full branch.
+        assert_eq!(grid_geometry(ViewMode::Full), (1, 170));
+        // Angular disables folder synthetics in Full view: the
+        // stage gate must stay off regardless of showFolders.
+        assert!(!folder_stage_active(true, ViewMode::Full));
+        assert!(!folder_stage_active(false, ViewMode::Full));
     }
 
     #[test]
