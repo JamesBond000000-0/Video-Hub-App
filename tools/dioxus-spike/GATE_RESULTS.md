@@ -1609,3 +1609,129 @@ AscレグとFilmstripレグが加わり12ゲート）。前後対比:
 証跡は `apps/vha-desktop/gate-regression/task16-out/` に未コミット
 で残置する（JSONL 3run目が本fix wave再実行行、スクリーンショット
 `task16-00`〜`task16-10`）。
+
+## Phase 3 スライス9: メタデータ編集（スター／年／メモ／リネーム／defaultScreen／サムネイル置換／メタ表示トグル）GUI検証（2026-12-14）
+
+対象コミット `6b1201cc`（Task 1 `e65e7e62` + Task 2 `d812db8f` +
+Task 3 `6b1201cc`）のビルドで検証した。スクリプトは
+`apps/vha-desktop/gate-regression/task17-metadata.ps1`、証跡は同
+`task17-out/`（未コミット）。最終runは
+**`pass=true / corePass=true / guardOk=true / spikeFinalOk=true`、
+15ゲート全PASS（exit 0）**。永続化の主張はすべてコピー`.vha2`を
+ディスクから再読し、ハッシュでマッチさせて確認した。
+
+### フィクスチャ
+
+- ウィザードで新規ハブを作成した。ソースは指定コピー2本をfreshな
+  tempソースフォルダ（`%TEMP%\opencode\dioxus-task17-src`）へ
+  フラットに複製したレイアウト（A＝Jeremy Zucker comethruコピー
+  52,518,888B、B＝もう1本51,291,272B）。フラットに置くことで
+  リネームレグがtempコピーにしか触れ得ず、衝突相手も同フォルダに
+  置ける。出力はfreshなtempディレクトリ。
+  `dioxus-spike-videos`自体へは書き込まず、一覧（mp4ちょうど2件・
+  jpg 0件）と各ファイルのSHA-256をコピー前後・最終確認でassertし、
+  不変だった（A `DC12F600…F1B`、B `7A873A7F…237`）。
+- 取り込み後、コピー`.vha2`をディスク再読し、画像2件
+  （A hash `c28571fe…58a1`、B hash `0d640034…31b`、`screens` とも
+  10、初期`stars`は両方とも`0.5`、`year`/`notes`/`defaultScreen`
+  は両方ともABSENT）と、`inputDirs`がtempソースフォルダ文字列
+  ちょうど1件であることを全レグ前にassertした
+  （ゲート`hub-inputdirs-exact` PASS。このassertによりリネームが
+  tempコピーにしか届かないことが保証される）。
+- アプリは原本`settings.json`から作ったfreshなtemp設定コピーに
+  対して`PORTABLE_EXECUTABLE_DIR`で起動した（コピーの初期値:
+  `metaShowBitrate=false`、`showVideoNotes=false`）。
+- `Downloads\aniota`を指すハブは一度も開いていない。
+
+### レグ結果（最終run）
+
+- スター: Aを選択し詳細ペインの「スター 4.5」ボタンをクリック →
+  ディスク再読で`stars=4.5`（PASS）。同じ4.5ボタンを再度クリック →
+  `stars=0.5`（クリックで現在値に戻す規則、PASS）。
+- 年: 空の年入力をクリックすると入力欄に`2000`が埋まることを
+  ValuePatternで観測（PASS、Task 2チェックリスト項目。埋めるのは
+  入力表示のみでコミットはされなかった）。クリアして`1999`を入力し
+  Enter → ディスク`year=1999`（PASS）。クリアしてEnterでコミット →
+  フィールド自体がディスク上ABSENT（PASS）。
+- メモ: 事前に設定画面で`showVideoNotes`をONにし（設定コピーへ
+  永続化をディスク確認）、textareaへ`task17 note alpha`を入力して
+  Tabでblur → ディスク`notes`がその文字列（PASS）。
+- textareaシーディング（Task 2チェックリスト）: 選択をBへ切り替える
+  とtextareaは空（Bのディスク`notes`ABSENTと一致）、Aへ戻すと
+  `task17 note alpha`を表示した（PASS）。
+- リネーム: Aの名前入力へ`RenamedMeta`を入力しEnter →
+  tempソースで旧ファイルが消え`RenamedMeta.mp4`が現れ（内容SHAは
+  コピー前と同一`DC12F600…F1B`）、ハブJSONの`fileName`/
+  `cleanName`も更新された（PASS）。衝突: Bを同じ
+  `RenamedMeta`へリネーム → 友好なエラーメッセージ
+  （「同じ名前のファイルが既に存在します。」を含むテキスト）が
+  名前入力直下に表示され、Bのファイル名・temp上のファイルは
+  不変だった（PASS）。
+- Ctrl+Shift+クリック: Aのタイル画像上（タイトルから導出した
+  スクリーン位置）をCtrl+Shift押下中のマウスクリック →
+  ディスク`defaultScreen=4`が設定された（PASS。修飾キー配送は
+  実際に効いたことがディスクで立証された。Task 2チェックリスト
+  項目）。同一コードの2回目のコードで`defaultScreen`が
+  ディスク上ABSENTへ戻った（トグル意味論PASS）。
+- サムネイル置換: Aの詳細ペイン「サムネイルを置き換える」ボタン →
+  ネイティブピッカー（#32770「開く」）でファイル名欄へBの
+  サムネイルコピー（コピーハブ資産フォルダ内の
+  `thumbnails/<Bのhash>.jpg`）のパスを入力し、WM_COMMAND IDOKで
+  確認 → AのサムネイルファイルのSHAが
+  `4BD925F5…8383`→`B055C919…01944CA`へ変わり（mtimeも更新）、
+  タイル画像のピクセル差分も90.372%を記録した（PASS）。
+  ファイル名欄はPane型（aid 1148, class ComboBox/Edit）で
+  ValuePattern読戻しが効かないため、パス受理の証跡は
+  スクリーンショット（`task17-17`に入力パスが視認できる）＋
+  IDOK後のダイアログ閉鎖＋ディスクSHA変化の3点で担保した。
+- メタトグル: `metaShowBitrate`初期OFFでは詳細ペインにビットレート
+  行が無く、設定でON（ディスク永続化確認）→HomeでAを選択すると
+  行が現れ、OFFに戻すと消えた（PASS）。`showVideoNotes`は
+  ONでtextarea可視 → OFFで不可視 → 再ONで可視かつ値が
+  `task17 note alpha`へ再シーディングされることを確認した（PASS）。
+- 終了: 全レグ後クリーンな×終了（exit 0）。終了後のコピー`.vha2`
+  再読でも画像2件のままで、Aの最終状態は
+  `fileName=RenamedMeta.mp4`、`stars=0.5`、`notes`保持だった。
+
+### 自動化側の反復
+
+確定run（10run目）までの失敗はいずれも自動化側の要因であり、
+アプリ側の欠陥は検出されなかった。
+
+- 1run目: 詳細ペイン操作でページがスクロールされ、タイル矩形が
+  負のY座標になってタイル選択が失敗 → ScrollIntoView＋
+  ホイールフォールバックを追加した。
+- 2run目: B（日本語ファイル名）のタイトルが一致せず選択失敗 →
+  原因はBOM無しRust JSONをPowerShell既定コーディングで読み
+  文字化けしていたこと。すべてのハブ/設定読取へ
+  `-Encoding UTF8`を追加した（この修正でB選択・詳細照合が成立）。
+- 3–9run目: ピッカー自動化の試行錯誤（間違ったEdit要素の
+  クリックでリスト選択や検索欄への入力が発生、フォアグラウンド
+  未検証、Pane型フィールドのValuePattern読戻し不能、
+  PostMessageのUIntPtr変換例外で1run中断など）。最終形は
+  「ラベル右のaid 1148 Paneを特定→左側を実クリックして
+  フォアグラウンド検証→パス貼付/入力→WM_COMMAND IDOK」。
+  年・メモ入力の単発フレーク（キー紛失）に対しては
+  ValuePattern検証付きリトライループを追加した。
+  全runのJSONL・スクリーンショットは`task17-out/`に残置する。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml`
+  成功（検証前に再ビルド。警告は既存の2件のみ。空き容量は約42GB）。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の`portable/settings.json`も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path`でFalse）、スライス1〜8
+と同様に`%TEMP%\opencode\visual-check2\gerrardon.vha2`を
+原本（保護対象）として使用した（スクリプトはDownloads側が
+存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録する）。
+指定動画フォルダ（`dioxus-spike-videos`）の一覧と各mp4の
+SHA-256も前後で不変だった。リネーム・置換レグが触れたのは
+tempコピー側のファイルのみであり（最終確認でもspike側の
+ファイル名・SHAは元の2本のまま）、アプリソースへの変更は無い。
