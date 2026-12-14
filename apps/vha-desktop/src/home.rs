@@ -106,6 +106,13 @@ pub struct GridItem {
     /// `kind == "photo"` (string compare; absent/other/non-string
     /// ⇒ false). Photos open the viewer, never the video player.
     pub is_photo: bool,
+    pub birthtime: f64,
+    pub mtime: f64,
+    pub fps: f64,
+    pub playlist: Option<f64>,
+    pub year: Option<i64>,
+    pub res_bucket: f64,
+    pub notes: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +190,23 @@ pub fn map_images(hub_object: &Value) -> Vec<GridItem> {
             last_played: num_field(obj, "lastPlayed") as u64,
             tags,
             is_photo: obj.get("kind").and_then(Value::as_str) == Some("photo"),
+            birthtime: num_field(obj, "birthtime"),
+            mtime: num_field(obj, "mtime"),
+            fps: num_field(obj, "fps"),
+            playlist: obj.get("playlist").and_then(Value::as_f64),
+            year: obj.get("year").and_then(Value::as_f64).and_then(|value| {
+                if value.is_finite()
+                    && value.fract() == 0.0
+                    && value >= i64::MIN as f64
+                    && value <= i64::MAX as f64
+                {
+                    Some(value as i64)
+                } else {
+                    None
+                }
+            }),
+            res_bucket: num_field(obj, "resBucket"),
+            notes: str_field(obj, "notes"),
         });
     }
     items
@@ -1393,6 +1417,42 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].hash, "ok1");
         assert_eq!(items[0].index, 3);
+    }
+
+    #[test]
+    fn map_images_maps_query_fields_and_defaults_missing_or_invalid() {
+        let hub = json!({
+            "images": [
+                {
+                    "hash": "h1", "fileName": "A.mp4",
+                    "birthtime": 111.0, "mtime": 222.0, "fps": 29.97,
+                    "playlist": 333.0, "year": 2020,
+                    "resBucket": 1080.0, "notes": "hello notes"
+                },
+                {
+                    "hash": "h2", "fileName": "B.mp4",
+                    "year": 2020.5, "playlist": "soon", "notes": 42, "fps": "30"
+                }
+            ]
+        });
+        let items = map_images(&hub);
+        assert_eq!(items.len(), 2);
+        let first = &items[0];
+        assert_eq!(first.birthtime, 111.0);
+        assert_eq!(first.mtime, 222.0);
+        assert_eq!(first.fps, 29.97);
+        assert_eq!(first.playlist, Some(333.0));
+        assert_eq!(first.year, Some(2020));
+        assert_eq!(first.res_bucket, 1080.0);
+        assert_eq!(first.notes, "hello notes");
+        let second = &items[1];
+        assert_eq!(second.birthtime, 0.0);
+        assert_eq!(second.mtime, 0.0);
+        assert_eq!(second.fps, 0.0); // non-number -> default
+        assert_eq!(second.playlist, None); // non-number -> None
+        assert_eq!(second.year, None); // non-integer -> None
+        assert_eq!(second.res_bucket, 0.0);
+        assert_eq!(second.notes, ""); // non-string -> empty
     }
 
     #[test]

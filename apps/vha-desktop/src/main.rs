@@ -14,6 +14,7 @@ mod home;
 mod persons;
 mod photo_viewer;
 mod protocol;
+mod query;
 mod settings;
 mod shortcuts;
 mod sink;
