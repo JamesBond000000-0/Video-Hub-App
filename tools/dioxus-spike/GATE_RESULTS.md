@@ -2106,3 +2106,145 @@ tempコピー側のみであり、アプリソースへの変更は無い。
   2 ignored、警告は既存2件のみ。なお face strip 省略の記録は
   `MetaEditor` のコードコメントのみにあり、本行が GATE_RESULTS での
   唯一の言及である。
+
+## Phase 3 スライス12: フィルムストリップホバースクラブ＋再生位置シーク（Filmstrip pan／defaultScreen／openAtTimestampのGUI検証）（2026-12-15）
+
+コミット `25240bb4`（Task 1: シーク計算＋ゲーティング）+
+`88ef1de6`（Task 2: フィルムストリップホバースクラブ＋切替行）+
+Task 3（本コミット: GUI検証＋記録）のビルドで検証した。スクリプトは
+`apps/vha-desktop/gate-regression/task20-seek-scrub.ps1`、証跡は同
+`task20-out/`（未コミット）。最終run（3run目）は
+**`pass=false / corePass=false / guardOk=true / spikeFinalOk=true`、
+コア10ゲート中8 PASS・2 FAIL（exit 1）**。FAIL 2件は正直に記録する欠陥であり、
+（1）フレームアスペクト: `background-size: {screens*100}%` により各フレームが
+コンテナ幅へ引き伸ばされて表示されることをピクセルと目視の双方で確認
+（Task 2レビューの Important を **FAIL として確定**）、
+（2）Ctrl+Shift+click の `defaultScreen`: 実測行幅ではなく 1000px フォール
+バック分母で計算された値がディスクに記録され、行幅測定
+（`get_client_rect`）が解決していないと推定される結果だった。
+永続化の主張はすべてコピー`.vha2`／設定コピーをディスクから再読して確認した。
+
+### フィクスチャ
+
+- ウィザード作成ハブ ×2（`dioxus task20 hub`）。ソースは指定コピー2本を
+  flat 配置した fresh temp ソース（`%TEMP%\opencode\dioxus-task20-src`。
+  spike フォルダは一覧＋SHAのみで前後不変を assert: 2 mp4s + 0 jpg、
+  A=Jeremy Zucker コピー `DC12F600…F1B` 52,518,888B、
+  B=日本語名コピー `7A873A7F…237` 51,291,272B）。
+- コピー`.vha2`ディスク実測: 画像2件（A hash `c28571fe…58a1`、`screens=10`、
+  `duration=180`、B hash `0d640034…31b`、`screens=10`、`duration=411`）。
+  `inputDirs` は temp ソースと完全一致（exact assert PASS。全レグ前に
+  assert したため開く操作は temp コピーにしか触れ得ない）。
+- アプリは `settings.json` の fresh temp コピー（`PORTABLE_EXECUTABLE_DIR`）
+  で起動。コピー側のみをシードした: `appState.preferredVideoPlayer` =
+  ロケートした `C:\Program Files\VideoLAN\VLC\vlc.exe`、
+  `buttonSettings.openAtTimestamp.toggled=true`、
+  `buttonSettings.hoverScrub.toggled=true`（いずれもコピー内のみで
+  ディスク再読により確認。`videoPlayerArgs` はコピー元の空文字のまま）。
+  元の設定ファイルには触れていない（前後SHA不変で assert）。
+- `Downloads\aniota` は未参照。ガード対象ハブは Downloads 側が不在のため
+  `%TEMP%\opencode\visual-check2\gerrardon.vha2` を使用（スクリプトが
+  パスを記録）。
+
+### レグ結果（最終run）
+
+- フィルムストリップ起動: ツールバー「フィルムストリップ」ボタン
+  （Invoke）→ 両アイテムのタイトル行が表示されることを確認（PASS。
+  スクリーンショット `task20-03`、dump-filmstrip-initial）。
+- ホバーパン: アイテム0行の左側（x=131，概ね frac 0.06）から右側
+  （x=1329，概ね frac 0.94）へホバーするとストリップがパンする
+  ことをストリップ領域のピクセル差分 **84.098%** で確認（PASS、
+  閾値3%。スクリーンショット `task20-04`／`task20-05`、crop `04b`／`05b`）。
+- フレームアスペクト: **FAIL（確定した欠陥）**。左ホバー crop では
+  1フレームがコンテナ幅（スキャン幅1350物理px ≒ 1080 CSS px）へ
+  引き伸ばされて表示され、パンの途中位置では隣接フレームの
+  半分同士が1本の継ぎ目でつながる「ストラドル」が見えた。
+  右ホバー crop では1フレーム全体が画面幅いっぱいに横引き伸ばし
+  されて表示された（パーカーフードの人物の胴体が不自然に横長で、
+  建物も横に伸びている）。アスペクト正常な期待値（高さ140px行から
+  1フレーム ≒ 249 CSS px、コンテナ内に複数フレームが並ぶ）とは
+  明らかに異なる。継ぎ目の定量計測（ストリップ内の持続する
+  縦エッジ、端部のアーティファクトを除外した内部継ぎ目）でも、
+  左ホバーで内部継ぎ目1件（relX=686, score=71.4＝ストラドル継ぎ目）、
+  右ホバーで0件と、周期的な複数フレーム継ぎ目の存在は否定された。
+  つまり `background-size: {screens*100}% 100%`（`home.rs`
+  `filmstrip_bg_size_pct`）はパンの動き自体は実現するが、各フレームを
+  コンテナ幅（≒1089 CSS px）まで横引き伸ばしするものであり、
+  Angular の `auto {imgHeight}px` アスペクト保存サイジングとは
+  異なる。本タスクの範囲（アプリソース無変更）に従い修正は行っていない。
+  修正波は `auto 140px`＋実測幅によるピクセルパン（下記の分母問題と
+  合わせて）である。
+- Ctrl+Shift+click → `defaultScreen`: **FAIL（確定した欠陥）**。
+  スクリプト実測の行幅 `rowWcssEst=1089.29` CSS
+  （スクリーンショット走査によるストリップ端: 左55・右1404物理px、
+  ラッパー左49、DPI scale 1.2499）に対し frac=0.59 の位置
+  （x=852,y=664）を Ctrl+Shift+click した。実測幅分母での期待値
+  `floor(0.59*10)=5`、1000pxフォールバック分母での期待値
+  `floor(0.59*1089.29/1000*10)=6`（frac=0.6427）の**双方を記録した上で**、
+  コピー`.vha2`のディスク値は **`defaultScreen=6`** となり、
+  フォールバック仮説と一致し、実測幅仮説と食い違った。
+  3runすべてでこの推論と整合する結果が得られており（1run目は
+  スクリプト側の左端推定誤りがあったが、その誤った左端でも
+  フォールバック計算と一致した）、`get_client_rect` による行幅測定が
+  利用可能な幅を解決していない（`FILM_ROW_FALLBACK_W=1000` が
+  実際に使われている）と推定される。幅が1000pxに近いウィンドウ
+  サイズではこの偏差は最大1インデックスに留まるが、ウィンドウを
+  広くした場合に偏差が拡大する点に注意（スクリーンショット
+  `task20-06` でクリック位置がストリップ内であることも確認済み）。
+- シークON（`openAtTimestamp=true`）: **PASS**。設定コピーで
+  `preferredVideoPlayer`＝VLCパス＋`openAtTimestamp` ON の状態で
+  サムネイルタイル0の右側（aim=308,663、帳簿上 frac=0.8409 →
+  thumb 8）をダブルクリックすると VLC が起動し、ウィンドウタイトルは
+  指定コピーのファイル名を含み、プロセスのコマンドラインは
+  `"C:\Program Files\VideoLAN\VLC\vlc.exe" "<tempコピーへの絶対パス>" --start-time=147.272727`
+  だった（期待値 `180/11*9=147.272727` と完全一致。スクリーンショット
+  `task20-08-seek-on-window`）。WM_CLOSE で VLC を閉じ、
+  ディスクの `timesPlayed` が 0→1 へ増分したことを確認した。
+- トグルOFF切替: **PASS**。設定画面の新規「プレビューと再生」行
+  チェックボックス `[openAtTimestamp]` を GUI 操作で ON→OFF
+  （TogglePattern、1回目で成立）し、設定コピーのディスク値が
+  `toggled=false` へ永続化されることを確認した
+  （スクリーンショット `task20-09`／`task20-10`）。
+- シークOFF（`openAtTimestamp=false`）: **PASS**。同じタイル右側の
+  ダブルクリック（aim=308,653）で VLC が再び起動し、タイトル／
+  コマンドラインとも指定コピーと一致、コマンドラインに
+  `--start-time` は**無く**（テンプレートのみの経路。コピーの
+  `videoPlayerArgs` は空のため引数なし）、ディスクの
+  `timesPlayed` が 1→2 へ増分した（スクリーンショット
+  `task20-12-seek-off-window`）。WM_CLOSE で閉じた。
+- サムネイル回帰: 全レグ後もグリッド総数2・タイル画像2枚が復帰
+  （PASS、スクリーンショット `task20-13`）。クリーンな×終了を確認し、
+  終了後のコピー`.vha2`最終状態は A=`timesPlayed=2`,
+  `defaultScreen=6`、B=`timesPlayed=0`、`defaultScreen` なし。
+  設定コピー最終状態は `openAtTimestamp=false`、
+  `preferredVideoPlayer`＝VLCパス。
+
+### 自動化側の反復
+
+- 1run目: パン・シーク両レグ・回帰は最終runと同結論だったが、
+  スクリプト側でストリップ左端を「タイトル文字X」から推定しており、
+  キャプションが中央寄せであるため左端が約400物理pxずれていた
+  （Ctrl+Shift の照準位置のみに影響。結論の方向は不変）。
+  スクリーンショット走査による端部検出へ修正して2run目とした。
+- 2run目: 走査端部は正しくなったが、継ぎ目計測がストリップ端部の
+  エッジ（画像端そのもの）を「継ぎ目」として数え、アスペクト判定を
+  誤ってPASSとした。目視（人物の横引き伸ばし）との矛盾を確認し、
+  内部継ぎ目のみを数えるよう修正して3run目を最終runとした
+  （上記の数値は3run目のもの。パン／シーク等の結論は3runとも不変）。
+- アプリ側の新規の自動化起因の失敗は無かった。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml` は検証前に
+  実施済み（警告は既存の2件のみ。空き容量は検証開始時点で約41.2GB）。
+  ユニットテストはTask 2時点でデスクトップ273 passed／
+  ワークスペース65 passed・2 ignored（本タスクでは再実行していない）。
+
+### 原本の保護
+
+- ガード対象ハブ `gerrardon.vha2` の SHA-256 は実行前後とも
+  `2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`、
+  その `portable/settings.json` は前後とも
+  `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`
+  （スクリプト内 assert 済み。実行後の独立再計算でも一致を確認）。
+  spike フォルダの一覧（2 mp4s + 0 jpg）と各ファイルSHAも前後不変。
