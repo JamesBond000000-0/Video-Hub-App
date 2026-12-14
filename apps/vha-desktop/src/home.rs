@@ -915,6 +915,11 @@ const FULL_NOMINAL_ROW_H: usize = 170;
 /// Full scroll viewport height (px): `VISIBLE_ROWS` nominal
 /// blocks (5 * 170), mirroring the fixed modes' 5-row window.
 const FULL_VIEWPORT_H: f64 = 850.0;
+/// Vertical padding (px, one side) of the shared File-row wrapper
+/// (`padding:4px` in its style). Part of the Full height budget:
+/// the rendered block must fit `full_row_height` INCLUDING this
+/// padding and the wrapper border (see `full_title_height`).
+const FULL_WRAPPER_PAD: f64 = 4.0;
 
 /// Fixed-row virtualizer geometry per mode: `(columns, row_height)`.
 /// Thumbnail/Clips are the 4-column tile grid, Filmstrip and Files
@@ -934,16 +939,50 @@ pub(crate) fn grid_geometry(mode: ViewMode) -> (usize, usize) {
 /// `floor(metaWidth / (imgHeight * 16/9)) || 1` (never zero).
 /// With the constants above: `floor(1000 / (140 * 16/9)) = 4`.
 pub(crate) fn full_per_row() -> usize {
-    let img_w = FULL_IMG_H * 16.0 / 9.0;
-    ((FULL_GALLERY_W / img_w).floor() as usize).max(1)
+    ((FULL_GALLERY_W / full_img_w()).floor() as usize).max(1)
+}
+
+/// Full strip thumbnail width (px): `FULL_IMG_H * 16/9` (the
+/// 16:9 frame of a 140px-tall strip image; 248.888…px).
+pub(crate) fn full_img_w() -> f64 {
+    FULL_IMG_H * 16.0 / 9.0
+}
+
+/// Rendered Full strip width (px): `per_row * img_w` (Angular's
+/// `computedWidth`; 4 * 248.888… = 995.555…px). Strip divs are
+/// rendered at exactly this width so click fractions divide by a
+/// known constant, mirroring the Thumbnail tile's fixed `TILE_W`.
+pub(crate) fn full_computed_width() -> f64 {
+    full_img_w() * full_per_row() as f64
+}
+
+/// Strip rows for one Full item: `ceil(max(screens, 1) / per_row)`
+/// (photo screens = 1 and screens = 0 both take one strip row;
+/// core copies the photo thumbnail into `filmstrips/<hash>.jpg`,
+/// so photos render exactly like videos here).
+pub(crate) fn full_strip_rows(screens: u64) -> usize {
+    screens.max(1).div_ceil(full_per_row() as u64) as usize
 }
 
 /// Height of one Full item block: `rows * FULL_IMG_H +
-/// FULL_ROW_PAD` where `rows = ceil(max(screens, 1) / per_row)`
-/// (photo screens = 1 and screens = 0 both take one strip row).
+/// FULL_ROW_PAD`. This is the ONLY height source for Full blocks
+/// (the prefix sums and the rendered wrapper height both derive
+/// from it) — never `grid_geometry(Full)`'s nominal `(1, 170)` or
+/// the fixed-row `row_h`.
 pub(crate) fn full_row_height(screens: u64) -> f64 {
-    let rows = screens.max(1).div_ceil(full_per_row() as u64);
-    rows as f64 * FULL_IMG_H + FULL_ROW_PAD
+    full_strip_rows(screens) as f64 * FULL_IMG_H + FULL_ROW_PAD
+}
+
+/// Title-area height (px) inside a rendered Full block, given the
+/// wrapper's border width (1px unselected, 2px selected/batch).
+/// Height arithmetic (wrapper is `box-sizing: border-box` with
+/// `padding: 4px` per side and sits at exactly `full_row_height`):
+/// `full_row_height = 2*border + 2*FULL_WRAPPER_PAD (chrome) +
+/// rows*FULL_IMG_H (strips) + title`, so the title gets
+/// `FULL_ROW_PAD - chrome` = 20px at 1px border, 18px at 2px —
+/// the pad was Angular's text allowance, minus our wrapper chrome.
+pub(crate) fn full_title_height(border_px: f64) -> f64 {
+    FULL_ROW_PAD - (2.0 * FULL_WRAPPER_PAD + 2.0 * border_px)
 }
 
 /// Prefix sums over per-item Full heights for a screens list in
@@ -1002,9 +1041,10 @@ pub(crate) fn full_visible_window(prefix: &[f64], scroll_top: f64, viewport_h: f
 /// `screens == 0` yields 0). `frac_x` is clamped to `[0, 1]`
 /// first (the existing scrub handlers clamp the same way), so
 /// exactly 1.0 spills to the next strip row's first thumb per
-/// the literal formula. Consumed by the Full row click handlers
-/// in Task 2; test-only until then.
-#[allow(dead_code)]
+/// the literal formula. Consumed by the Full per-strip
+/// Ctrl+Shift+click handlers (Task 2): `strip_row` comes from the
+/// handler attached to that strip div, `frac_x` from the click's
+/// element-relative x over the strip's fixed computed width.
 pub(crate) fn full_thumb_index_at(screens: u64, strip_row: usize, frac_x: f64) -> usize {
     if screens == 0 {
         return 0;
@@ -1602,6 +1642,12 @@ pub fn HomeView(
     /// `buttonSettings.showVideoNotes.toggled` (default false) —
     /// distinct from the `videoNotes` token-filter toggle above.
     show_video_notes_on: bool,
+    /// `buttonSettings.showMoreInfo.toggled` (default true;
+    /// Angular `showMeta`): gates the Full block's title text.
+    /// The title AREA keeps its fixed height either way (Angular's
+    /// container height is `rows * imgHeight + 30` regardless), so
+    /// toggling it never changes a Full block's height.
+    show_more_info_on: bool,
 ) -> Element {
     // All tag props are consumed below: the editor (Task 3) uses the
     // mutation/autoset callbacks, intersection/exclusion sets,
@@ -2280,6 +2326,11 @@ pub fn HomeView(
                     "テキスト表示"
                 }
                 button {
+                    onclick: move |_| view_mode.set(ViewMode::Full),
+                    style: if mode == ViewMode::Full { "font-weight: bold;" } else { "font-weight: normal;" },
+                    "全画面"
+                }
+                button {
                     "aria-label": "batchModeButton",
                     title: "バッチモード: ONの間はグリッドクリックで選択し、チップ/入力が選択中のアイテムに適用されます",
                     style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
@@ -2792,6 +2843,34 @@ pub fn HomeView(
                                         let files_size = file_row_size_label(&item);
                                         let files_duration = file_row_duration_label(&item);
                                         let files_favorite = file_row_is_favorite(&item);
+                                        // Full-row geometry (Slice 10, Task 2):
+                                        // the block height comes ONLY from
+                                        // `full_row_height(item.screens)` —
+                                        // never `row_h` / `grid_geometry(Full)`
+                                        // nominal. Height budget (wrapper is
+                                        // border-box, padding 4px/side):
+                                        //   full_height = 2*border (chrome)
+                                        //     + 2*FULL_WRAPPER_PAD (chrome)
+                                        //     + rows*FULL_IMG_H (strips)
+                                        //     + full_title_height(border)
+                                        // so strips + title fit exactly inside
+                                        // full_row_height minus wrapper chrome
+                                        // at either border width (1px plain /
+                                        // 2px selected-or-batch-selected).
+                                        let full_rows = full_strip_rows(item.screens);
+                                        let full_height = full_row_height(item.screens);
+                                        let full_border_px = if is_batch_selected || is_selected {
+                                            2.0
+                                        } else {
+                                            1.0
+                                        };
+                                        let full_title_h = full_title_height(full_border_px);
+                                        let full_computed_w = full_computed_width();
+                                        let full_title = title.clone();
+                                        let full_heart_meta = on_meta_mutate;
+                                        let full_heart_stars = item.stars;
+                                        let full_favorite = files_favorite;
+                                        let row_is_full = mode == ViewMode::Full;
                                         // Single-column modes (Filmstrip/
                                         // Files) stack in a flex column, so
                                         // each row wrapper takes the full
@@ -2805,6 +2884,14 @@ pub fn HomeView(
                                             ViewMode::Filmstrip | ViewMode::Files
                                         ) {
                                             format!("width:100%; height:{row_h}px;")
+                                        } else if mode == ViewMode::Full {
+                                            // Exactly the prefix-sum block
+                                            // height (border-box: border +
+                                            // padding included); relative for
+                                            // the absolute heart overlay,
+                                            // hidden overflow so inner
+                                            // rounding can never stretch it.
+                                            format!("width:100%; height:{full_height}px; position:relative; overflow:hidden;")
                                         } else {
                                             "width:100%;".to_string()
                                         };
@@ -2838,6 +2925,25 @@ pub fn HomeView(
                                                         selected_hash.set(Some(item_hash_click.clone()));
                                                         let mut guard = click_selection.write();
                                                         toggle_index_selection(&mut guard, item_index);
+                                                    } else if row_is_full
+                                                        && modifiers.contains(Modifiers::CONTROL)
+                                                        && modifiers.contains(Modifiers::SHIFT)
+                                                    {
+                                                        // Full Ctrl+Shift+click is
+                                                        // owned by the per-strip
+                                                        // handlers below (they
+                                                        // stop propagation with
+                                                        // the strip-row thumb and
+                                                        // never reach here). A
+                                                        // Ctrl+Shift+click landing
+                                                        // on the title area is
+                                                        // inert — Angular emits
+                                                        // its click only from
+                                                        // strip divs — rather than
+                                                        // falling through to the
+                                                        // scrub-fraction math,
+                                                        // which is Thumbnail-only.
+                                                        e.stop_propagation();
                                                     } else if modifiers.contains(Modifiers::CONTROL)
                                                         && modifiers.contains(Modifiers::SHIFT)
                                                     {
@@ -2944,15 +3050,130 @@ pub fn HomeView(
                                                             span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_duration}" }
                                                         }
                                                     },
-                                                    // Full row rendering lands in
-                                                    // Task 2; this arm only keeps
-                                                    // the match exhaustive (no UI
-                                                    // path sets Full yet — toolbar
-                                                    // and dispatch wiring are
-                                                    // Task 2 as well).
-                                                    ViewMode::Full => rsx! {},
+                                                    // Full view (Slice 10, Task 2; Angular
+                                                    // `full.component`): `full_rows`
+                                                    // strip divs over the ONE
+                                                    // filmstrip image (`filmstrips/
+                                                    // <hash>.jpg`, also for photos —
+                                                    // core copies the photo
+                                                    // thumbnail there, and
+                                                    // screens=1 takes one row),
+                                                    // each shifted by a whole
+                                                    // strip stride, plus the heart
+                                                    // and the title. Heights are
+                                                    // budgeted in the preamble:
+                                                    // strips are exactly
+                                                    // FULL_IMG_H and the title area
+                                                    // is `full_title_h`, so the
+                                                    // block fills its wrapper —
+                                                    // and its `full_row_height`
+                                                    // prefix-sum slot — exactly.
+                                                    ViewMode::Full => rsx! {
+                                                        // Heart overlay (Angular
+                                                        // `.heart`: absolute,
+                                                        // top-left; the shell has
+                                                        // no icon font, so the
+                                                        // Files-row ♥/♡ glyph +
+                                                        // slice-9 toggle reused
+                                                        // verbatim, incl.
+                                                        // stop_propagation so the
+                                                        // wrapper click never
+                                                        // selects. Unconditional
+                                                        // like the Files heart —
+                                                        // Angular's `favorites`
+                                                        // gate is not threaded in
+                                                        // the shell, same deviation
+                                                        // as Files).
+                                                        button {
+                                                            title: if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
+                                                            "aria-label": if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
+                                                            style: if full_favorite { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #ff2255; padding: 0 2px; font-size: 12px;" } else { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #999; padding: 0 2px; font-size: 12px;" },
+                                                            onclick: move |e: MouseEvent| {
+                                                                e.stop_propagation();
+                                                                full_heart_meta.call(MetaMutation::SetStars {
+                                                                    index: item_index,
+                                                                    stars: heart_toggle_stars(full_heart_stars),
+                                                                });
+                                                            },
+                                                            if full_favorite { "♥" } else { "♡" }
+                                                        }
+                                                        for strip_row in 0..full_rows {
+                                                            {
+                                                                // Per-strip handler (NOT an offsetY
+                                                                // computation on the wrapper):
+                                                                // the strip divs are leaf elements
+                                                                // of a known fixed width
+                                                                // (`full_computed_w`), so the
+                                                                // handler's element-relative x
+                                                                // over that width is a reliable
+                                                                // fraction and the handler's own
+                                                                // strip_row is exact — no
+                                                                // dependence on wrapper padding /
+                                                                // (selection-dependent) border /
+                                                                // title offsets the way an
+                                                                // offsetY-in-block derivation
+                                                                // would be. Handler attached
+                                                                // per strip ORDER; only the
+                                                                // Ctrl+Shift gesture is consumed
+                                                                // here (stop_propagation +
+                                                                // SetDefaultScreen, batch mode
+                                                                // excluded like the other
+                                                                // gestures); plain clicks bubble
+                                                                // to the wrapper (select / batch
+                                                                // toggle) and dblclicks bubble to
+                                                                // the wrapper's open handler,
+                                                                // exactly as Filmstrip's <img>
+                                                                // child behaves today.
+                                                                let strip_row_val = strip_row;
+                                                                let strip_meta = gesture_meta;
+                                                                let strip_batch = click_batch;
+                                                                let strip_screens = item_screens;
+                                                                let strip_offset = strip_row_val as f64 * full_computed_w;
+                                                                let strip_offset_css = if strip_offset == 0.0 {
+                                                                    "0px".to_string()
+                                                                } else {
+                                                                    format!("-{strip_offset:.2}px")
+                                                                };
+                                                                let strip_style = format!("width:{full_computed_w:.2}px; height:{FULL_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FULL_IMG_H}px; background-position-x:{strip_offset_css}; background-color:#111; cursor:pointer;");
+                                                                rsx! {
+                                                                    div {
+                                                                        key: "{strip_row_val}",
+                                                                        style: "{strip_style}",
+                                                                        onclick: move |e: MouseEvent| {
+                                                                            let modifiers = e.modifiers();
+                                                                            if !strip_batch
+                                                                                && modifiers.contains(Modifiers::CONTROL)
+                                                                                && modifiers.contains(Modifiers::SHIFT)
+                                                                            {
+                                                                                e.stop_propagation();
+                                                                                let frac_x = (e.element_coordinates().x / full_computed_w).clamp(0.0, 1.0);
+                                                                                let thumb_index = full_thumb_index_at(strip_screens, strip_row_val, frac_x);
+                                                                                strip_meta.call(MetaMutation::SetDefaultScreen {
+                                                                                    index: item_index,
+                                                                                    thumb_index,
+                                                                                });
+                                                                            }
+                                                                        },
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        // Title area (`showMeta` in
+                                                        // Angular = `showMoreInfo`):
+                                                        // fixed height whether or not
+                                                        // the text renders (see the
+                                                        // `full_title_h` budget), so
+                                                        // the toggle never reflows
+                                                        // the prefix-sum layout.
+                                                        div {
+                                                            style: format!("height:{full_title_h}px; line-height:{full_title_h}px; font-size:12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;"),
+                                                            if show_more_info_on {
+                                                                "{full_title}"
+                                                            }
+                                                        }
+                                                    },
                                                 }
-                                                if mode != ViewMode::Files {
+                                                if mode != ViewMode::Files && mode != ViewMode::Full {
                                                     p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
                                                 }
                                             }
@@ -4163,6 +4384,36 @@ mod tests {
         // stage gate must stay off regardless of showFolders.
         assert!(!folder_stage_active(true, ViewMode::Full));
         assert!(!folder_stage_active(false, ViewMode::Full));
+    }
+
+    #[test]
+    fn full_block_height_budget_matches_prefix_sum_model() {
+        // The rendered Full block (border-box wrapper: border +
+        // 4px padding per side, strips at FULL_IMG_H, fixed title
+        // area) must total EXACTLY `full_row_height(screens)` at
+        // both border widths the wrapper uses (1px plain, 2px
+        // selected), or the prefix-sum spacer math drifts.
+        assert_eq!(FULL_WRAPPER_PAD, 4.0);
+        assert_eq!(full_title_height(1.0), 20.0); // 30 - (8 + 2)
+        assert_eq!(full_title_height(2.0), 18.0); // 30 - (8 + 4)
+        for screens in [0u64, 1, 4, 5, 8, 9, 100] {
+            for border_px in [1.0f64, 2.0] {
+                let rendered = 2.0 * border_px
+                    + 2.0 * FULL_WRAPPER_PAD
+                    + full_strip_rows(screens) as f64 * FULL_IMG_H
+                    + full_title_height(border_px);
+                assert_eq!(rendered, full_row_height(screens), "screens={screens} border={border_px}");
+            }
+        }
+        // Strip geometry: 16:9 at 140px tall, 4 per row, rendered
+        // strip width = 4 strides; strip row r shifts by r strides.
+        assert!((full_img_w() - 140.0 * 16.0 / 9.0).abs() < 1e-9);
+        assert!((full_computed_width() - 995.5555555555555).abs() < 1e-9);
+        assert_eq!(full_strip_rows(0), 1);
+        assert_eq!(full_strip_rows(1), 1);
+        assert_eq!(full_strip_rows(4), 1);
+        assert_eq!(full_strip_rows(5), 2);
+        assert_eq!(full_strip_rows(9), 3);
     }
 
     #[test]

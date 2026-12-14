@@ -1780,6 +1780,11 @@ pub fn App() -> Element {
     let meta_show_year_on = crate::settings::get_tag_toggle(&settings_now, "metaShowYear", true);
     let show_video_notes_on =
         crate::settings::get_tag_toggle(&settings_now, "showVideoNotes", false);
+    // Full-view title gate (Slice 10, Task 2; Angular `showMeta` =
+    // `buttonSettings.showMoreInfo.toggled`, default true). Same
+    // one-read-per-render bool threading as the metaShow* gates.
+    let show_more_info_on =
+        crate::settings::get_tag_toggle(&settings_now, "showMoreInfo", true);
     let root_style = if dark_now {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
     } else {
@@ -1947,6 +1952,9 @@ pub fn App() -> Element {
                     }
                     "showFiles" => {
                         view_mode_for_dispatch.set(crate::home::ViewMode::Files)
+                    }
+                    "showFullView" => {
+                        view_mode_for_dispatch.set(crate::home::ViewMode::Full)
                     }
                     "darkMode" => {
                         // Same write path as the Settings dark-mode
@@ -2287,6 +2295,7 @@ pub fn App() -> Element {
                                 meta_show_times_played_on,
                                 meta_show_year_on,
                                 show_video_notes_on,
+                                show_more_info_on,
                             }
                             p { "status: {status_now}" }
                         }
