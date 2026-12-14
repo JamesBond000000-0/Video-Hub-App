@@ -118,6 +118,12 @@ pub struct GridItem {
     pub year: Option<i64>,
     pub res_bucket: f64,
     pub notes: String,
+    /// Hub-inserted display strings (`durationDisplay` /
+    /// `fileSizeDisplay` / `resolution` JSON keys, core-inserted
+    /// on load); missing or non-string ⇒ `""`.
+    pub duration_display: String,
+    pub file_size_display: String,
+    pub resolution: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +218,9 @@ pub fn map_images(hub_object: &Value) -> Vec<GridItem> {
             }),
             res_bucket: num_field(obj, "resBucket"),
             notes: str_field(obj, "notes"),
+            duration_display: str_field(obj, "durationDisplay"),
+            file_size_display: str_field(obj, "fileSizeDisplay"),
+            resolution: str_field(obj, "resolution"),
         });
     }
     items
@@ -2509,6 +2518,38 @@ mod tests {
         assert!(photo_indices(&json!({ "hubName": "demo" })).is_empty());
         assert!(photo_indices(&Value::Null).is_empty());
         assert!(photo_indices(&json!([])).is_empty());
+    }
+
+    #[test]
+    fn map_images_maps_display_strings_and_defaults_missing_or_nonstring() {
+        let hub = json!({
+            "images": [
+                {
+                    "hash": "h1", "fileName": "A.mp4",
+                    "durationDisplay": "01:05", "fileSizeDisplay": "50mb",
+                    "resolution": "1080"
+                },
+                { "hash": "h2", "fileName": "B.mp4" },
+                {
+                    "hash": "h3", "fileName": "C.mp4",
+                    "durationDisplay": 65, "fileSizeDisplay": 50000,
+                    "resolution": 1080
+                }
+            ]
+        });
+        let items = map_images(&hub);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].duration_display, "01:05");
+        assert_eq!(items[0].file_size_display, "50mb");
+        assert_eq!(items[0].resolution, "1080");
+        // Absent keys default to "" (brief Task 1 mapping rule).
+        assert_eq!(items[1].duration_display, "");
+        assert_eq!(items[1].file_size_display, "");
+        assert_eq!(items[1].resolution, "");
+        // Non-string values also default to "".
+        assert_eq!(items[2].duration_display, "");
+        assert_eq!(items[2].file_size_display, "");
+        assert_eq!(items[2].resolution, "");
     }
 
     #[test]

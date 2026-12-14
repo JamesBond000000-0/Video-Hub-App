@@ -41,9 +41,9 @@ fn cmp_opt_missing_last(a: Option<f64>, b: Option<f64>, descending: bool) -> Ord
     }
 }
 
-/// Angular `sorting.pipe.ts` sort modes, minus `folderSizeAsc` /
-/// `folderSizeDesc` (deferred to the folder-view slice: they compare
-/// synthetic folder counts that do not exist yet).
+/// Angular `sorting.pipe.ts` sort modes, including `folderSizeAsc` /
+/// `folderSizeDesc` (Phase 3 Slice 8: they compare synthetic folder
+/// counts against files' `-Infinity` key — see `file_sort_key`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SortMode {
     Default,
@@ -55,6 +55,8 @@ pub(crate) enum SortMode {
     AspectDesc,
     CreatedAsc,
     CreatedDesc,
+    FolderSizeAsc,
+    FolderSizeDesc,
     FpsAsc,
     FpsDesc,
     Hash,
@@ -93,6 +95,8 @@ impl SortMode {
             "aspectRatioDesc" => SortMode::AspectDesc,
             "createdAsc" => SortMode::CreatedAsc,
             "createdDesc" => SortMode::CreatedDesc,
+            "folderSizeAsc" => SortMode::FolderSizeAsc,
+            "folderSizeDesc" => SortMode::FolderSizeDesc,
             "fpsAsc" => SortMode::FpsAsc,
             "fpsDesc" => SortMode::FpsDesc,
             "hash" => SortMode::Hash,
@@ -131,6 +135,8 @@ impl SortMode {
             SortMode::AspectDesc => "aspectRatioDesc",
             SortMode::CreatedAsc => "createdAsc",
             SortMode::CreatedDesc => "createdDesc",
+            SortMode::FolderSizeAsc => "folderSizeAsc",
+            SortMode::FolderSizeDesc => "folderSizeDesc",
             SortMode::FpsAsc => "fpsAsc",
             SortMode::FpsDesc => "fpsDesc",
             SortMode::Hash => "hash",
@@ -157,6 +163,220 @@ impl SortMode {
     }
 }
 
+/// One step of the shared 64-bit LCG (Knuth MMIX constants); the
+/// high 32 bits are returned because low LCG bits cycle
+/// predictably. Deterministic for a given seed.
+fn lcg_next(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *state >> 32
+}
+
+/// Fisher-Yates shuffle driven by `lcg_next` seeded with `seed`
+/// (shared by `sort_items` / `sort_rows` Random modes).
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut state = seed;
+    for i in (1..items.len()).rev() {
+        let j = (lcg_next(&mut state) as usize) % (i + 1);
+        items.swap(i, j);
+    }
+}
+
+/// FNV-1a 64-bit hash of `value` (preview-randomization seed).
+fn fnv1a_64(value: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in value.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// JS `Math.round` (half toward +infinity), as `floor(x + 0.5)`.
+fn js_math_round(value: f64) -> f64 {
+    (value + 0.5).floor()
+}
+
+/// Whether `mode` sorts descending (the `*Desc` modes; `Hash` and
+/// the `*Asc` modes ascend).
+fn descending(mode: SortMode) -> bool {
+    matches!(
+        mode,
+        SortMode::AlphabetDesc
+            | SortMode::AlphabetDesc2
+            | SortMode::AspectDesc
+            | SortMode::CreatedDesc
+            | SortMode::FolderSizeDesc
+            | SortMode::FpsDesc
+            | SortMode::LastPlayedDesc
+            | SortMode::ModifiedDesc
+            | SortMode::PlaylistDesc
+            | SortMode::SizeDesc
+            | SortMode::StarDesc
+            | SortMode::TagsDesc
+            | SortMode::TimeDesc
+            | SortMode::TimesPlayedDesc
+            | SortMode::YearDesc
+    )
+}
+
+/// The comparable key of one row under one sort mode. Both the
+/// file-only sort and the row sort key through this, so the modes
+/// cannot drift between them. All numeric modes compare as `f64`
+/// (folder aggregates are `f64`; realistic file values — byte
+/// sizes, timestamps, counts — are exact in `f64`).
+#[derive(Clone)]
+enum SortKey {
+    Text(String),
+    Natural(String),
+    Num(f64),
+    OptNum(Option<f64>),
+}
+
+/// Neutral key for rows a mode never compares directly (the
+/// extracted `Up` row; `Default`/`Random` on any row). The variant
+/// matches what the mode's key function produces for real rows.
+fn neutral_sort_key(mode: SortMode) -> SortKey {
+    match mode {
+        SortMode::AlphabetAsc | SortMode::AlphabetDesc | SortMode::Hash => {
+            SortKey::Text(String::new())
+        }
+        SortMode::AlphabetAsc2 | SortMode::AlphabetDesc2 => SortKey::Natural(String::new()),
+        SortMode::PlaylistAsc
+        | SortMode::PlaylistDesc
+        | SortMode::StarAsc
+        | SortMode::StarDesc
+        | SortMode::YearAsc
+        | SortMode::YearDesc => SortKey::OptNum(None),
+        _ => SortKey::Num(0.0),
+    }
+}
+
+/// Key of a real file item under `mode`, mirroring the Angular
+/// `sorting.pipe.ts` property mapping. The `folderSize` case
+/// follows sorting.pipe.ts:116-120 exactly: non-folders key as
+/// `-Infinity` (the `parseInt(fileSizeDisplay)` branch applies
+/// only to `*FOLDER*` synthetics, whose display string holds the
+/// file count).
+fn file_sort_key(item: &GridItem, mode: SortMode) -> SortKey {
+    match mode {
+        SortMode::AlphabetAsc | SortMode::AlphabetDesc => {
+            SortKey::Text(item.file_name.to_lowercase())
+        }
+        SortMode::AlphabetAsc2 | SortMode::AlphabetDesc2 => {
+            SortKey::Natural(item.file_name.clone())
+        }
+        SortMode::AspectAsc | SortMode::AspectDesc => {
+            SortKey::Num(item.width as f64 / item.height as f64)
+        }
+        SortMode::CreatedAsc | SortMode::CreatedDesc => SortKey::Num(item.birthtime),
+        SortMode::FolderSizeAsc | SortMode::FolderSizeDesc => SortKey::Num(f64::NEG_INFINITY),
+        SortMode::FpsAsc | SortMode::FpsDesc => SortKey::Num(item.fps),
+        SortMode::Hash => SortKey::Text(item.hash.clone()),
+        SortMode::LastPlayedAsc | SortMode::LastPlayedDesc => {
+            SortKey::Num(item.last_played as f64)
+        }
+        SortMode::ModifiedAsc | SortMode::ModifiedDesc => SortKey::Num(item.mtime),
+        SortMode::PlaylistAsc | SortMode::PlaylistDesc => SortKey::OptNum(item.playlist),
+        SortMode::SizeAsc | SortMode::SizeDesc => SortKey::Num(item.file_size as f64),
+        SortMode::StarAsc | SortMode::StarDesc => SortKey::OptNum(if item.stars == 0.5 {
+            None
+        } else {
+            Some(item.stars)
+        }),
+        SortMode::TagsAsc | SortMode::TagsDesc => SortKey::Num(item.tags.len() as f64),
+        SortMode::TimeAsc | SortMode::TimeDesc => SortKey::Num(item.duration),
+        SortMode::TimesPlayedAsc | SortMode::TimesPlayedDesc => {
+            SortKey::Num(item.times_played as f64)
+        }
+        SortMode::YearAsc | SortMode::YearDesc => {
+            SortKey::OptNum(item.year.map(|year| year as f64))
+        }
+        SortMode::Default | SortMode::Random => SortKey::Num(0.0),
+    }
+}
+
+/// Key of a synthetic folder row under `mode`: generic property
+/// compare on the synthetic element's fields as built by
+/// `folder-view.pipe.ts` (`determineFolderProperties` + the
+/// `NewImageElement()` defaults the pipe leaves untouched —
+/// width 0 / height 144, fps 0, no tags/playlist/year).
+fn folder_sort_key(folder: &FolderItem, mode: SortMode) -> SortKey {
+    match mode {
+        SortMode::AlphabetAsc | SortMode::AlphabetDesc => {
+            SortKey::Text(folder.name.to_lowercase())
+        }
+        SortMode::AlphabetAsc2 | SortMode::AlphabetDesc2 => {
+            SortKey::Natural(folder.name.clone())
+        }
+        // Synthetic width/height are the NewImageElement defaults
+        // 0/144 = 0.
+        SortMode::AspectAsc | SortMode::AspectDesc => SortKey::Num(0.0),
+        SortMode::CreatedAsc | SortMode::CreatedDesc => SortKey::Num(folder.birthtime_min),
+        SortMode::FolderSizeAsc | SortMode::FolderSizeDesc => {
+            SortKey::Num(folder.count as f64)
+        }
+        SortMode::FpsAsc | SortMode::FpsDesc => SortKey::Num(0.0),
+        SortMode::Hash => SortKey::Text(folder.preview_hashes.join(":")),
+        SortMode::LastPlayedAsc | SortMode::LastPlayedDesc => {
+            SortKey::Num(folder.last_played_max)
+        }
+        SortMode::ModifiedAsc | SortMode::ModifiedDesc => SortKey::Num(folder.mtime_max),
+        SortMode::PlaylistAsc | SortMode::PlaylistDesc => SortKey::OptNum(None),
+        SortMode::SizeAsc | SortMode::SizeDesc => SortKey::Num(folder.total_size as f64),
+        SortMode::StarAsc | SortMode::StarDesc => {
+            SortKey::OptNum(if folder.stars_avg == 0.5 {
+                None
+            } else {
+                Some(folder.stars_avg)
+            })
+        }
+        SortMode::TagsAsc | SortMode::TagsDesc => SortKey::Num(0.0),
+        SortMode::TimeAsc | SortMode::TimeDesc => SortKey::Num(folder.total_duration),
+        SortMode::TimesPlayedAsc | SortMode::TimesPlayedDesc => {
+            SortKey::Num(folder.times_played_max)
+        }
+        SortMode::YearAsc | SortMode::YearDesc => SortKey::OptNum(None),
+        SortMode::Default | SortMode::Random => SortKey::Num(0.0),
+    }
+}
+
+fn row_sort_key(row: &GridRow, mode: SortMode) -> SortKey {
+    match row {
+        GridRow::File(item) => file_sort_key(item, mode),
+        GridRow::Folder(folder) => folder_sort_key(folder, mode),
+        GridRow::Up { .. } => neutral_sort_key(mode),
+    }
+}
+
+/// Compare two same-mode keys (mismatched variants — unreachable
+/// when both come from the same mode's key function — are equal).
+fn cmp_sort_keys(a: &SortKey, b: &SortKey, mode: SortMode) -> Ordering {
+    let descending = descending(mode);
+    match (a, b) {
+        (SortKey::Text(x), SortKey::Text(y)) => {
+            if descending {
+                y.cmp(x)
+            } else {
+                x.cmp(y)
+            }
+        }
+        (SortKey::Natural(x), SortKey::Natural(y)) => {
+            if descending {
+                natural_cmp(y, x)
+            } else {
+                natural_cmp(x, y)
+            }
+        }
+        (SortKey::Num(x), SortKey::Num(y)) => cmp_f64_dir(*x, *y, descending),
+        (SortKey::OptNum(x), SortKey::OptNum(y)) => {
+            cmp_opt_missing_last(*x, *y, descending)
+        }
+        _ => Ordering::Equal,
+    }
+}
+
 /// Sort `items` in place per `mode`. Ties keep their input order
 /// (stable sort, as in Angular). `Default` leaves hub order
 /// untouched. `Random` is a Fisher-Yates shuffle driven by an LCG
@@ -165,125 +385,234 @@ impl SortMode {
 pub(crate) fn sort_items(items: &mut Vec<GridItem>, mode: SortMode, shuffle_seed: u64) {
     match mode {
         SortMode::Default => {}
-        SortMode::AlphabetAsc => {
-            items.sort_by(|a, b| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()))
+        SortMode::Random => shuffle(items, shuffle_seed),
+        _ => items.sort_by(|a, b| {
+            cmp_sort_keys(&file_sort_key(a, mode), &file_sort_key(b, mode), mode)
+        }),
+    }
+}
+
+/// One synthetic folder row (Angular `*FOLDER*` element):
+/// aggregates over the folder's files per
+/// `determineFolderProperties` (`folder-view.pipe.ts:32-79`),
+/// plus the folder's display name and full partial path.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FolderItem {
+    pub name: String,
+    pub partial_path: String,
+    pub count: u64,
+    pub total_duration: f64,
+    pub total_size: u64,
+    pub stars_avg: f64,
+    pub times_played_max: f64,
+    pub last_played_max: f64,
+    pub mtime_max: f64,
+    pub birthtime_min: f64,
+    pub preview_hashes: Vec<String>,
+}
+
+/// One display row after the folder-view stage: a real file, a
+/// synthetic folder, or the `*UP*` navigation row (first, when
+/// inside a folder).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GridRow {
+    File(GridItem),
+    Folder(FolderItem),
+    Up { parent_path: String },
+}
+
+/// Angular `folderSizePipe` (`folder-size.pipe.ts`):
+/// `count >= 1000` renders as `floor(count / 1000)` + `"k"`.
+pub(crate) fn format_folder_count(count: u64) -> String {
+    if count >= 1000 {
+        format!("{}k", count / 1000)
+    } else {
+        count.to_string()
+    }
+}
+
+/// Up to 4 preview hashes for a folder group (Angular
+/// `extractFourPreviewHashes`): the first 4 in encounter order,
+/// or — when `randomize` and the group has more than 4 files — a
+/// deterministic pseudo-random 4 without replacement (LCG seeded
+/// from FNV-1a of the folder's partial path XOR the file count,
+/// stable across renders; a recorded deviation from Angular's
+/// per-render `Math.random`).
+fn folder_preview_hashes(files: &[GridItem], partial_path: &str, randomize: bool) -> Vec<String> {
+    if randomize && files.len() > 4 {
+        let mut state = fnv1a_64(partial_path) ^ files.len() as u64;
+        let mut remaining: Vec<String> = files.iter().map(|file| file.hash.clone()).collect();
+        let mut picked = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let index = (lcg_next(&mut state) as usize) % remaining.len();
+            picked.push(remaining.remove(index));
         }
-        SortMode::AlphabetDesc => {
-            items.sort_by(|a, b| b.file_name.to_lowercase().cmp(&a.file_name.to_lowercase()))
+        picked
+    } else {
+        files.iter().take(4).map(|file| file.hash.clone()).collect()
+    }
+}
+
+/// Aggregate one folder group exactly like
+/// `determineFolderProperties` (`folder-view.pipe.ts:32-79`):
+/// size/duration sums, timesPlayed/lastPlayed/mtime maxima,
+/// birthtime minimum (init `Number.MAX_SAFE_INTEGER`), and the
+/// star average over files with `stars != 0.5` rounded via
+/// `Math.round(avg - 0.5) + 0.5` (NaN/0 fall back to `0.5`).
+fn aggregate_folder(
+    name: String,
+    partial_path: String,
+    files: &[GridItem],
+    randomize: bool,
+) -> FolderItem {
+    let mut birthtime_min = 9007199254740991.0_f64; // Number.MAX_SAFE_INTEGER
+    let mut last_played_max: u64 = 0;
+    let mut mtime_max = 0.0_f64;
+    let mut star_sum = 0.0_f64;
+    let mut star_count: u64 = 0;
+    let mut times_played_max: u64 = 0;
+    let mut total_duration = 0.0_f64;
+    let mut total_size: u64 = 0;
+    for element in files {
+        total_size += element.file_size;
+        total_duration += element.duration;
+        if element.times_played > times_played_max {
+            times_played_max = element.times_played;
         }
-        SortMode::AlphabetAsc2 => items.sort_by(|a, b| natural_cmp(&a.file_name, &b.file_name)),
-        SortMode::AlphabetDesc2 => {
-            items.sort_by(|a, b| natural_cmp(&b.file_name, &a.file_name))
+        if element.last_played > last_played_max {
+            last_played_max = element.last_played;
         }
-        SortMode::AspectAsc | SortMode::AspectDesc => {
-            let descending = mode == SortMode::AspectDesc;
-            items.sort_by(|a, b| {
-                cmp_f64_dir(
-                    a.width as f64 / a.height as f64,
-                    b.width as f64 / b.height as f64,
-                    descending,
-                )
-            });
+        if element.mtime > mtime_max {
+            mtime_max = element.mtime;
         }
-        SortMode::CreatedAsc | SortMode::CreatedDesc => {
-            let descending = mode == SortMode::CreatedDesc;
-            items.sort_by(|a, b| cmp_f64_dir(a.birthtime, b.birthtime, descending));
+        if element.birthtime < birthtime_min {
+            birthtime_min = element.birthtime;
         }
-        SortMode::FpsAsc | SortMode::FpsDesc => {
-            let descending = mode == SortMode::FpsDesc;
-            items.sort_by(|a, b| cmp_f64_dir(a.fps, b.fps, descending));
-        }
-        SortMode::Hash => items.sort_by(|a, b| a.hash.cmp(&b.hash)),
-        SortMode::LastPlayedAsc | SortMode::LastPlayedDesc => {
-            let descending = mode == SortMode::LastPlayedDesc;
-            items.sort_by(|a, b| {
-                if descending {
-                    b.last_played.cmp(&a.last_played)
-                } else {
-                    a.last_played.cmp(&b.last_played)
-                }
-            });
-        }
-        SortMode::ModifiedAsc | SortMode::ModifiedDesc => {
-            let descending = mode == SortMode::ModifiedDesc;
-            items.sort_by(|a, b| cmp_f64_dir(a.mtime, b.mtime, descending));
-        }
-        SortMode::PlaylistAsc | SortMode::PlaylistDesc => {
-            let descending = mode == SortMode::PlaylistDesc;
-            items.sort_by(|a, b| cmp_opt_missing_last(a.playlist, b.playlist, descending));
-        }
-        SortMode::SizeAsc | SortMode::SizeDesc => {
-            let descending = mode == SortMode::SizeDesc;
-            items.sort_by(|a, b| {
-                if descending {
-                    b.file_size.cmp(&a.file_size)
-                } else {
-                    a.file_size.cmp(&b.file_size)
-                }
-            });
-        }
-        SortMode::StarAsc | SortMode::StarDesc => {
-            let descending = mode == SortMode::StarDesc;
-            let key = |item: &GridItem| {
-                if item.stars == 0.5 {
-                    None
-                } else {
-                    Some(item.stars)
-                }
-            };
-            items.sort_by(|a, b| cmp_opt_missing_last(key(a), key(b), descending));
-        }
-        SortMode::TagsAsc | SortMode::TagsDesc => {
-            let descending = mode == SortMode::TagsDesc;
-            items.sort_by(|a, b| {
-                if descending {
-                    b.tags.len().cmp(&a.tags.len())
-                } else {
-                    a.tags.len().cmp(&b.tags.len())
-                }
-            });
-        }
-        SortMode::TimeAsc | SortMode::TimeDesc => {
-            let descending = mode == SortMode::TimeDesc;
-            items.sort_by(|a, b| cmp_f64_dir(a.duration, b.duration, descending));
-        }
-        SortMode::TimesPlayedAsc | SortMode::TimesPlayedDesc => {
-            let descending = mode == SortMode::TimesPlayedDesc;
-            items.sort_by(|a, b| {
-                if descending {
-                    b.times_played.cmp(&a.times_played)
-                } else {
-                    a.times_played.cmp(&b.times_played)
-                }
-            });
-        }
-        SortMode::YearAsc | SortMode::YearDesc => {
-            let descending = mode == SortMode::YearDesc;
-            items.sort_by(|a, b| {
-                cmp_opt_missing_last(
-                    a.year.map(|year| year as f64),
-                    b.year.map(|year| year as f64),
-                    descending,
-                )
-            });
-        }
-        SortMode::Random => {
-            // Fisher-Yates driven by a 64-bit LCG (Knuth MMIX
-            // constants); high bits are used because low LCG bits
-            // cycle predictably. Deterministic for a given seed.
-            let mut state = shuffle_seed;
-            let mut next = move || {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                (state >> 32) as usize
-            };
-            for i in (1..items.len()).rev() {
-                let j = next() % (i + 1);
-                items.swap(i, j);
-            }
+        if element.stars != 0.5 {
+            star_count += 1;
+            star_sum += element.stars;
         }
     }
+    let star_average = star_sum / star_count as f64;
+    let rounded = js_math_round(star_average - 0.5) + 0.5;
+    let stars_avg = if rounded == 0.0 || rounded.is_nan() {
+        0.5
+    } else {
+        rounded
+    };
+    let preview_hashes = folder_preview_hashes(files, &partial_path, randomize);
+    FolderItem {
+        name,
+        partial_path,
+        count: files.len() as u64,
+        total_duration,
+        total_size,
+        stars_avg,
+        times_played_max: times_played_max as f64,
+        last_played_max: last_played_max as f64,
+        mtime_max,
+        birthtime_min,
+        preview_hashes,
+    }
+}
+
+/// The folder-view stage (`folder-view.pipe.ts` `transform`):
+/// subset = items whose `partial_path` equals `nav_path` or
+/// starts with `nav_path + "/"` (root `""` keeps every item);
+/// group by the first path segment below `nav_path` (exact-path
+/// items form the direct-files group); emit `Up` first when
+/// `nav_path` is non-empty (parent = path up to the last `/`,
+/// `""` at the top level), then the groups in first-appearance
+/// (Map insertion) order — direct files as `File` rows in input
+/// order, each other group as one aggregated `Folder` row. Group
+/// paths are built Angular-style: `nav_path + "/" + segment`
+/// (`"/" + segment` at the root), on the core partialPath format
+/// (`"/"`, `"/sub"`, `"/sub/inner"`).
+pub(crate) fn folder_view(items: Vec<GridItem>, nav_path: &str, randomize: bool) -> Vec<GridRow> {
+    let subset: Vec<GridItem> = if nav_path.is_empty() {
+        items
+    } else {
+        let prefix = format!("{nav_path}/");
+        items
+            .into_iter()
+            .filter(|item| item.partial_path == nav_path || item.partial_path.starts_with(&prefix))
+            .collect()
+    };
+
+    // Groups in first-appearance order; key "" = direct files,
+    // otherwise the first segment below `nav_path`.
+    let mut groups: Vec<(String, Vec<GridItem>)> = Vec::new();
+    for item in subset {
+        let remainder = if nav_path.is_empty() {
+            item.partial_path.as_str()
+        } else {
+            &item.partial_path[nav_path.len()..]
+        };
+        // Remainder is "" (exact path) or "/segment/..."; the
+        // first segment after the leading '/' names the group.
+        let after_slash = remainder.strip_prefix('/').unwrap_or(remainder);
+        let segment = after_slash.split('/').next().unwrap_or("");
+        match groups.iter_mut().find(|(key, _)| key == segment) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((segment.to_string(), vec![item])),
+        }
+    }
+
+    let mut rows = Vec::new();
+    if !nav_path.is_empty() {
+        let parent_path = match nav_path.rfind('/') {
+            Some(index) => &nav_path[..index],
+            None => "",
+        };
+        rows.push(GridRow::Up {
+            parent_path: parent_path.to_string(),
+        });
+    }
+    for (segment, files) in groups {
+        if segment.is_empty() {
+            rows.extend(files.into_iter().map(GridRow::File));
+        } else {
+            let partial_path = if nav_path.is_empty() {
+                format!("/{segment}")
+            } else {
+                format!("{nav_path}/{segment}")
+            };
+            rows.push(GridRow::Folder(aggregate_folder(
+                segment,
+                partial_path,
+                &files,
+                randomize,
+            )));
+        }
+    }
+    rows
+}
+
+/// Sort display rows per `mode`, sharing `sort_items`' key logic
+/// (`sort_rows` compares folder aggregates for folder rows). The
+/// `Up` row is pinned first always (Angular `sorting.pipe.ts`
+/// UP handling): extracted before sorting — including `Random` —
+/// and prepended after. `Default` leaves the remaining order
+/// untouched.
+pub(crate) fn sort_rows(rows: &mut Vec<GridRow>, mode: SortMode, shuffle_seed: u64) {
+    let mut ups: Vec<GridRow> = Vec::new();
+    let mut rest: Vec<GridRow> = Vec::with_capacity(rows.len());
+    for row in rows.drain(..) {
+        if matches!(row, GridRow::Up { .. }) {
+            ups.push(row);
+        } else {
+            rest.push(row);
+        }
+    }
+    match mode {
+        SortMode::Default => {}
+        SortMode::Random => shuffle(&mut rest, shuffle_seed),
+        _ => rest.sort_by(|a, b| {
+            cmp_sort_keys(&row_sort_key(a, mode), &row_sort_key(b, mode), mode)
+        }),
+    }
+    rows.extend(ups);
+    rows.extend(rest);
 }
 
 /// Digit-chunk-aware ("natural order") string compare for the
@@ -578,6 +907,9 @@ mod tests {
             year: None,
             res_bucket: 0.0,
             notes: String::new(),
+            duration_display: String::new(),
+            file_size_display: String::new(),
+            resolution: String::new(),
         }
     }
 
@@ -601,6 +933,8 @@ mod tests {
             (SortMode::AspectDesc, "aspectRatioDesc"),
             (SortMode::CreatedAsc, "createdAsc"),
             (SortMode::CreatedDesc, "createdDesc"),
+            (SortMode::FolderSizeAsc, "folderSizeAsc"),
+            (SortMode::FolderSizeDesc, "folderSizeDesc"),
             (SortMode::FpsAsc, "fpsAsc"),
             (SortMode::FpsDesc, "fpsDesc"),
             (SortMode::Hash, "hash"),
@@ -630,8 +964,6 @@ mod tests {
         }
         assert_eq!(SortMode::from_setting(""), SortMode::Default);
         assert_eq!(SortMode::from_setting("bogus"), SortMode::Default);
-        // Deferred mode has no variant here.
-        assert_eq!(SortMode::from_setting("folderSizeAsc"), SortMode::Default);
         assert_eq!(SortMode::from_setting("ALPHABETASC"), SortMode::Default);
     }
 
@@ -1077,5 +1409,462 @@ mod tests {
         let ranked = fuzzy_rank(build(), "jeremy").expect("3+ chars engage fuzzy");
         assert_eq!(hashes(&ranked), ["exact", "scattered"]);
         assert!(fuzzy_rank(build(), "xyz").is_some());
+    }
+
+    // --- Slice 8 Task 1: folder synthetics grouping + row sorting ---
+
+    fn path_item(hash: &str, partial_path: &str) -> GridItem {
+        let mut entry = item(hash);
+        entry.partial_path = partial_path.to_string();
+        entry
+    }
+
+    fn row_labels(rows: &[GridRow]) -> Vec<String> {
+        rows.iter()
+            .map(|row| match row {
+                GridRow::File(entry) => format!("file:{}", entry.hash),
+                GridRow::Folder(folder) => format!("folder:{}:{}", folder.name, folder.count),
+                GridRow::Up { parent_path } => format!("up:{parent_path}"),
+            })
+            .collect()
+    }
+
+    fn find_folder<'a>(rows: &'a [GridRow], name: &str) -> &'a FolderItem {
+        rows.iter()
+            .find_map(|row| match row {
+                GridRow::Folder(folder) if folder.name == name => Some(folder),
+                _ => None,
+            })
+            .expect("folder present")
+    }
+
+    fn folder_row(name: &str, count: u64) -> FolderItem {
+        FolderItem {
+            name: name.to_string(),
+            partial_path: format!("/{name}"),
+            count,
+            total_duration: 0.0,
+            total_size: 0,
+            stars_avg: 0.5,
+            times_played_max: 0.0,
+            last_played_max: 0.0,
+            mtime_max: 0.0,
+            birthtime_min: 0.0,
+            preview_hashes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn folder_view_root_groups_by_first_segment_in_map_order() {
+        // Angular `folder-view.pipe.ts`: groups are keyed by the
+        // first subfolder segment and emitted in first-appearance
+        // (Map insertion) order; the direct-files group ("") is
+        // emitted as a block at its first-appearance position.
+        let rows = folder_view(
+            vec![
+                path_item("r1", "/"),
+                path_item("s1", "/sub"),
+                path_item("r2", "/"),
+                path_item("s2", "/sub/inner"),
+                path_item("o1", "/other"),
+                path_item("s3", "/sub"),
+            ],
+            "",
+            false,
+        );
+        assert_eq!(
+            row_labels(&rows),
+            ["file:r1", "file:r2", "folder:sub:3", "folder:other:1"]
+        );
+        assert_eq!(find_folder(&rows, "sub").partial_path, "/sub");
+        assert_eq!(find_folder(&rows, "other").partial_path, "/other");
+        // No UP row at the root.
+        assert!(rows.iter().all(|row| !matches!(row, GridRow::Up { .. })));
+    }
+
+    #[test]
+    fn folder_view_empty_partial_path_is_direct_root_file() {
+        let rows = folder_view(vec![path_item("root", "")], "", false);
+        assert_eq!(row_labels(&rows), ["file:root"]);
+    }
+
+    #[test]
+    fn folder_view_nested_prefix_up_subset_and_group_order() {
+        let rows = folder_view(
+            vec![
+                path_item("d1", "/sub/inner"),
+                path_item("f1", "/sub"),
+                path_item("x1", "/other"),
+                path_item("x2", "/sub2"),
+                path_item("d2", "/sub/inner/deeper"),
+                path_item("d3", "/sub/inner2"),
+            ],
+            "/sub",
+            false,
+        );
+        // UP first (parent "" at top level), then groups in
+        // first-appearance order; "/other" and the prefix-trap
+        // "/sub2" are outside the subset.
+        assert_eq!(
+            row_labels(&rows),
+            ["up:", "folder:inner:2", "file:f1", "folder:inner2:1"]
+        );
+        assert_eq!(find_folder(&rows, "inner").partial_path, "/sub/inner");
+        assert_eq!(find_folder(&rows, "inner2").partial_path, "/sub/inner2");
+    }
+
+    #[test]
+    fn folder_up_parent_path_computation() {
+        let rows = folder_view(vec![path_item("x", "/a/b/c/d")], "/a/b/c", false);
+        assert_eq!(row_labels(&rows), ["up:/a/b", "folder:d:1"]);
+
+        let rows = folder_view(vec![path_item("x", "/sub")], "/sub", false);
+        assert_eq!(row_labels(&rows), ["up:", "file:x"]);
+
+        // Nav without any '/' also parents to "" (Angular
+        // `substring(0, lastIndexOf('/'))` with -1 -> "").
+        let rows = folder_view(vec![path_item("x", "sub")], "sub", false);
+        assert_eq!(row_labels(&rows), ["up:", "file:x"]);
+    }
+
+    #[test]
+    fn folder_aggregates_match_determine_folder_properties() {
+        let mut f1 = path_item("f1", "/agg");
+        f1.file_size = 100;
+        f1.duration = 10.0;
+        f1.times_played = 3;
+        f1.last_played = 100;
+        f1.mtime = 1000.0;
+        f1.birthtime = 500.0;
+        f1.stars = 5.5;
+        let mut f2 = path_item("f2", "/agg");
+        f2.file_size = 250;
+        f2.duration = 20.5;
+        f2.times_played = 7;
+        f2.last_played = 50;
+        f2.mtime = 2000.0;
+        f2.birthtime = 300.0;
+        f2.stars = 3.5;
+        let mut f3 = path_item("f3", "/agg");
+        f3.file_size = 50;
+        f3.duration = 9.5;
+        f3.times_played = 1;
+        f3.last_played = 200;
+        f3.mtime = 1500.0;
+        f3.birthtime = 800.0;
+        f3.stars = 0.5; // unrated sentinel: excluded from the average
+        let mut n1 = path_item("n1", "/none");
+        n1.stars = 0.5;
+        let mut n2 = path_item("n2", "/none");
+        n2.stars = 0.5;
+        let mut r1 = path_item("r1", "/round");
+        r1.stars = 1.5;
+        let mut r2 = path_item("r2", "/round");
+        r2.stars = 2.5;
+        let mut z1 = path_item("z1", "/zero");
+        z1.stars = 0.0;
+
+        let rows = folder_view(vec![f1, f2, f3, n1, n2, r1, r2, z1], "", false);
+
+        let agg = find_folder(&rows, "agg");
+        assert_eq!(agg.count, 3);
+        assert_eq!(agg.total_size, 400);
+        assert_eq!(agg.total_duration, 40.0);
+        assert_eq!(agg.times_played_max, 7.0);
+        assert_eq!(agg.last_played_max, 200.0);
+        assert_eq!(agg.mtime_max, 2000.0);
+        assert_eq!(agg.birthtime_min, 300.0);
+        // avg(5.5, 3.5) = 4.5 -> round(4.5 - 0.5) + 0.5 = 4.5.
+        assert_eq!(agg.stars_avg, 4.5);
+
+        // All unrated: NaN average falls back to the 0.5 sentinel.
+        assert_eq!(find_folder(&rows, "none").stars_avg, 0.5);
+        // avg(1.5, 2.5) = 2.0 -> round(1.5) + 0.5 = 2.5 (JS half-up).
+        assert_eq!(find_folder(&rows, "round").stars_avg, 2.5);
+        // avg 0.0 -> JS Math.round(-0.5) is -0, +0.5 = 0.5 (not -0.5).
+        assert_eq!(find_folder(&rows, "zero").stars_avg, 0.5);
+    }
+
+    #[test]
+    fn folder_preview_hashes_first_four_and_randomized_stable() {
+        let six: Vec<GridItem> = (1..=6)
+            .map(|n| path_item(&format!("p{n}"), "/prev"))
+            .collect();
+        let rows = folder_view(six.clone(), "", false);
+        assert_eq!(
+            find_folder(&rows, "prev").preview_hashes,
+            ["p1", "p2", "p3", "p4"]
+        );
+
+        // Randomize only engages above 4 files; exactly 4 keeps
+        // encounter order.
+        let four: Vec<GridItem> = (1..=4)
+            .map(|n| path_item(&format!("q{n}"), "/prev4"))
+            .collect();
+        let rows = folder_view(four, "", true);
+        assert_eq!(
+            find_folder(&rows, "prev4").preview_hashes,
+            ["q1", "q2", "q3", "q4"]
+        );
+
+        // Randomized >4: deterministic across calls (seeded from
+        // the folder partial_path XOR count), 4 distinct hashes
+        // drawn from the folder's files.
+        let first = folder_view(six.clone(), "", true);
+        let second = folder_view(six, "", true);
+        let a = find_folder(&first, "prev").preview_hashes.clone();
+        let b = find_folder(&second, "prev").preview_hashes.clone();
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 4);
+        let distinct: std::collections::HashSet<&String> = a.iter().collect();
+        assert_eq!(distinct.len(), 4);
+        for hash in &a {
+            assert!(["p1", "p2", "p3", "p4", "p5", "p6"].contains(&hash.as_str()));
+        }
+
+        // 5 files randomized: also stable.
+        let five: Vec<GridItem> = (1..=5)
+            .map(|n| path_item(&format!("s{n}"), "/prev5"))
+            .collect();
+        let first = folder_view(five.clone(), "", true);
+        let second = folder_view(five, "", true);
+        assert_eq!(
+            find_folder(&first, "prev5").preview_hashes,
+            find_folder(&second, "prev5").preview_hashes
+        );
+        assert_eq!(find_folder(&first, "prev5").preview_hashes.len(), 4);
+    }
+
+    #[test]
+    fn format_folder_count_boundaries() {
+        // Angular `folderSizePipe`: >= 1000 -> floor(count/1000)+"k".
+        assert_eq!(format_folder_count(0), "0");
+        assert_eq!(format_folder_count(1), "1");
+        assert_eq!(format_folder_count(999), "999");
+        assert_eq!(format_folder_count(1000), "1k");
+        assert_eq!(format_folder_count(1999), "1k");
+        assert_eq!(format_folder_count(2000), "2k");
+        assert_eq!(format_folder_count(123456), "123k");
+    }
+
+    #[test]
+    fn sort_rows_up_pinned_first_under_all_modes() {
+        let mut a = item("a");
+        a.duration = 1.0;
+        let mut b = item("b");
+        b.duration = 2.0;
+        let base = vec![
+            GridRow::File(b),
+            GridRow::Up {
+                parent_path: String::new(),
+            },
+            GridRow::Folder(folder_row("f", 2)),
+            GridRow::File(a),
+        ];
+        for mode in [
+            SortMode::Default,
+            SortMode::TimeAsc,
+            SortMode::TimeDesc,
+            SortMode::FolderSizeAsc,
+            SortMode::FolderSizeDesc,
+            SortMode::Random,
+        ] {
+            let mut rows = base.clone();
+            sort_rows(&mut rows, mode, 42);
+            assert!(
+                matches!(rows[0], GridRow::Up { .. }),
+                "UP must stay first under {:?}",
+                mode
+            );
+        }
+        // TimeAsc: folder duration 0 < a(1) < b(2).
+        let mut rows = base.clone();
+        sort_rows(&mut rows, SortMode::TimeAsc, 0);
+        assert_eq!(
+            row_labels(&rows),
+            ["up:", "folder:f:2", "file:a", "file:b"]
+        );
+        // Random: the rest is a permutation of the non-UP rows.
+        let mut rows = base.clone();
+        sort_rows(&mut rows, SortMode::Random, 42);
+        let mut rest = row_labels(&rows[1..]);
+        rest.sort();
+        assert_eq!(rest, ["file:a", "file:b", "folder:f:2"]);
+    }
+
+    #[test]
+    fn sort_rows_folder_aggregate_keys_match_file_keys() {
+        let mut big = folder_row("big", 5);
+        big.total_duration = 30.0;
+        big.total_size = 300;
+        big.times_played_max = 9.0;
+        big.last_played_max = 900.0;
+        big.mtime_max = 9000.0;
+        big.birthtime_min = 100.0;
+        big.stars_avg = 4.5;
+        big.preview_hashes = vec!["z1".to_string()];
+        let mut small = folder_row("small", 1);
+        small.total_duration = 5.0;
+        small.total_size = 50;
+        small.times_played_max = 1.0;
+        small.last_played_max = 10.0;
+        small.mtime_max = 10.0;
+        small.birthtime_min = 900.0;
+        small.stars_avg = 1.5;
+        small.preview_hashes = vec!["a1".to_string()];
+
+        let mut mid = item("m1");
+        mid.file_name = "mid.mp4".to_string();
+        mid.duration = 10.0;
+        mid.file_size = 100;
+        mid.times_played = 5;
+        mid.last_played = 50;
+        mid.mtime = 500.0;
+        mid.birthtime = 500.0;
+        mid.stars = 3.5;
+        mid.tags = vec!["a".to_string(), "b".to_string()];
+        mid.fps = 30.0;
+        mid.width = 200;
+        mid.height = 100;
+        mid.playlist = Some(5.0);
+        mid.year = Some(2001);
+
+        let base = vec![
+            GridRow::Folder(big),
+            GridRow::Folder(small),
+            GridRow::File(mid),
+        ];
+        let labels_for = |mode: SortMode| {
+            let mut rows = base.clone();
+            sort_rows(&mut rows, mode, 7);
+            row_labels(&rows)
+        };
+        let small_first = ["folder:small:1", "file:m1", "folder:big:5"];
+        let big_first = ["folder:big:5", "file:m1", "folder:small:1"];
+        // duration=sum, fileSize=sum, timesPlayed=max, lastPlayed=max,
+        // mtime=max, stars=avg: small < file < big (desc reversed).
+        for (asc, desc) in [
+            (SortMode::TimeAsc, SortMode::TimeDesc),
+            (SortMode::SizeAsc, SortMode::SizeDesc),
+            (SortMode::TimesPlayedAsc, SortMode::TimesPlayedDesc),
+            (SortMode::LastPlayedAsc, SortMode::LastPlayedDesc),
+            (SortMode::ModifiedAsc, SortMode::ModifiedDesc),
+            (SortMode::StarAsc, SortMode::StarDesc),
+        ] {
+            assert_eq!(labels_for(asc), small_first, "asc {:?}", asc);
+            assert_eq!(labels_for(desc), big_first, "desc {:?}", desc);
+        }
+        // birthtime=min: big(100) < file(500) < small(900).
+        assert_eq!(labels_for(SortMode::CreatedAsc), big_first);
+        assert_eq!(labels_for(SortMode::CreatedDesc), small_first);
+        // fps=0 and tags=0 for synthetics (file has 30fps / 2 tags);
+        // equal folder keys keep input order (big before small).
+        assert_eq!(
+            labels_for(SortMode::FpsAsc),
+            ["folder:big:5", "folder:small:1", "file:m1"]
+        );
+        assert_eq!(
+            labels_for(SortMode::FpsDesc),
+            ["file:m1", "folder:big:5", "folder:small:1"]
+        );
+        assert_eq!(
+            labels_for(SortMode::TagsAsc),
+            ["folder:big:5", "folder:small:1", "file:m1"]
+        );
+        assert_eq!(
+            labels_for(SortMode::TagsDesc),
+            ["file:m1", "folder:big:5", "folder:small:1"]
+        );
+        // alphabet = folder name (the synthetic's fileName).
+        assert_eq!(
+            labels_for(SortMode::AlphabetAsc),
+            ["folder:big:5", "file:m1", "folder:small:1"]
+        );
+        assert_eq!(
+            labels_for(SortMode::AlphabetDesc),
+            ["folder:small:1", "file:m1", "folder:big:5"]
+        );
+        // hash = colon-joined preview hashes ("a1" < "m1" < "z1").
+        assert_eq!(labels_for(SortMode::Hash), small_first);
+        // aspect: synthetic width/height = 0/144 = 0 < file 2.0.
+        assert_eq!(
+            labels_for(SortMode::AspectAsc),
+            ["folder:big:5", "folder:small:1", "file:m1"]
+        );
+        assert_eq!(
+            labels_for(SortMode::AspectDesc),
+            ["file:m1", "folder:big:5", "folder:small:1"]
+        );
+        // playlist/year: synthetic has neither -> missing LAST in
+        // both directions.
+        for mode in [
+            SortMode::PlaylistAsc,
+            SortMode::PlaylistDesc,
+            SortMode::YearAsc,
+            SortMode::YearDesc,
+        ] {
+            assert_eq!(
+                labels_for(mode),
+                ["file:m1", "folder:big:5", "folder:small:1"],
+                "missing-last {:?}",
+                mode
+            );
+        }
+
+        // AlphabetAsc2 natural order also uses the folder name.
+        let mut two = item("two");
+        two.file_name = "file2.mp4".to_string();
+        let rows = vec![
+            GridRow::Folder(folder_row("file10", 1)),
+            GridRow::File(two),
+            GridRow::Folder(folder_row("file1", 1)),
+        ];
+        let mut rows = rows;
+        sort_rows(&mut rows, SortMode::AlphabetAsc2, 0);
+        assert_eq!(
+            row_labels(&rows),
+            ["folder:file1:1", "file:two", "folder:file10:1"]
+        );
+    }
+
+    #[test]
+    fn sort_rows_folder_size_matches_angular_folder_size_case() {
+        // Angular `sorting.pipe.ts` folderSize case (lines 116-120):
+        // folders compare by parseInt(fileSizeDisplay) — the
+        // synthetic's display string holds the file count — while
+        // non-folders compare as -Infinity, regardless of a real
+        // file's own fileSizeDisplay. Files therefore group first
+        // (asc) / last (desc) in input order.
+        let mut f1 = item("f1");
+        f1.file_size_display = "9999".to_string();
+        let mut f2 = item("f2");
+        f2.file_size_display = "1".to_string();
+        let base = vec![
+            GridRow::Folder(folder_row("a", 3)),
+            GridRow::File(f1.clone()),
+            GridRow::Folder(folder_row("b", 1)),
+            GridRow::File(f2.clone()),
+            GridRow::Folder(folder_row("c", 2)),
+        ];
+        let mut asc = base.clone();
+        sort_rows(&mut asc, SortMode::FolderSizeAsc, 0);
+        assert_eq!(
+            row_labels(&asc),
+            ["file:f1", "file:f2", "folder:b:1", "folder:c:2", "folder:a:3"]
+        );
+        let mut desc = base;
+        sort_rows(&mut desc, SortMode::FolderSizeDesc, 0);
+        assert_eq!(
+            row_labels(&desc),
+            ["folder:a:3", "folder:c:2", "folder:b:1", "file:f1", "file:f2"]
+        );
+
+        // Files-only sort under folderSize modes is a stable no-op
+        // (every file key is -Infinity).
+        let mut files = vec![f1, f2];
+        sort_items(&mut files, SortMode::FolderSizeAsc, 0);
+        assert_eq!(hashes(&files), ["f1", "f2"]);
+        sort_items(&mut files, SortMode::FolderSizeDesc, 0);
+        assert_eq!(hashes(&files), ["f1", "f2"]);
     }
 }
