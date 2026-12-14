@@ -15,6 +15,7 @@ mod persons;
 mod protocol;
 mod settings;
 mod sink;
+mod statistics;
 mod tags;
 mod wizard;
 

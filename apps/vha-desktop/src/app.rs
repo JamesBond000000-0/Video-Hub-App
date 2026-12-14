@@ -39,6 +39,7 @@ pub enum Screen {
     Wizard,
     Settings,
     Persons,
+    Statistics,
 }
 
 /// Payload of a `show-msg-dialog` core emission: `[title, content, details]`.
@@ -1041,6 +1042,10 @@ pub fn App() -> Element {
                     onclick: move |_| screen.set(Screen::Persons),
                     "人物"
                 }
+                button {
+                    onclick: move |_| screen.set(Screen::Statistics),
+                    "統計"
+                }
             }
             if !progress_now.is_empty() || importing_now {
                 div { style: "display: flex; align-items: center; gap: 8px;",
@@ -1118,6 +1123,12 @@ pub fn App() -> Element {
                             sink: crate::persons::SharedSink(sink.clone()),
                             on_navigate_home,
                             on_apply_filter,
+                        }
+                    },
+                    Screen::Statistics => rsx! {
+                        crate::statistics::StatisticsView {
+                            hub_object,
+                            hub_path,
                         }
                     },
                     Screen::Settings => rsx! {
