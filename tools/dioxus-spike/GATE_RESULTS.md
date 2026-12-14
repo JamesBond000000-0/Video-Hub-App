@@ -1431,3 +1431,120 @@ gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜6
 存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
 する）。指定動画フォルダ（`dioxus-spike-videos`）の一覧と
 各mp4のSHA-256も前後で不変だった。
+
+## Phase 3 スライス8（フォルダ合成・Files表示、2026-12-14）
+
+本章はフォルダ合成行（Thumbnailタイル／Files行）、パンくずナビ、
+`folderSizeDesc` 並び替え、`showFolders` トグルのGUI検証結果である。
+検証スクリプトは
+`apps/vha-desktop/gate-regression/task16-folders-files.ps1` で、
+最終run（2run目）は `pass=false / corePass=false / guardOk=true`、
+全10ゲート中9件PASS・1件FAIL。唯一のFAILは意味論ではなく描画の
+レイアウト欠陥（`files-row-layout`、下記「検出された欠陥」）であり、
+本タスクではアプリ側コードを変更していない（修正はfix wave送り）。
+証跡（JSONL＋スクリーンショット9件＋UIAダンプ）は
+`apps/vha-desktop/gate-regression/task16-out/` に未コミットで残置する。
+
+### フィクスチャの扱い
+
+- ウィザードで新規ハブを作成した。ソースは指定コピー2本をfreshな
+  tempソースフォルダへ複製したレイアウト（root/`A.mp4`＝Jeremy Zucker
+  comethruのコピー52,518,888B、sub/`B.mp4`＝もう1本51,291,272B、
+  sub/inner/`A-copy.mp4`＝comethruのコピー）であり、出力はfreshな
+  tempディレクトリ。`dioxus-spike-videos` 自体へは一切書き込まず、
+  一覧（mp4ちょうど2件・jpg 0件）と各ファイルのSHA-256を
+  コピー前後・最終確認でassertし、不変だった。
+- 取り込み後、コピー `.vha2` をディスク再読し、画像3件
+  （partialPath `/`・`/sub`・`/sub/inner`、cleanName
+  `A`・`B`・`A-copy`）と、`inputDirs` がスクリプト作成のtemp
+  ソースフォルダ（`%TEMP%\opencode\dioxus-task16-src`）の文字列
+  ちょうど1件であることを全レグ前にassertした
+  （ゲート `hub-inputdirs-exact` PASS）。
+- アプリは原本 `settings.json` から作ったfreshなtemp設定コピーに
+  対して `PORTABLE_EXECUTABLE_DIR` で起動した。コピー側のみへの
+  スクリプト編集として、起動前に `buttonSettings.showFolders.toggled`
+  を `true`、`appState.currentSort` を `folderSizeDesc` へseedした
+  （記録はスクリプト冒頭と各ゲート詳細に明記）。`currentSort` の
+  seedが必要な理由は、このビルドの並び替えドロップダウンに
+  `folderSize*` 専用項目がなく、現行モードに項目がない場合にのみ
+  生の条件文字列で末尾へ追加されるためである（`home.rs` の
+  `sort_entries` 構築。ポップアップ末尾の `folderSizeDesc` ラベルを
+  最終runで確認した）。永続化されたAngular条件値が実装上の
+  有効化経路であり、その条件での行順序を本検証で確認した。
+- `Downloads\aniota` を指すハブは一度も開いていない。
+
+### レグ結果（最終run）
+
+- Files表示rootレグ：ツールバーのテキスト表示ボタンでFiles表示へ
+  遷移し、Aのファイル行（タイトル `A`、解像度 `(50 MB)`・`03:00` 併記）と
+  `sub` フォルダ行（件数 `2`、合計サイズ `99 MB`、合計長 `9 min`。
+  期待値はディスクのfileSize／durationからスクリプトが導出）が同一行帯に
+  並ぶことを確認。`rendering` 総数2・ツールバー件数 `3 items`
+  はフィルタ後件数3と整合した（PASS）。
+- sub内レグ：`sub` 行をクリックして潜ると、UP行（`⌃` グリフ）が
+  先頭で、Bファイル行と `inner` フォルダ行（件数 `1`、合計
+  `50 MB`・`3 min`）が続き、`rendering` 総数3、パンくずの
+  Home／subチップが表示されることを確認した（PASS）。
+  UP先頭は行順序（下記レイアウト欠陥のため画面上は左→右順）で判定した。
+- パンくずHome：HomeチップのInvokeでrootレグへ復帰し、
+  `rendering` 総数2へ戻ることを確認した（PASS）。
+- Thumbnail表示：`sub` タイルが2分割プレビュー＋件数バッジ `2`＋
+  キャプション `sub`／`9:51 · 99.0 MiB` 付きで可視であることを
+  スクリーンショットでも確認した（PASS、証跡 task16-06）。
+- `folderSizeDesc` 並び替え：永続化された `currentSort` が
+  `folderSizeDesc` のままであること、ポップアップ末尾に同名ラベルが
+  現れること、そしてrootで `sub`（件数キー2）がAファイル行
+  （キー `-Infinity`）より前に来る行順序を確認した
+  （降順でフォルダ先頭。Angular `sorting.pipe.ts` の
+  folderSizeケースの意味論と一致。PASS。ただし有効化経路は上記の
+  とおり永続化条件値のseedであり、ドロップダウンからの選択ではない）。
+- `showFolders` OFF：ツールバーのフォルダトグルでOFFにすると
+  設定コピーへ永続化され（ディスクで確認）、行が3ファイル
+  （A／B／A-copy）のフラットリストとなり、フォルダ行名が消え、
+  `rendering` 総数3へ戻ることを確認した（PASS）。
+- 終了・ディスク再読：全レグ後にクリーンな×終了（exit 0）を確認し、
+  終了後にコピー `.vha2` を再読すると画像3件のままで、
+  cleanNameが `*FOLDER*` に一致する要素は0件だった
+  （合成行は表示専用であり永続化されない。PASS）。
+
+### 検出された欠陥（files-row-layout、FAIL）
+
+Files表示の行がAngularの縦積み全幅行にならず、各行が内容幅に
+縮小されて1行に横並びにタイル表示されることを、スクリーンショット
+（task16-03/04/07）とUIA矩形の双方で確認した（rootでは `sub` とAの
+アンカー中心Yが同一で、中心Xが184／476。sub内でもUP→inner→Bの
+順に同一帯へ横並び）。行の意味論（存在・内容・順序）は上記のとおり
+全て確認できたため、順序ゲートは画面上の左→右順で判定し、
+レイアウト自体のゲートをFAILとして記録する。該当箇所は
+Filmstrip／Files共通の絶対配置コンテナ（`home.rs:2163-2166`。
+Thumbnail／Clipsのようなgrid表示を持たず、行ラッパーが
+shrink-wrapして横流れに入る）であり、修正はfix waveで扱う。
+本タスクの範囲（アプリソース無変更）に従い、修正は行っていない。
+
+### 自動化側の反復
+
+確定runまでの1run目はすべてスクリプト側のoracle要因だった
+（行順序を縦Y順で判定したため3ゲート誤FAIL——実際は横並び
+レイアウトのため左→右順が正しい、サムネイルのキャプション条件が
+`MB` を要求し `MiB` 表記（99.0 MiB）で誤FAIL）。
+いずれもアプリ側の欠陥ではなく、oracleを修正して再実行した。
+全runのJSONLは `task16-out/` に残置する。
+
+### テスト／ビルド
+
+- `cargo build --manifest-path apps/vha-desktop/Cargo.toml`
+  成功（検証前に再ビルド。警告は既存の2件のみ。空き容量は約42GB）。
+
+### 原本の保護
+
+検証前後とも原本ハブSHA-256は
+`2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B`
+と一致し、原本の `portable/settings.json` も不変だった
+（SHA-256 `49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F`）。
+本実行環境には `C:\Users\match\Downloads\visual-check2\
+gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜7
+と同様に `%TEMP%\opencode\visual-check2\gerrardon.vha2` を
+原本（保護対象）として使用した（スクリプトはDownloads側が
+存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
+する）。指定動画フォルダ（`dioxus-spike-videos`）の一覧と
+各mp4のSHA-256も前後で不変だった。
