@@ -41,15 +41,17 @@
 //! the editor section lists the 23 editable actions in
 //! `shortcuts::ACTION_DISPLAY_ORDER` with their current keys
 //! (`-` when unbound; `quit` as two disabled rows `w`/`q`).
-//! Clicking a chip arms capture for that action; the section's
-//! own keydown handler (an ancestor of the focused chip, so it
-//! consumes the keypress before the App root dispatcher — and
-//! stops propagation) ends capture on ANY key: a valid
-//! `[0-9a-z]` key (not `q`/`w`) applies through
-//! `shortcuts::set_key_binding` and saves immediately via the
-//! commit pattern below (a same-key press removes, per the
-//! helper); any other key (Esc, uppercase, symbol, `q`/`w`)
-//! changes nothing. Disabled while the startup load failed.
+//! Clicking a chip arms capture for that action by setting the
+//! App-owned `shortcut_capture` Signal; the App ROOT dispatcher's
+//! capture branch consumes the next keydown before every other
+//! gate (fix wave: the section-local handler this replaced never
+//! saw Ctrl-modified or non-character keys in the real webview —
+//! Task 4 probes P3/P4): a valid `[0-9a-z]` key (not `q`/`w`)
+//! applies through `shortcuts::set_key_binding` and saves
+//! immediately via the commit pattern below (a same-key press
+//! removes, per the helper); any other key (Esc, Space, Enter,
+//! uppercase, symbol, `q`/`w`) cancels and changes nothing.
+//! Disabled while the startup load failed.
 //!
 //! Deferred with reasons (recorded): remote server settings,
 //! resetSettings, vhaFileHistory editing, and applying the selected
@@ -289,7 +291,8 @@ pub(crate) fn shortcut_rows(settings: &Value) -> Vec<(&'static str, Option<Strin
 /// `q`/`w` — is the `set_key_binding` helper's call, so an
 /// uppercase/symbol/q/w press reaches it and is rejected there);
 /// every non-character key (Esc, arrows, Enter, …) contributes
-/// nothing. Either way the section handler ends the capture.
+/// nothing. Either way the root dispatcher's capture branch ends
+/// the capture (consuming the keydown first).
 pub(crate) fn shortcut_capture_key(key: &Key) -> Option<String> {
     match key {
         Key::Character(text) => Some(text.clone()),
@@ -821,7 +824,9 @@ fn commit_tag_toggle(
 /// `ACTION_DISPLAY_ORDER` may ever reach `set_key_binding` —
 /// never `"quit"` (that would delete the `q`/`w` bindings);
 /// the guard below enforces it even if a future caller slips.
-fn commit_shortcut_binding(
+/// `pub(crate)` since the fix wave: the App root dispatcher's
+/// capture branch commits through this same path.
+pub(crate) fn commit_shortcut_binding(
     snapshot: &SharedSnapshot,
     state: &SharedState,
     settings: &mut Signal<Value>,
@@ -1006,6 +1011,10 @@ pub fn SettingsView(
     tag_union: Signal<Vec<String>>,
     tag_intersection: Signal<Vec<String>>,
     tag_exclusion: Signal<Vec<String>>,
+    /// App-owned armed-capture action (fix wave, P3/P4): chips set
+    /// it on click; the App root dispatcher's capture branch
+    /// consumes the next keydown and clears it.
+    shortcut_capture: Signal<Option<&'static str>>,
     load_failed: bool,
     load_error: String,
     state: SharedState,
@@ -1108,15 +1117,16 @@ pub fn SettingsView(
     let photo_now = with_photo_defaults(&state.0.photo_settings().unwrap_or(Value::Null));
     let photo_enabled_now = photo_enabled(&photo_now);
 
-    // Shortcuts editor (Phase 3 Slice 6, Task 3): capture is
-    // section-local (the Task 2 coordination). `capture_target`
-    // holds the action whose chip was clicked; the section's own
-    // keydown handler (ancestor of the focused chip) consumes
-    // the next keypress and stops propagation, so no App-owned
-    // capture Signal is threaded through `app.rs`. Rows read the
-    // effective map (defaults when `shortcuts` is absent; the
-    // forced `"0"` included) from the settings Signal.
-    let mut capture_target = use_signal(|| None::<&'static str>);
+    // Shortcuts editor (Phase 3 Slice 6, Task 3; capture plumbing
+    // corrected in the fix wave): `capture_target` is the App-owned
+    // `shortcut_capture` prop — chips set it, and the App root
+    // dispatcher's capture branch (checked before every gate)
+    // consumes the next keydown and clears it. A section-local
+    // handler was tried first (Task 3) but never saw Ctrl-modified
+    // or non-character keys in the real webview (Task 4 P3/P4).
+    // Rows read the effective map (defaults when `shortcuts` is
+    // absent; the forced `"0"` included) from the settings Signal.
+    let capture_target = shortcut_capture;
     let capture_now = *capture_target.read();
     let shortcut_rows_now = shortcut_rows(&settings_now);
 
@@ -1381,8 +1391,6 @@ pub fn SettingsView(
     let state_tag_exclusion = state.clone();
     let snap_photo = snapshot.clone();
     let state_photo = state.clone();
-    let snap_shortcut_capture = snapshot.clone();
-    let state_shortcut_capture = state.clone();
     let quit_label = shortcut_action_label("quit");
     let state_download = state.clone();
     let sink_download = sink.clone();
@@ -2285,41 +2293,27 @@ pub fn SettingsView(
                     }
                 }
             }
-            // Keyboard shortcuts (Phase 3 Slice 6, Task 3): the
-            // 23 editable actions in display order, current key
-            // or `-`; `quit` as two disabled rows (`w`, `q` —
-            // never passed to `set_key_binding`). Clicking a chip
-            // arms capture for that action (highlighted); the
-            // section handler below is an ANCESTOR of the focused
-            // chip button, so the capture keypress bubbles to it
-            // before the App root dispatcher, and it stops
-            // propagation — the pressed key (Esc included) never
-            // reaches the root handler. ANY keypress ends
-            // capture (Angular parity): character keys go through
-            // `commit_shortcut_binding` (the helper applies or
-            // rejects; same-key removes), non-character keys
-            // change nothing. Disabled entirely while the
-            // startup load failed (chips disabled; the handler
-            // also refuses to commit in that state).
+            // Keyboard shortcuts (Phase 3 Slice 6, Task 3; capture
+            // consumption moved to the App root dispatcher in the
+            // fix wave): the 23 editable actions in display order,
+            // current key or `-`; `quit` as two disabled rows (`w`,
+            // `q` — never passed to `set_key_binding`). Clicking a
+            // chip arms capture for that action (highlighted) by
+            // setting the App-owned `shortcut_capture` Signal; the
+            // root dispatcher's capture branch then consumes the
+            // next keydown (any key except a pure modifier press):
+            // character keys go through `commit_shortcut_binding`
+            // there (the helper applies or rejects; same-key
+            // removes), non-character keys cancel. This section
+            // intentionally has NO keydown handler of its own — the
+            // Task 3 section handler never saw Ctrl-modified or
+            // non-character keys in the real webview (Task 4
+            // P3/P4). Disabled entirely while the startup load
+            // failed (chips disabled; the dispatcher also refuses
+            // to commit in that state).
             h3 { "キーボードショートカット" }
             div {
                 style: "margin-bottom: 12px;",
-                onkeydown: move |e: KeyboardEvent| {
-                    let Some(action) = *capture_target.read() else {
-                        return;
-                    };
-                    e.stop_propagation();
-                    capture_target.set(None);
-                    if load_failed {
-                        return;
-                    }
-                    if let Some(key_text) = shortcut_capture_key(&e.key()) {
-                        commit_shortcut_binding(
-                            &snap_shortcut_capture, &state_shortcut_capture, &mut settings,
-                            &mut error_dialog, &mut status_note, &key_text, action,
-                        );
-                    }
-                },
                 p { "Ctrl キーを押しながら以下のキーを押すと:" }
                 for (action, bound_key) in shortcut_rows_now {
                     {
@@ -2329,10 +2323,15 @@ pub fn SettingsView(
                         let label = shortcut_action_label(action_static);
                         let key_text =
                             bound_key.unwrap_or_else(|| "-".to_string());
+                        // Both branches spell out background+color:
+                        // the interpreter's style setter restores
+                        // omitted inline properties from the old
+                        // value, so dropping them never un-blues a
+                        // chip (fix wave, P4 highlight evidence).
                         let chip_style = if is_capturing {
                             "min-width: 28px; padding: 2px 6px; font-family: monospace; background: #005a9c; color: #ffffff;"
                         } else {
-                            "min-width: 28px; padding: 2px 6px; font-family: monospace;"
+                            "min-width: 28px; padding: 2px 6px; font-family: monospace; background: #efefef; color: #111111;"
                         };
                         // Angular `space-after` grouping.
                         let row_style = if matches!(

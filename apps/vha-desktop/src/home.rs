@@ -741,25 +741,30 @@ pub fn HomeView(
                         "人物フィルターをクリア: {person_filter_label} ✕"
                     }
                 }
+                // Inactive branches spell out `font-weight: normal`
+                // (never ""): the interpreter's style setter
+                // restores omitted inline properties, so an empty
+                // style would leave a previously-bold button bold
+                // forever (fix wave, P2 bold evidence).
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Thumbnail),
-                    style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "" },
+                    style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "font-weight: normal;" },
                     "サムネイル"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Filmstrip),
-                    style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "" },
+                    style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "font-weight: normal;" },
                     "フィルムストリップ"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Clips),
-                    style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "" },
+                    style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "font-weight: normal;" },
                     "クリップ"
                 }
                 button {
                     "aria-label": "batchModeButton",
                     title: "バッチモード: ONの間はグリッドクリックで選択し、チップ/入力が選択中のアイテムに適用されます",
-                    style: if batch_on { "font-weight: bold;" } else { "" },
+                    style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !batch_button_on;
                         batch_mode_button.set(next);

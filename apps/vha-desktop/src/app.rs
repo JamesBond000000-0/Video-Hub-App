@@ -144,6 +144,39 @@ fn toggle_settings_transition(
     }
 }
 
+/// Whether a keydown is a pure modifier press (Control/Meta/Shift/
+/// Alt alone, no other key). An armed shortcut capture must NOT be
+/// consumed by one — the modifier press that belongs to the real
+/// capture chord is still coming.
+fn is_pure_modifier_key(key: &Key) -> bool {
+    matches!(key, Key::Control | Key::Meta | Key::Shift | Key::Alt)
+}
+
+/// Env-gated root-dispatcher trace (fix wave, P2 investigation):
+/// when `VHA_KEY_TRACE` names a file, every keydown reaching the
+/// root handler appends one decision line there (key, modifiers,
+/// composing, capture state, resolution). This separates "the
+/// webview never delivered the chord to the page" from "the page
+/// handler saw it but did not act" in GUI probes. Inert (one
+/// OnceLock env read) when the variable is unset.
+static KEY_TRACE_PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn trace_root_keydown(line: String) {
+    let path = KEY_TRACE_PATH.get_or_init(|| {
+        std::env::var("VHA_KEY_TRACE").ok().filter(|value| !value.is_empty())
+    });
+    if let Some(path) = path {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
 /// Route one core emission into the shell Signals. Called only from the
 /// `use_future` recv loop in the App (Dioxus runtime). Unknown channels
 /// are logged and dropped (later tasks extend this routing).
@@ -695,6 +728,19 @@ pub fn App() -> Element {
     let mut previous_screen = use_signal(|| None::<Screen>);
     let view_mode = use_signal(|| crate::home::ViewMode::Thumbnail);
     let search_query = use_signal(String::new);
+    // Armed editor capture (fix wave, P3/P4): the action whose
+    // Settings chip was clicked, App-owned so the ROOT dispatcher
+    // consumes the capture keypress before every other gate (the
+    // section-local handler this replaced never saw Ctrl-modified
+    // or non-character keys in the real webview — Task 4 probes
+    // P3/P4). Editor chips set it; the dispatcher clears it.
+    let shortcut_capture = use_signal(|| None::<&'static str>);
+    // Root element handle for the screen-change refocus effect
+    // (fix wave, P1): captured once via `onmounted`, focused again
+    // whenever the screen changes so keydowns keep reaching the
+    // root dispatcher after the previously focused element (e.g.
+    // the search input) unmounts.
+    let root_mounted = use_signal(|| None::<std::rc::Rc<MountedData>>);
 
     // Event bridge recv loop: drains the channel in emission order and
     // routes each event into Signals. This runs in the Dioxus runtime
@@ -798,6 +844,33 @@ pub fn App() -> Element {
             {
                 photo_open_for_effect.set(None);
             }
+        }
+    });
+
+    // Root refocus on screen change (fix wave, P1): a screen switch
+    // unmounts whatever held DOM focus (e.g. the Home search input
+    // under Settings), dropping focus to the webview body where
+    // keydowns never reach the root dispatcher. Refocusing the
+    // (always-mounted) root container on an actual screen change
+    // restores the keyboard path; the last-screen guard keeps
+    // unrelated renders (typing, hover, effect re-runs from the
+    // mounted-element write) from stealing focus. The spawn result
+    // is ignored: the fork's interpreter `setFocus` returns
+    // `undefined`, which can surface as an Err even though the
+    // focus side effect already ran.
+    let screen_for_focus = screen;
+    let root_for_focus = root_mounted;
+    let mut last_focus_screen = use_signal(|| Screen::Home);
+    use_effect(move || {
+        let current = *screen_for_focus.read();
+        if *last_focus_screen.read() == current {
+            return;
+        }
+        last_focus_screen.set(current);
+        if let Some(root_element) = root_for_focus.read().clone() {
+            spawn(async move {
+                let _ = root_element.set_focus(true).await;
+            });
         }
     });
 
@@ -1070,43 +1143,112 @@ pub fn App() -> Element {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #ffffff; color: #111111;"
     };
 
-    // Root shortcut dispatcher captures (Task 2): Signal handles are
-    // Copy, so these shadow copies feed the `onkeydown` closure
-    // below without disturbing the other handlers using the same
-    // Signals. Capture coordination with the Task 3 shortcuts
-    // editor uses the documented simpler path: the editor section's
-    // own keydown handler consumes captures first (bubbling reaches
-    // it before this root handler) and stops propagation, so no
-    // App-owned capture Signal is needed here.
+    // Root shortcut dispatcher captures (Task 2; capture plumbing
+    // extended in the fix wave): Signal handles are Copy, so these
+    // shadow copies feed the `onkeydown` closure below without
+    // disturbing the other handlers using the same Signals.
+    // Capture coordination is ROOT-FIRST (fix wave, P3/P4): the
+    // App-owned `shortcut_capture` Signal is checked here before
+    // every other gate — the earlier section-handler design
+    // (Task 3) never saw Ctrl-modified or non-character keys in
+    // the real webview, so the editor section handler was removed
+    // and chips only arm this Signal.
     let mut screen_for_dispatch = screen;
     let mut previous_for_dispatch = previous_screen;
     let mut view_mode_for_dispatch = view_mode;
     let mut settings_for_dispatch = settings;
     let mut status_for_dispatch = status_note;
+    let mut error_dialog_for_dispatch = error_dialog;
     let mut search_for_dispatch = search_query;
     let mut person_for_dispatch = face_person_filter;
     let mut tag_union_for_dispatch = tag_union;
     let mut tag_intersection_for_dispatch = tag_intersection;
     let mut tag_exclusion_for_dispatch = tag_exclusion;
+    let mut shortcut_capture_for_dispatch = shortcut_capture;
+    let settings_load_failed_for_dispatch = settings_load_failed;
     let snapshot_for_dispatch = snapshot.clone();
     let state_for_dispatch = state.clone();
+    let snapshot_wrapper_for_dispatch =
+        crate::settings::SharedSnapshot(snapshot.clone());
+    let state_wrapper_for_dispatch = crate::settings::SharedState(state.clone());
     let desktop_for_dispatch = desktop.clone();
+    let mut root_mounted_for_dispatch = root_mounted;
 
     rsx! {
         div { style: "{root_style}",
             tabindex: "0",
             autofocus: true,
+            onmounted: move |e: MountedEvent| {
+                root_mounted_for_dispatch.set(Some(e.data()));
+            },
             onkeydown: move |e: KeyboardEvent| {
+                let modifiers = e.modifiers();
+                let ctrl_or_meta = modifiers.contains(Modifiers::CONTROL)
+                    || modifiers.contains(Modifiers::META);
+                let trace_prefix = format!(
+                    "key={:?} ctrl={} meta={} shift={} alt={} composing={}",
+                    e.key(),
+                    modifiers.contains(Modifiers::CONTROL),
+                    modifiers.contains(Modifiers::META),
+                    modifiers.contains(Modifiers::SHIFT),
+                    modifiers.contains(Modifiers::ALT),
+                    e.is_composing(),
+                );
+                // Capture consumption FIRST (fix wave, P3/P4): an
+                // armed editor capture consumes the next keydown
+                // before the character/modifier gates below — a
+                // Ctrl+letter chord binds instead of firing its
+                // shortcut, and Space/Enter/Esc cancel instead of
+                // leaking through (or re-arming via the focused
+                // chip's button activation, which prevent_default
+                // on this keydown suppresses). Pure modifier
+                // presses never consume: the chord's real key is
+                // still coming. Character keys commit through the
+                // editor's existing settings commit path; every
+                // other key (incl. Space, whose text the commit
+                // helper rejects) simply cancels.
+                let capture_action = *shortcut_capture_for_dispatch.read();
+                if let Some(capture_action) = capture_action {
+                    if is_pure_modifier_key(&e.key()) {
+                        trace_root_keydown(format!(
+                            "{trace_prefix} capture={capture_action} -> pure-modifier-skip"
+                        ));
+                        return;
+                    }
+                    e.prevent_default();
+                    e.stop_propagation();
+                    shortcut_capture_for_dispatch.set(None);
+                    trace_root_keydown(format!(
+                        "{trace_prefix} capture={capture_action} -> capture-consume"
+                    ));
+                    if *settings_load_failed_for_dispatch.read() {
+                        return;
+                    }
+                    if let Some(key_text) =
+                        crate::settings::shortcut_capture_key(&e.key())
+                    {
+                        crate::settings::commit_shortcut_binding(
+                            &snapshot_wrapper_for_dispatch,
+                            &state_wrapper_for_dispatch,
+                            &mut settings_for_dispatch,
+                            &mut error_dialog_for_dispatch,
+                            &mut status_for_dispatch,
+                            &key_text,
+                            capture_action,
+                        );
+                    }
+                    return;
+                }
                 // Only character keys can resolve to a shortcut;
                 // plain Esc/Enter/Tab (and every other non-character
                 // key) return here untouched so the element handlers
                 // that own them keep working exactly as before.
                 let Key::Character(key_char) = e.key() else {
+                    trace_root_keydown(format!(
+                        "{trace_prefix} capture=none -> ignored-non-character"
+                    ));
                     return;
                 };
-                let modifiers = e.modifiers();
-                let ctrl_or_meta = modifiers.contains(Modifiers::CONTROL)
-                    || modifiers.contains(Modifiers::META);
                 let map = crate::shortcuts::shortcuts_map(&settings_for_dispatch.read());
                 // `resolve_shortcut` owns the modifier, composing,
                 // and single-[0-9a-z]-char gates (uppercase never
@@ -1117,8 +1259,18 @@ pub fn App() -> Element {
                     e.is_composing(),
                     &map,
                 ) else {
+                    trace_root_keydown(format!(
+                        "{trace_prefix} capture=none -> ignored-unresolved"
+                    ));
                     return;
                 };
+                // Resolved chord (fix wave, P2): suppress the
+                // webview's own default handling for the chord so
+                // browser accelerators/zoom cannot also act on it.
+                e.prevent_default();
+                trace_root_keydown(format!(
+                    "{trace_prefix} capture=none -> resolved action={action}"
+                ));
                 match action.as_str() {
                     "showThumbnails" => {
                         view_mode_for_dispatch.set(crate::home::ViewMode::Thumbnail)
@@ -1377,6 +1529,7 @@ pub fn App() -> Element {
                             tag_union,
                             tag_intersection,
                             tag_exclusion,
+                            shortcut_capture,
                             load_failed: *settings_load_failed.read(),
                             load_error: settings_load_error.read().clone(),
                             state: crate::settings::SharedState(state.clone()),
@@ -1530,6 +1683,22 @@ mod tests {
             previous_after_entering_settings(Screen::Settings, Some(Screen::Persons)),
             Some(Screen::Persons)
         );
+    }
+
+    #[test]
+    fn pure_modifier_keys_do_not_consume_capture() {
+        for key in [Key::Control, Key::Meta, Key::Shift, Key::Alt] {
+            assert!(is_pure_modifier_key(&key), "{key:?}");
+        }
+        for key in [
+            Key::Character("d".to_string()),
+            Key::Character(" ".to_string()),
+            Key::Enter,
+            Key::Escape,
+            Key::Tab,
+        ] {
+            assert!(!is_pure_modifier_key(&key), "{key:?}");
+        }
     }
 
     #[test]
