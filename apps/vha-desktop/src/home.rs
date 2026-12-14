@@ -30,9 +30,9 @@ use crate::persons::{
 };
 use crate::protocol::{face_crop_url, media_url};
 use crate::query::{
-    DupMode, RangeState, SortMode, TokenMode, apply_duplicate_filter, folder_token_matches,
-    fuzzy_rank, in_strict_range, magic_matches, sort_items, starts_with_matches,
-    token_set_substring_matches,
+    DupMode, FolderItem, GridRow, RangeState, SortMode, TokenMode, apply_duplicate_filter,
+    folder_token_matches, folder_view, format_folder_count, fuzzy_rank, in_strict_range,
+    magic_matches, sort_items, sort_rows, starts_with_matches, token_set_substring_matches,
 };
 use crate::tags::{
     TagMutation, TagSort, TagSource, display_tags, item_matches_tag_filters,
@@ -503,6 +503,62 @@ const GRID_ROW_H: usize = 195;
 const VISIBLE_ROWS: usize = 5;
 const FILM_ROW_H: usize = 185;
 
+/// Whether the folder-view stage (Slice 8) applies: `showFolders`
+/// on AND the view is one of Angular's folder-capable set
+/// (Thumbnail / Files / Clips — `breadcrumbs.component.html` gate).
+/// `ViewMode::Files` arrives in Task 3: add that variant to this
+/// match arm (and its rendering) then — the stage condition
+/// already names the full set so Task 3 only adds the variant +
+/// Files row rendering. Filmstrip never collapses.
+pub(crate) fn folder_stage_active(show_folders: bool, mode: ViewMode) -> bool {
+    show_folders && matches!(mode, ViewMode::Thumbnail | ViewMode::Clips)
+}
+
+/// Breadcrumb chips for a nav path in core `partialPath` format
+/// (`""` = root, `"/sub"`, `"/sub/inner"`): one `(label, prefix)`
+/// per non-empty segment, prefixes cumulative (`"/sub"`,
+/// `"/sub/inner"`). Root yields no chips (the Home chip alone
+/// renders). Clicking a chip sets `folder_path` to its prefix.
+pub(crate) fn breadcrumb_chips(nav_path: &str) -> Vec<(String, String)> {
+    let mut chips = Vec::new();
+    let mut prefix = String::new();
+    for segment in nav_path.split('/').filter(|segment| !segment.is_empty()) {
+        prefix = format!("{prefix}/{segment}");
+        chips.push((segment.to_string(), prefix.clone()));
+    }
+    chips
+}
+
+/// Folder navigation path after a `showFolders` toggle: turning
+/// the toggle OFF clears the path (Angular `home.component.ts`
+/// showFolders branch; a stale prefix would yield an empty grid
+/// once folders collapse again); turning it ON keeps the current
+/// path (the toolbar only flips the toggle, so this is normally
+/// `""` already).
+pub(crate) fn folder_path_after_show_folders_toggle(
+    current_path: &str,
+    show_folders_next: bool,
+) -> String {
+    if show_folders_next {
+        current_path.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Hub `images` indices of the real file rows in a display-row
+/// slice, in row order. Folder/UP synthetics contribute nothing:
+/// they are navigation-only and must never enter batch selection
+/// (Select-all-visible target) or any open path.
+pub(crate) fn row_file_indices(rows: &[GridRow]) -> Vec<usize> {
+    rows.iter()
+        .filter_map(|row| match row {
+            GridRow::File(item) => Some(item.index),
+            GridRow::Folder(_) | GridRow::Up { .. } => None,
+        })
+        .collect()
+}
+
 /// One tag-filter kind row (Phase 3 Slice 3, Task 4): the kind
 /// label, the active filter chips (one `×` per token + a clear-all
 /// button, shown only while the set is non-empty), and — only
@@ -610,6 +666,143 @@ fn TagFilterRow(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Synthetic folder tile (Slice 8, Task 2), same 240px tile
+/// geometry as file tiles so the fixed-row virtualizer treats it
+/// as an ordinary grid cell. Navigation-only: the click sets the
+/// App-owned `folder_path` to the folder's partial path and resets
+/// the virtualizer scroll (`first_row` Signal — the existing
+/// scroll-reset mechanism). There are deliberately NO
+/// double-click / right-click handlers, and the click navigates
+/// even in batch mode (folder rows are never selectable/batch
+/// targets; Angular's batch check lives in the video click path
+/// only). Scroll-memory restoration on folder navigation
+/// (Angular `scrollAppropriately`) is NOT implemented — recorded
+/// deviation: navigation always lands at the top.
+#[component]
+fn FolderTile(
+    folder: FolderItem,
+    mode: ViewMode,
+    media_epoch: u64,
+    folder_path: Signal<String>,
+    first_row: Signal<usize>,
+) -> Element {
+    let mut folder_path = folder_path;
+    let mut first_row = first_row;
+    let target_path = folder.partial_path.clone();
+    let count_badge = format_folder_count(folder.count);
+    let duration_badge = format_duration(folder.total_duration);
+    let size_badge = format_file_size(folder.total_size);
+    let clips_title = format!("{} [{} files]", folder.name, folder.count);
+    rsx! {
+        div {
+            onclick: move |_| {
+                folder_path.set(target_path.clone());
+                first_row.set(0);
+            },
+            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
+            div { style: "position: relative; width: 232px; height: 135px; background: #111;",
+                match mode {
+                    ViewMode::Thumbnail => {
+                        if folder.count == 1 {
+                            if let Some(hash) = folder.preview_hashes.first() {
+                                rsx! {
+                                    img {
+                                        key: "folder-thumb-{media_epoch}-{hash}",
+                                        src: media_url("thumbnails", hash, "jpg"),
+                                        style: "width: 232px; height: 135px; object-fit: cover; display: block;",
+                                    }
+                                }
+                            } else {
+                                rsx! {}
+                            }
+                        } else {
+                            rsx! {
+                                div { style: "display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; width: 232px; height: 135px;",
+                                    for hash in folder.preview_hashes.iter().take(4) {
+                                        img {
+                                            key: "folder-thumb-{media_epoch}-{hash}",
+                                            src: media_url("thumbnails", hash, "jpg"),
+                                            style: "width: 100%; height: 100%; object-fit: cover; display: block; min-width: 0;",
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ViewMode::Clips => rsx! {
+                        div { style: "display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; width: 232px; height: 135px;",
+                            for hash in folder.preview_hashes.iter().take(4) {
+                                video {
+                                    key: "folder-clip-{media_epoch}-{hash}",
+                                    src: media_url("clips", hash, "mp4"),
+                                    poster: media_url("thumbnails", hash, "jpg"),
+                                    autoplay: true,
+                                    muted: true,
+                                    loop: true,
+                                    playsinline: true,
+                                    style: "width: 100%; height: 100%; object-fit: cover; display: block; min-width: 0;",
+                                }
+                            }
+                        }
+                    },
+                    // Unreachable: the folder stage never runs in
+                    // Filmstrip. Kept as a name-only fallback so the
+                    // match stays exhaustive if that ever changes.
+                    ViewMode::Filmstrip => rsx! {
+                        div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: #ffffff;",
+                            "{folder.name}"
+                        }
+                    },
+                }
+                if mode == ViewMode::Thumbnail {
+                    span { style: "position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,0.65); color: #ffffff; padding: 2px 6px; border-radius: 10px; font-size: 12px;", "{count_badge}" }
+                }
+            }
+            match mode {
+                ViewMode::Thumbnail => rsx! {
+                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
+                    p { style: "margin: 2px 0 0 0; font-size: 11px;", "{duration_badge} · {size_badge}" }
+                },
+                ViewMode::Clips => rsx! {
+                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{clips_title}" }
+                },
+                ViewMode::Filmstrip => rsx! {
+                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
+                },
+            }
+        }
+    }
+}
+
+/// `*UP*` navigation tile (Slice 8, Task 2), same tile geometry.
+/// The shell has no icon font, so Angular's chevron icon renders
+/// as the text glyph `⌃` with a `..` label (recorded deviation).
+/// Click sets `folder_path` to the parent path and resets scroll
+/// (same recorded scroll-memory deviation as `FolderTile`).
+#[component]
+fn UpTile(
+    parent_path: String,
+    folder_path: Signal<String>,
+    first_row: Signal<usize>,
+) -> Element {
+    let mut folder_path = folder_path;
+    let mut first_row = first_row;
+    let target_path = parent_path.clone();
+    rsx! {
+        div {
+            onclick: move |_| {
+                folder_path.set(target_path.clone());
+                first_row.set(0);
+            },
+            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
+            div { style: "height: 135px; display: flex; align-items: center; justify-content: center; background: #e8e8e8;",
+                span { style: "font-size: 48px;", "⌃" }
+            }
+            p { style: "margin: 4px 0 0 0; font-size: 12px; text-align: center;", ".." }
         }
     }
 }
@@ -779,6 +972,25 @@ pub fn HomeView(
     sort_opt_time: bool,
     sort_opt_times_played: bool,
     sort_opt_year: bool,
+    // Folder-view props (Phase 3 Slice 8, Task 2): App-owned
+    // navigation path + showFolders gate Signals (init/clear/
+    // persistence in app.rs), and the App-computed
+    // `randomizeFoldersScreenshots` bool. Choice recorded: App
+    // reads the settings Signal once per render (the same
+    // `get_tag_toggle` pattern as every other toggle bool above)
+    // and passes plain bools down — HomeView never reads settings
+    // itself.
+    /// App-owned folder navigation path (`""` = root, else a core
+    /// `partialPath` like `"/sub/inner"`).
+    folder_path: Signal<String>,
+    /// App-owned `buttonSettings.showFolders.toggled` gate
+    /// (default false; the toolbar toggle flips this Signal and
+    /// the App-side effect persists it).
+    show_folders: Signal<bool>,
+    /// `buttonSettings.randomizeFoldersScreenshots.toggled`
+    /// (default true): preview-hash selection mode for
+    /// `folder_view` (deterministic seeded-random in query.rs).
+    randomize_folders_screenshots: bool,
 ) -> Element {
     // All tag props are consumed below: the editor (Task 3) uses the
     // mutation/autoset callbacks, intersection/exclusion sets,
@@ -790,6 +1002,8 @@ pub fn HomeView(
     let on_tag_mutate = on_tag_mutate;
     let on_tag_filter_autoset = on_tag_filter_autoset;
     let mut person_filter = person_filter;
+    let folder_path = folder_path;
+    let show_folders = show_folders;
     // App-owned props (Task 2 lifts): bound under the local names
     // the toolbar/grid code below already uses.
     let mut query = search_query;
@@ -1046,19 +1260,44 @@ pub fn HomeView(
         });
     }
     // Toolbar count = filtered length before sorting (Angular
-    // countPipe position; sorting never changes the count).
+    // countPipe position; sorting never changes the count). The
+    // count stays pre-folder-collapse: folder synthetics never
+    // change it.
     let filtered_count = filtered.len();
-    // Sort last, skipped while any duplicate toggle is on or fuzzy
-    // is active (fuzzy order stands).
-    if !any_dup_on && !fuzzy_active {
-        let mode_now = *sort_mode.read();
-        let seed = *sort_shuffle_seed.read();
-        sort_items(&mut filtered, mode_now, seed);
-    }
-    // ALL filtered indices (batch Select-all-visible target — every
-    // filtered item, not just the virtualized window).
-    let filtered_indices: Vec<usize> = filtered.iter().map(|item| item.index).collect();
     let mode = *view_mode.read();
+    let show_folders_now = *show_folders.read();
+    let folder_active = folder_stage_active(show_folders_now, mode);
+    let nav_path_now = folder_path.read().clone();
+    // Folder stage (Slice 8, Task 2): AFTER the count, BEFORE
+    // sorting, only when showFolders is on in a folder-capable
+    // view (`folder_stage_active` — the {Thumbnail, Files, Clips}
+    // set; Files joins in Task 3). Sorting then operates on rows
+    // (`sort_rows`, UP pinned first); without folders the existing
+    // file sort applies unchanged. Either sort is skipped while
+    // any duplicate toggle is on or fuzzy is active (the fuzzy /
+    // duplicate order stands).
+    let rows: Vec<GridRow> = if folder_active {
+        let mut folded = folder_view(filtered, &nav_path_now, randomize_folders_screenshots);
+        if !any_dup_on && !fuzzy_active {
+            let sort_now = *sort_mode.read();
+            let seed = *sort_shuffle_seed.read();
+            sort_rows(&mut folded, sort_now, seed);
+        }
+        folded
+    } else {
+        let mut files = filtered;
+        if !any_dup_on && !fuzzy_active {
+            let sort_now = *sort_mode.read();
+            let seed = *sort_shuffle_seed.read();
+            sort_items(&mut files, sort_now, seed);
+        }
+        files.into_iter().map(GridRow::File).collect()
+    };
+    // Batch Select-all-visible target: real file indices from the
+    // display rows only — folder/UP synthetics are excluded from
+    // selection (navigation-only, never batch/open targets). When
+    // folders are off this is every filtered item, as before.
+    let filtered_indices: Vec<usize> = row_file_indices(&rows);
     let selected = selected_hash
         .read()
         .as_ref()
@@ -1131,6 +1370,17 @@ pub fn HomeView(
     let mut batch_mode_button = batch_mode;
     let mut batch_selection_button = tag_selection;
     let batch_button_on = batch_on;
+    // Handler copies for the showFolders toolbar toggle (Slice 8):
+    // flips the App-owned Signal (the App-side effect persists it
+    // via the settings commit path), clears the nav path when
+    // turning off, and resets the virtualizer scroll.
+    let mut show_folders_button = show_folders;
+    let mut folder_path_button = folder_path;
+    let mut first_row_button = first_row;
+    let show_folders_button_on = show_folders_now;
+    // Breadcrumb chips for the current nav path (rendered only
+    // while the folder stage is active, above the grid).
+    let breadcrumb_now = breadcrumb_chips(&nav_path_now);
 
     // --- Filters panel data (Phase 3 Slice 7, Task 3) ---
     // Sort dropdown entries in Angular `sort-order.component.html`
@@ -1282,11 +1532,11 @@ pub fn HomeView(
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
         ViewMode::Filmstrip => (1, FILM_ROW_H),
     };
-    let total = filtered.len();
+    let total = rows.len();
     let first = (*first_row.read()).min(total.div_ceil(columns).saturating_sub(1).max(0));
     let (start, end) = visible_range(total, first, VISIBLE_ROWS, columns);
     let total_rows = total.div_ceil(columns.max(1));
-    let visible: Vec<GridItem> = filtered.get(start..end).map(|s| s.to_vec()).unwrap_or_default();
+    let visible: Vec<GridRow> = rows.get(start..end).map(|s| s.to_vec()).unwrap_or_default();
     let view_height = VISIBLE_ROWS * row_h;
 
     rsx! {
@@ -1346,6 +1596,25 @@ pub fn HomeView(
                         }
                     },
                     "バッチモード"
+                }
+                button {
+                    "aria-label": "showFolders",
+                    title: "フォルダ表示の切り替え (サムネイル・テキスト・クリップ表示でのみ適用)",
+                    style: if show_folders_button_on { "font-weight: bold;" } else { "font-weight: normal;" },
+                    onclick: move |_| {
+                        let next = !show_folders_button_on;
+                        show_folders_button.set(next);
+                        // Nav-path clear rule on toggle-off
+                        // (factored + tested); persistence to
+                        // settings runs in the App-side effect.
+                        let current_path = folder_path_button.read().clone();
+                        folder_path_button.set(folder_path_after_show_folders_toggle(
+                            &current_path,
+                            next,
+                        ));
+                        first_row_button.set(0);
+                    },
+                    "フォルダ"
                 }
             }
             if !union_now.is_empty()
@@ -1639,6 +1908,48 @@ pub fn HomeView(
                     }
                 }
             }
+            // Breadcrumbs bar (Slice 8): above the grid while the
+            // folder stage is active. Home resets the path to root;
+            // each segment chip sets the path to that prefix. All
+            // clicks reset the virtualizer scroll — Angular's
+            // scroll-memory restoration on the way back to root is
+            // NOT implemented (recorded deviation).
+            if folder_active {
+                {
+                    let mut home_path_click = folder_path;
+                    let mut home_first_click = first_row;
+                    let segment_path_click = folder_path;
+                    let segment_first_click = first_row;
+                    rsx! {
+                        div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 8px;",
+                            button {
+                                onclick: move |_| {
+                                    home_path_click.set(String::new());
+                                    home_first_click.set(0);
+                                },
+                                "Home"
+                            }
+                            for (crumb_label, crumb_prefix) in breadcrumb_now {
+                                {
+                                    let target = crumb_prefix.clone();
+                                    let mut chip_path_click = segment_path_click;
+                                    let mut chip_first_click = segment_first_click;
+                                    rsx! {
+                                        button {
+                                            key: "{crumb_prefix}",
+                                            onclick: move |_| {
+                                                chip_path_click.set(target.clone());
+                                                chip_first_click.set(0);
+                                            },
+                                            "{crumb_label}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             div { style: "display: flex; gap: 12px; align-items: flex-start;",
                 if show_sidebar {
                     div {
@@ -1723,8 +2034,9 @@ pub fn HomeView(
                                         first * row_h
                                     ),
                                 },
-                                for item in visible {
-                                    {
+                                for row in visible {
+                                    match row {
+                                        GridRow::File(item) => {
                                         let is_hovered = hovered.read().as_deref() == Some(item.hash.as_str());
                                         let is_selected = selected_hash.read().as_deref() == Some(item.hash.as_str());
                                         let thumb_url = media_url("thumbnails", &item.hash, "jpg");
@@ -1822,6 +2134,31 @@ pub fn HomeView(
                                                     }
                                                 }
                                                 p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
+                                            }
+                                        }
+                                        }
+                                        GridRow::Folder(folder) => {
+                                            let folder_key = folder.partial_path.clone();
+                                            rsx! {
+                                                FolderTile {
+                                                    key: "{folder_key}",
+                                                    folder,
+                                                    mode,
+                                                    media_epoch,
+                                                    folder_path,
+                                                    first_row,
+                                                }
+                                            }
+                                        }
+                                        GridRow::Up { parent_path } => {
+                                            let up_key = format!("up-{parent_path}");
+                                            rsx! {
+                                                UpTile {
+                                                    key: "{up_key}",
+                                                    parent_path,
+                                                    folder_path,
+                                                    first_row,
+                                                }
                                             }
                                         }
                                     }
@@ -2563,5 +2900,80 @@ mod tests {
         let items = map_images(&hub);
         assert!(!show_duration_row(&items[0])); // photo: no duration row
         assert!(show_duration_row(&items[1])); // video: duration row shown
+    }
+
+    #[test]
+    fn folder_stage_active_only_thumbnail_and_clips_when_on() {
+        // Task 3 note: ViewMode::Files joins this set when the
+        // variant lands (see `folder_stage_active` doc).
+        assert!(folder_stage_active(true, ViewMode::Thumbnail));
+        assert!(folder_stage_active(true, ViewMode::Clips));
+        assert!(!folder_stage_active(true, ViewMode::Filmstrip));
+        assert!(!folder_stage_active(false, ViewMode::Thumbnail));
+        assert!(!folder_stage_active(false, ViewMode::Clips));
+        assert!(!folder_stage_active(false, ViewMode::Filmstrip));
+    }
+
+    #[test]
+    fn breadcrumb_chips_cumulative_prefixes_and_root() {
+        assert!(breadcrumb_chips("").is_empty());
+        assert_eq!(
+            breadcrumb_chips("/sub"),
+            vec![("sub".to_string(), "/sub".to_string())]
+        );
+        assert_eq!(
+            breadcrumb_chips("/sub/inner"),
+            vec![
+                ("sub".to_string(), "/sub".to_string()),
+                ("inner".to_string(), "/sub/inner".to_string()),
+            ]
+        );
+        // Trailing/leading slashes and empty segments never chip.
+        assert_eq!(
+            breadcrumb_chips("/sub/"),
+            vec![("sub".to_string(), "/sub".to_string())]
+        );
+    }
+
+    #[test]
+    fn folder_path_toggle_off_clears_toggle_on_keeps() {
+        // Toggle-off clears the nav path wherever it points.
+        assert_eq!(folder_path_after_show_folders_toggle("/sub/inner", false), "");
+        assert_eq!(folder_path_after_show_folders_toggle("/sub", false), "");
+        assert_eq!(folder_path_after_show_folders_toggle("", false), "");
+        // Toggle-on keeps the current path unchanged.
+        assert_eq!(
+            folder_path_after_show_folders_toggle("/sub", true),
+            "/sub"
+        );
+        assert_eq!(folder_path_after_show_folders_toggle("", true), "");
+    }
+
+    #[test]
+    fn row_file_indices_excludes_folder_and_up_synthetics() {
+        let items = map_images(&sample_hub());
+        let folder = FolderItem {
+            name: "sub".to_string(),
+            partial_path: "/sub".to_string(),
+            count: 2,
+            total_duration: 0.0,
+            total_size: 0,
+            stars_avg: 0.5,
+            times_played_max: 0.0,
+            last_played_max: 0.0,
+            mtime_max: 0.0,
+            birthtime_min: 0.0,
+            preview_hashes: vec!["abc123".to_string()],
+        };
+        let rows = vec![
+            GridRow::Up {
+                parent_path: String::new(),
+            },
+            GridRow::Folder(folder),
+            GridRow::File(items[0].clone()),
+            GridRow::File(items[1].clone()),
+        ];
+        assert_eq!(row_file_indices(&rows), vec![items[0].index, items[1].index]);
+        assert!(row_file_indices(&[]).is_empty());
     }
 }

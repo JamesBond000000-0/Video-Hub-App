@@ -223,6 +223,7 @@ fn handle_event(
     mut resolution_range: Signal<crate::query::RangeState>,
     mut star_range: Signal<crate::query::RangeState>,
     mut connected_sources: Signal<std::collections::HashSet<i64>>,
+    mut folder_path: Signal<String>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -381,6 +382,12 @@ fn handle_event(
             // hub's photos (Task 2 render validation is the second
             // belt; this clear is the first).
             photo_viewer_open.set(None);
+            // Folder navigation path is hub-scoped too (Slice 8):
+            // a stale prefix from the previous hub would filter the
+            // new grid to an empty folder view. Cleared here on
+            // every hub open/create; also cleared when showFolders
+            // toggles off (home.rs toolbar handler).
+            folder_path.set(String::new());
             // Bump the payload version so any mounted Persons view
             // resets its two-click arms against the cleared index.
             let mut version = face_index_version.write();
@@ -570,6 +577,13 @@ fn initial_ranges() -> [crate::query::RangeState; 6] {
             right: 6.0,
         },
     ]
+}
+
+/// Initial `show_folders` Signal value from the startup settings:
+/// `buttonSettings.showFolders.toggled`, default false when
+/// absent/non-bool (Angular `settings-buttons.ts` default).
+fn initial_show_folders(settings: &Value) -> bool {
+    crate::settings::get_tag_toggle(settings, "showFolders", false)
 }
 
 /// Connected input-source numbers of a hub object for the
@@ -863,6 +877,17 @@ pub fn App() -> Element {
     // the PhotoViewer overlay renders from this Signal (cleared
     // on hub switch in `handle_event`, validated at render).
     let photo_viewer_open = use_signal(|| None::<usize>);
+    // Folder-view state (Phase 3 Slice 8, Task 2), App-owned:
+    // `folder_path` is the navigation prefix (`""` = root; cleared
+    // on hub open in the bridge arm above and when showFolders
+    // toggles off in the Home toolbar handler); `show_folders`
+    // initializes from the startup settings (default false) and
+    // persists back through the effect below (same shape as
+    // `sort_mode`).
+    let initial_show = initial_show_folders(&initial_settings);
+    let show_folders = use_signal(|| initial_show);
+    let last_show_folders_persisted = use_signal(|| initial_show);
+    let folder_path = use_signal(String::new);
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
     let face_download = use_signal(|| Value::Null);
@@ -953,6 +978,7 @@ pub fn App() -> Element {
                         resolution_range,
                         star_range,
                         connected_sources,
+                        folder_path,
                     );
                 }
             }
@@ -1025,6 +1051,46 @@ pub fn App() -> Element {
             }
             Err(error) => {
                 status_for_sort_effect.set(format!("sort setting not saved: {error}"));
+            }
+        }
+    });
+
+    // Show-folders persistence (Task 2 seam): any change to the
+    // `show_folders` Signal (the Home toolbar toggle is the only
+    // writer) is written to `buttonSettings.showFolders.toggled`
+    // through the guarded settings commit path. Same
+    // equality-guard shape as the sort effect above: startup
+    // (seeded == persisted) performs no write, and the mirrored
+    // settings Signal re-runs the effect as a no-op. The nav-path
+    // clear on toggle-off lives in the toolbar handler itself
+    // (home.rs `folder_path_after_show_folders_toggle`), so it
+    // applies immediately even if this save fails. Failure is a
+    // status note only.
+    let state_for_folders_save = state.clone();
+    let snapshot_for_folders_save = snapshot.clone();
+    let show_for_folders_effect = show_folders;
+    let mut last_folders_for_effect = last_show_folders_persisted;
+    let mut settings_for_folders_effect = settings;
+    let mut status_for_folders_effect = status_note;
+    use_effect(move || {
+        let show_now = *show_for_folders_effect.read();
+        if show_now == *last_folders_for_effect.read() {
+            return;
+        }
+        match save_settings_edit(
+            &snapshot_for_folders_save,
+            &state_for_folders_save.settings_file(),
+            |s| crate::settings::set_tag_toggle_value(s, "showFolders", show_now),
+        ) {
+            Ok(merged) => {
+                last_folders_for_effect.set(show_now);
+                if *settings_for_folders_effect.read() != merged {
+                    settings_for_folders_effect.set(merged);
+                }
+            }
+            Err(error) => {
+                status_for_folders_effect
+                    .set(format!("show folders setting not saved: {error}"));
             }
         }
     });
@@ -1431,6 +1497,16 @@ pub fn App() -> Element {
     let sort_opt_times_played =
         crate::settings::get_tag_toggle(&settings_now, "sortOptionTimesPlayed", false);
     let sort_opt_year = crate::settings::get_tag_toggle(&settings_now, "sortOptionYear", false);
+    // Folder-view preview randomization (Slice 8, Task 2):
+    // `buttonSettings.randomizeFoldersScreenshots.toggled`,
+    // default true (settings-buttons.ts). Read here in App (the
+    // settings Signal lives here) and passed to HomeView as a bool
+    // prop, like every other toggle above — HomeView never reads
+    // settings itself. The Settings-screen toggle row for this
+    // key arrives in Task 3; until then it is settings-file /
+    // persisted-value driven.
+    let randomize_folders_screenshots =
+        crate::settings::get_tag_toggle(&settings_now, "randomizeFoldersScreenshots", true);
     let root_style = if dark_now {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
     } else {
@@ -1921,6 +1997,9 @@ pub fn App() -> Element {
                                 sort_opt_time,
                                 sort_opt_times_played,
                                 sort_opt_year,
+                                folder_path,
+                                show_folders,
+                                randomize_folders_screenshots,
                             }
                             p { "status: {status_now}" }
                         }
@@ -2224,5 +2303,23 @@ mod tests {
         assert_eq!(photo_viewer_position(&images, 0), None);
         assert_eq!(photo_viewer_position(&images, 2), None);
         assert_eq!(photo_viewer_position(&images, 99), None);
+    }
+
+    #[test]
+    fn initial_show_folders_defaults_false_and_reads_settings() {
+        // Absent key (fresh settings) defaults false.
+        assert!(!initial_show_folders(&json!({})));
+        assert!(!initial_show_folders(&json!({ "buttonSettings": {} })));
+        // Persisted on/off round-trips.
+        assert!(initial_show_folders(
+            &json!({ "buttonSettings": { "showFolders": { "toggled": true } } })
+        ));
+        assert!(!initial_show_folders(
+            &json!({ "buttonSettings": { "showFolders": { "toggled": false } } })
+        ));
+        // Non-bool toggled values fall back to the default (false).
+        assert!(!initial_show_folders(
+            &json!({ "buttonSettings": { "showFolders": { "toggled": "yes" } } })
+        ));
     }
 }
