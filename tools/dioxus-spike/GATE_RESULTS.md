@@ -1282,3 +1282,56 @@ gerrardon.vha2` は存在せず（`Test-Path` でFalse）、スライス1〜5
 存在すればそちらを優先し、使用したパスとSHAをJSONLへ記録
 する）。指定動画フォルダ（`dioxus-spike-videos`）の一覧も前後で
 mp4ちょうど2件のまま不変だった。
+
+### Fix wave（round 1）再検証 — 上記FAIL記録をsupersedeする
+
+上記のTask 4最終run（`pass=false / corePass=false`）のFAIL記録は履歴として
+保持したまま、fix waveの修正コードで再実行した結果によりsupersedeする。
+最終runは修正後バイナリでのフル旅程＋P1〜P6プローブで
+`pass=true / corePass=true / guardOk=true`、プローブは
+`P1=PASS P2=PASS P3=PASS P4space=PASS P4enter=PASS P4esc=PASS P5=PASS P6=INFO-PERSISTS`
+（証跡は未コミットの `apps/vha-desktop/gate-regression/task14-out/` の
+最終行JSONL・スクリーンショット・`key-trace.log`、および中間runの
+`fixwave-run1.log` / `key-trace-run1.log`）。判定はコミット済みスクリプト
+`task14-shortcuts.ps1` のレグのみに基づき、初回検証時のミニプローブは
+荷重証拠として使用しない。
+
+修正内容（アプリ側）:
+
+- **P1（フォーカス保持）**: 画面変更時にrootコンテナへ再フォーカスする
+  effect（`onmounted`で保持したMountedDataへの`set_focus`、画面Signalの
+  変化時のみ発火）。検索欄フォーカス→Ctrl+Oで設定画面→クリックなしで
+  Ctrl+D（ダーク反転・永続化）とCtrl+O（Home復帰）が両方動作することを確認。
+- **P3/P4（capture）**: sectionローカルcaptureを廃止し、App所有の
+  `shortcut_capture` Signalをroot dispatcherが全ゲートより前に消費する
+  方式へ変更（純粋なmodifierキー（Ctrl/Meta/Shift/Alt単独）は消費しない。
+  Characterキーは既存のsettings commit経路でbindし、非Characterキー
+  （Space/Enter/Esc）はprevent_default＋stop_propagation付きでcancelする）。
+  P3はCtrl+Dで `d→toggleSettings` がbindしダークは不変、P4 Space/Enter/Escの
+  3レグともハイライト消去（青スコア156→0）＋後続文字キーinertを確認。
+- **P2（数字コード）**: 解決したコードへの`prevent_default`を追加し、
+  環境変数ゲート付きトレース（`VHA_KEY_TRACE`、root handlerの決定を1行ずつ
+  ファイルへ記録。既定ではinert）で配信を分離した。トレースでは
+  Ctrl+1/Ctrl+2/Ctrl+7を含む全数字コードがrootへ届き解決されていたため、
+  未発火の原因は配信ではなく表示側だった: Dioxus interpreterのstyle設定は
+  省略されたinlineプロパティを旧値から復元するため、「太字を外す」表現が
+  空文字列では無効でビュー切替ボタンが一度太字になると太字のまま残り、
+  captureチップの青背景も同様に消えなかった。home.rsのビュー/バッチボタンは
+  非アクティブ側で `font-weight: normal;` を明示し、settings.rsのチップは
+  両分岐でbackground/colorを明示するよう修正した（fork・vha-coreは無変更）。
+  スクリプト側もゲート不備を修正した（`p2` ゲートへ `ctrl7Ok` を含める、
+  ビュー切替ゲートをタイル幅ではなく太字一致のみで判定、ハードコードPASSの
+  ログ行を実結果表示へ、Ctrl+1/2/7を各3回以上試行するサイクルを追加）。
+  最終runではCtrl+2×3・Ctrl+1×6・Ctrl+7×3の試行がすべて太字の切り替わりで
+  確認でき、ズーム幅は544pxで安定した（Ctrl+3〜6はno-op腕で太字不変）。
+- **P5（フォーカス脱出）**: 初回検証ではFAILだったが、fix waveの再実行
+  （2回連続）ではスクリプトゲートPASSとなった。機構はroot-first captureへの
+  変更によるもので、見出しクリック時のフォーカスはtabindexを持つroot
+  コンテナ側へフォーカス修正され、キー押下がroot dispatcherのcapture消費に届く
+  （トレースに `capture=darkMode -> capture-consume` を確認、後続の `e` が
+  bindした）。初回runのFAIL記録は上記のとおり履歴として保持する。
+- **P6**: `INFO-PERSISTS` のまま変更なし（情報提供レグ）。
+
+単体テストは desktop 190 passed（+1: 純modifier判定）、workspace
+65 passed / 2 ignored で、警告は既存の2件のみ。原本SHA-256は検証前後とも
+不変（ハブ `2BBF4B…04B`、設定 `49386F…24F`、実行後に独立して再確認済み）。

@@ -30,9 +30,10 @@
 #      zoom side effects (element-rect scale compared).
 #   P3 capture leak: arm toggleSettings chip, Ctrl+D must bind
 #      (d->toggleSettings on disk) WITHOUT toggling dark mode.
-#   P4 editor Space/Enter: arm darkMode chip, press Space (then
-#      Enter): capture must end and NOT re-arm (chip highlight
-#      pixel + functional letter discriminator).
+#   P4 editor Space/Enter/Esc: arm darkMode chip, press Space
+#      (then Enter, then Esc control leg): capture must end and
+#      NOT re-arm (chip highlight pixel + functional letter
+#      discriminator).
 #   P5 focus-escape: arm darkMode chip, click the non-focusable
 #      section heading, press `e`: recorded whether the capture
 #      handler still sees it.
@@ -80,6 +81,12 @@ $WindowTitle  = 'Video Hub App 3'
 $ResultsJsonl = Join-Path $OutDir 'task14-shortcuts-results.jsonl'
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+# Env-gated dispatcher trace (fix wave P2 evidence): the app
+# appends one decision line per root keydown to this file when
+# VHA_KEY_TRACE is set; inherited by the launched process.
+$KeyTracePath = Join-Path $OutDir 'key-trace.log'
+if (Test-Path $KeyTracePath) { Remove-Item $KeyTracePath -Force }
+$env:VHA_KEY_TRACE = $KeyTracePath
 if ($ExactInput -match 'aniota') { throw "source dir must never be aniota: $ExactInput" }
 
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
@@ -766,8 +773,8 @@ function Ensure-SettingsScreen([string]$label) {
     return "${label}: SETTINGS-NOT-REACHED"
 }
 function Disarm-Capture([string]$action, [string]$label) {
-    # Click the chip (focus+arm) then Esc: the section handler
-    # clears capture on Esc without committing.
+    # Click the chip (focus+arm) then Esc: the root dispatcher's
+    # capture branch clears capture on Esc without committing.
     try {
         $null = Click-Chip $action
         Key-Press 0x1B
@@ -799,6 +806,7 @@ $probeP2 = 'FAIL-DEAD'
 $probeP3 = 'FAIL-DEAD'
 $probeP4Space = 'FAIL-DEAD'
 $probeP4Enter = 'FAIL-DEAD'
+$probeP4Esc = 'FAIL-DEAD'
 $probeP5 = 'FAIL-DEAD'
 $probeP6 = 'INFO-DEAD'
 $proc = $null
@@ -870,7 +878,7 @@ try {
     Start-Sleep -Milliseconds 1200
     $vmFilm = Get-ActiveViewMode
     $filmAttempts += "a1-searchclick-keybd: bold=$($vmFilm.Bold) maxTileW=$($vmFilm.MaxTileW)"
-    if (($vmFilm.MaxTileW -gt 500) -or ($vmFilm.Bold -eq 'film')) { $filmOk = $true }
+    if ($vmFilm.Bold -eq 'film') { $filmOk = $true }
     if (-not $filmOk) {
         try { Save-FullScreenshot (Shot 'task14-02a-ctrl2-attempt1-failed.png') } catch {}
         # Attempt 2: SendKeys chord from the same search focus.
@@ -879,7 +887,7 @@ try {
         Start-Sleep -Milliseconds 1200
         $vmFilm = Get-ActiveViewMode
         $filmAttempts += "a2-searchclick-sendkeys: bold=$($vmFilm.Bold) maxTileW=$($vmFilm.MaxTileW)"
-        if (($vmFilm.MaxTileW -gt 500) -or ($vmFilm.Bold -eq 'film')) { $filmOk = $true }
+        if ($vmFilm.Bold -eq 'film') { $filmOk = $true }
     }
     if (-not $filmOk) {
         # Attempt 3: mouse-click the thumbnail button, keybd Ctrl+2.
@@ -892,7 +900,7 @@ try {
         Start-Sleep -Milliseconds 1200
         $vmFilm = Get-ActiveViewMode
         $filmAttempts += "a3-thumbbtnclick-keybd: bold=$($vmFilm.Bold) maxTileW=$($vmFilm.MaxTileW)"
-        if (($vmFilm.MaxTileW -gt 500) -or ($vmFilm.Bold -eq 'film')) { $filmOk = $true }
+        if ($vmFilm.Bold -eq 'film') { $filmOk = $true }
     }
     $note += "ctrl2Attempts $($filmAttempts -join '; ') filmOk=$filmOk ratios=$($vmFilm.Ratios | ConvertTo-Json -Compress) widths=[$($vmFilm.Widths -join ',')]"
     try { Save-FullScreenshot (Shot 'task14-02-ctrl2-filmstrip.png') } catch {}
@@ -904,25 +912,66 @@ try {
     $note += "afterCtrl1 bold=$($vmThumb.Bold) ratios=$($vmThumb.Ratios | ConvertTo-Json -Compress) maxTileW=$($vmThumb.MaxTileW) widths=[$($vmThumb.Widths -join ',')]"
     try { Save-FullScreenshot (Shot 'task14-03-ctrl1-thumbnail.png') } catch {}
 
-    $thumbOk = ($vmThumb.MaxTileW -ge 100 -and $vmThumb.MaxTileW -le 400) -or ($vmThumb.Bold -eq 'thumb')
+    $thumbOk = ($vmThumb.Bold -eq 'thumb')
     # Positive control is the Ctrl+D leg below (letter chord from
     # search focus); if film failed in all attempts while the
     # control works, the digit-chord failure is app/webview-side.
     $gateView = if ($filmOk -and $thumbOk) { 'PASS' } else { 'FAIL' }
     Log-Gate 'view-switch-ctrl2-ctrl1' $gateView "ctrl2 attempts [$($filmAttempts -join '; ')] filmOk=$filmOk finalMaxTileW=$($vmFilm.MaxTileW) bold=$($vmFilm.Bold) | ctrl1 thumbnail: maxTileW=$($vmThumb.MaxTileW) bold=$($vmThumb.Bold) ok=$thumbOk (screenshots task14-02/03; run1 UIA-SetFocus attempt also failed, see report)"
 
-    # P2 extension: Ctrl+3..7 (3-6 resolve to no-op arms by
-    # design; 7 = showClips). Record rect-scale stability (zoom
-    # side effect would scale element rects) and the Ctrl+7 mode.
+    # Digit-chord repeatability (fix wave P2): two more full
+    # cycles so Ctrl+1/Ctrl+2/Ctrl+7 each have >=3 recorded
+    # attempts in this committed script (core leg above + these
+    # cycles + the series below), each checked by bold state.
+    $digitCycleNotes = @()
+    $digitRepeatOk = $true
+    for ($cyc = 1; $cyc -le 2; $cyc++) {
+        Chord-Press (Vk-ForChar '2')
+        Start-Sleep -Milliseconds 900
+        $vmC = Get-ActiveViewMode
+        $okCyc = ($vmC.Bold -eq 'film')
+        if (-not $okCyc) { $digitRepeatOk = $false }
+        $digitCycleNotes += "c$cyc-ctrl2 bold=$($vmC.Bold) ok=$okCyc"
+        Chord-Press (Vk-ForChar '1')
+        Start-Sleep -Milliseconds 900
+        $vmC = Get-ActiveViewMode
+        $okCyc = ($vmC.Bold -eq 'thumb')
+        if (-not $okCyc) { $digitRepeatOk = $false }
+        $digitCycleNotes += "c$cyc-ctrl1after2 bold=$($vmC.Bold) ok=$okCyc"
+        Chord-Press (Vk-ForChar '7')
+        Start-Sleep -Milliseconds 900
+        $vmC = Get-ActiveViewMode
+        $okCyc = ($vmC.Bold -eq 'clips')
+        if (-not $okCyc) { $digitRepeatOk = $false }
+        $digitCycleNotes += "c$cyc-ctrl7 bold=$($vmC.Bold) ok=$okCyc"
+        Chord-Press (Vk-ForChar '1')
+        Start-Sleep -Milliseconds 900
+        $vmC = Get-ActiveViewMode
+        $okCyc = ($vmC.Bold -eq 'thumb')
+        if (-not $okCyc) { $digitRepeatOk = $false }
+        $digitCycleNotes += "c$cyc-ctrl1after7 bold=$($vmC.Bold) ok=$okCyc"
+    }
+    $note += "digitCycles $($digitCycleNotes -join '; ') repeatOk=$digitRepeatOk"
+
+    # P2 extension: Ctrl+3..6 (resolve to no-op arms by design;
+    # bold must stay on thumb) then Ctrl+7 = showClips. Record
+    # rect-scale stability (zoom side effect would scale element
+    # rects) and the Ctrl+7 mode.
     $p2Notes = @()
-    foreach ($d in @('3', '4', '5', '6', '7')) {
+    $p2InertOk = $true
+    foreach ($d in @('3', '4', '5', '6')) {
         Chord-Press (Vk-ForChar $d)
         Start-Sleep -Milliseconds 800
         $vmNow = Get-ActiveViewMode
-        $p2Notes += "ctrl$d bold=$($vmNow.Bold) maxTileW=$($vmNow.MaxTileW)"
+        $inertNow = ($vmNow.Bold -eq 'thumb')
+        if (-not $inertNow) { $p2InertOk = $false }
+        $p2Notes += "ctrl$d bold=$($vmNow.Bold) inertOk=$inertNow maxTileW=$($vmNow.MaxTileW)"
     }
+    Chord-Press (Vk-ForChar '7')
+    Start-Sleep -Milliseconds 900
     $vmClips = Get-ActiveViewMode
     $ctrl7Ok = ($vmClips.Bold -eq 'clips')
+    $p2Notes += "ctrl7 bold=$($vmClips.Bold) clipsOk=$ctrl7Ok"
     [void][Win32T14]::SetForegroundWindow($script:Hwnd)
     Start-Sleep -Milliseconds 400
     try { Save-FullScreenshot (Shot 'task14-04-ctrl7-clips.png') } catch {}
@@ -933,10 +982,12 @@ try {
     if ($null -ne $se1) { $r1 = $se1.Current.BoundingRectangle; $searchRectAfter = [int]$r1.Width }
     $scaleStable = ($null -ne $searchRectBefore -and $null -ne $searchRectAfter -and [Math]::Abs($searchRectAfter - $searchRectBefore) -le 3)
     $note += "p2series $($p2Notes -join '; ') searchWidthAfter=$searchRectAfter scaleStable=$scaleStable ctrl7Bold=$($vmClips.Bold)"
-    # P2 final verdict after the Ctrl+0 leg below.
-    $script:P2SeriesOk = $scaleStable -and $filmOk -and $thumbOk
+    # P2 final verdict after the Ctrl+0 leg below. Includes the
+    # Ctrl+7 term (fix wave): the pre-fix gate excluded it.
+    $script:P2SeriesOk = $scaleStable -and $filmOk -and $thumbOk -and $ctrl7Ok -and $digitRepeatOk -and $p2InertOk
     $script:P2Ctrl7Ok = $ctrl7Ok
-    Log-Step 'p2-view-chords' 'PASS' "Ctrl+3..6 inert-by-design (no-op arms), Ctrl+7 bold=$($vmClips.Bold) clipsOk=$ctrl7Ok, search width $($searchRectBefore)->$searchRectAfter stable=$scaleStable"
+    $p2ChordsResult = if ($ctrl7Ok -and $scaleStable -and $digitRepeatOk -and $p2InertOk) { 'PASS' } else { 'FAIL' }
+    Log-Step 'p2-view-chords' $p2ChordsResult "Ctrl+3..6 inert-by-design (no-op arms, bold stays thumb: $p2InertOk), Ctrl+7 bold=$($vmClips.Bold) clipsOk=$ctrl7Ok, digitCyclesOk=$digitRepeatOk (attempts in digitCycles note), search width $($searchRectBefore)->$searchRectAfter stable=$scaleStable"
 
     # ================= Core Ctrl+D dark flip =================
     $darkBefore = Get-DarkToggle
@@ -1179,14 +1230,15 @@ try {
         } catch { $note += "p5 error-restore failed: $_" }
     }
 
-    # ================= P4: Space / Enter re-arm probes =================
-    foreach ($leg in @('space', 'enter')) {
-        $gateName = if ($leg -eq 'space') { 'p4-space-rearm' } else { 'p4-enter-rearm' }
+    # ================= P4: Space / Enter / Esc re-arm probes =================
+    foreach ($leg in @('space', 'enter', 'esc')) {
+        $gateName = "p4-$leg-rearm"
+        $legLabel = if ($leg -eq 'space') { 'Space' } elseif ($leg -eq 'enter') { 'Enter' } else { 'Esc' }
         try {
             $note += Ensure-Binding 'darkMode' 'd' "p4-$leg-pre"
             $armHowL = Click-Chip 'darkMode'
             $blueBefore = Get-ChipBlueScore 'darkMode'
-            if ($leg -eq 'space') { Key-Press 0x20 } else { Key-Press 0x0D }
+            if ($leg -eq 'space') { Key-Press 0x20 } elseif ($leg -eq 'enter') { Key-Press 0x0D } else { Key-Press 0x1B }
             Start-Sleep -Milliseconds 1100
             $blueAfter = Get-ChipBlueScore 'darkMode'
             $focusAfterLeg = Get-FocusedElementName
@@ -1201,13 +1253,13 @@ try {
             $boundViaLetter = ($keysAfterLeg.Count -eq 1 -and $keysAfterLeg[0] -eq 'e')
             $reArmed = ($blueAfter -gt 60) -or $boundViaLetter
             $res = if ($reArmed) { 'FAIL' } else { 'PASS' }
-            if ($leg -eq 'space') { $probeP4Space = $res } else { $probeP4Enter = $res }
-            Log-Gate $gateName $res "armed darkMode blueBefore=$blueBefore; pressed $(if($leg -eq 'space'){'Space'}else{'Enter'}): blueAfter=$blueAfter (>60 = still/re-armed highlight) focus=[$focusAfterLeg]; letter discriminator e: darkKeys=[$($keysAfterLeg -join ',')] boundViaLetter=$boundViaLetter"
+            if ($leg -eq 'space') { $probeP4Space = $res } elseif ($leg -eq 'enter') { $probeP4Enter = $res } else { $probeP4Esc = $res }
+            Log-Gate $gateName $res "armed darkMode blueBefore=$blueBefore; pressed $legLabel`: blueAfter=$blueAfter (>60 = still/re-armed highlight) focus=[$focusAfterLeg]; letter discriminator e: darkKeys=[$($keysAfterLeg -join ',')] boundViaLetter=$boundViaLetter"
             $null = Dump-UIA ("p4-" + $leg + "-after")
             $note += Disarm-Capture 'darkMode' "p4-$leg-cleanup"
             $note += Ensure-Binding 'darkMode' 'd' "p4-$leg-restore"
         } catch {
-            if ($leg -eq 'space') { $probeP4Space = 'FAIL' } else { $probeP4Enter = 'FAIL' }
+            if ($leg -eq 'space') { $probeP4Space = 'FAIL' } elseif ($leg -eq 'enter') { $probeP4Enter = 'FAIL' } else { $probeP4Esc = 'FAIL' }
             Log-Gate $gateName 'FAIL' "exception during P4-$leg`: $_"
             $note += "p4-$leg exception: $_"
             try {
@@ -1346,7 +1398,7 @@ $entry = [ordered]@{
     pass = $pass
     corePass = $corePass
     gates = ($gateResults -join '; ')
-    probes = "P1=$probeP1 P2=$probeP2 P3=$probeP3 P4space=$probeP4Space P4enter=$probeP4Enter P5=$probeP5 P6=$probeP6"
+    probes = "P1=$probeP1 P2=$probeP2 P3=$probeP3 P4space=$probeP4Space P4enter=$probeP4Enter P4esc=$probeP4Esc P5=$probeP5 P6=$probeP6"
     guardOk = $guardOk
     notes = ($note -join '; ')
 }
@@ -1354,7 +1406,7 @@ $line = $entry | ConvertTo-Json -Compress
 Add-Content -Path $ResultsJsonl -Value $line -Encoding UTF8
 Write-Output $line
 Write-Output "SUMMARY pass=$pass corePass=$corePass guardOk=$guardOk"
-Write-Output "PROBES P1=$probeP1 P2=$probeP2 P3=$probeP3 P4space=$probeP4Space P4enter=$probeP4Enter P5=$probeP5 P6=$probeP6"
+Write-Output "PROBES P1=$probeP1 P2=$probeP2 P3=$probeP3 P4space=$probeP4Space P4enter=$probeP4Enter P4esc=$probeP4Esc P5=$probeP5 P6=$probeP6"
 Write-Output "GATES:"
 foreach ($g in $gateResults) { Write-Output "  $g" }
 if ($pass) { exit 0 } else { exit 1 }
