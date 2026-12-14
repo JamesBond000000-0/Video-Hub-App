@@ -10,12 +10,15 @@
 //! [`settings_dir`] so the sidecar can never drift to a different
 //! directory than `settings.json`.
 //!
-//! Load is total-or-nothing: a missing file, corrupt JSON, missing
-//! fields, wrong types, or a non-positive size all yield `None`
-//! (launch then uses the fork defaults, no overrides). Save is a
-//! temp-file + rename in the same directory (the core `storage`
-//! style, implemented locally — the sidecar is shell-owned and must
-//! not grow core surface for it).
+//! Load is total-or-nothing on the legacy fields: a missing file,
+//! corrupt JSON, missing/wrong-typed legacy fields, or a
+//! non-positive size all yield `None` (launch then uses the fork
+//! defaults, no overrides). The fix-wave fields (`outer_*`,
+//! `frame_*`, `menu_height`, `scale_factor`) are optional with
+//! legacy defaults — see [`load`]. Save is a temp-file + rename
+//! in the same directory (the core `storage` style, implemented
+//! locally — the sidecar is shell-owned and must not grow core
+//! surface for it).
 
 use std::ffi::OsString;
 use std::io;
@@ -29,24 +32,50 @@ pub(crate) const WINDOW_STATE_FILE: &str = "window-state.json";
 /// Persisted window geometry, in physical pixels (the units tao's
 /// `outer_position`/`inner_size` and the `WindowBuilder` Physical
 /// setters use).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Two coordinate families, because the fork's restore path loses
+/// geometry between creation and mount (Phase 4 fix wave — see
+/// [`capture`]/[`builder_inner_size`]): `x`/`y` + `outer_width`/
+/// `outer_height` are the canonical OUTER rect (what the user saw,
+/// `GetWindowRect` space); `width`/`height` are the inner (client)
+/// size. `frame_width`/`frame_height` is the creation-time frame
+/// delta tao's `AdjustWindowRectEx` adds around a requested inner
+/// size (outer − inner − menubar height at capture); `menu_height`
+/// is the menubar height the fork's default menu costs the client
+/// AFTER creation; `scale_factor` is the capture DPI scale (0.0 =
+/// unknown, legacy sidecars).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowStateData {
     pub width: u32,
     pub height: u32,
     pub x: i32,
     pub y: i32,
     pub maximized: bool,
+    pub outer_width: u32,
+    pub outer_height: u32,
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub menu_height: u32,
+    pub scale_factor: f64,
 }
 
-/// One visible monitor's rectangle in the same physical desktop
-/// coordinate space as [`WindowStateData`] (origins may be negative
-/// for monitors left of / above the primary).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One visible monitor in the same physical desktop coordinate
+/// space as [`WindowStateData`] (origins may be negative for
+/// monitors left of / above the primary): the full monitor rect
+/// (`rcMonitor`, x/y/width/height) plus the work area (`rcWork`,
+/// work_x/work_y/work_width/work_height — the monitor minus
+/// taskbar bands) and the effective scale factor (DPI/96).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MonitorRect {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_width: u32,
+    pub work_height: u32,
+    pub scale: f64,
 }
 
 /// The settings directory: `PORTABLE_EXECUTABLE_DIR` when set, else
@@ -74,9 +103,24 @@ pub(crate) fn sidecar_path() -> Option<PathBuf> {
 }
 
 /// Load and validate the sidecar at `path`. Missing file, unreadable
-/// file, corrupt JSON, missing/wrong-typed fields, or a zero size
-/// all return `None`.
+/// file, corrupt JSON, missing/wrong-typed legacy fields, or a zero
+/// size all return `None`.
+///
+/// Compat: sidecars written before the fix wave carry only
+/// `width`/`height`/`x`/`y`/`maximized`. They load with the outer
+/// rect defaulting to the inner size and a zero frame delta, which
+/// reproduces the legacy restore derivation (builder inner = the
+/// stored inner size) for that first restore; the next capture
+/// writes the full v2 fields. New fields, when present, must be
+/// well-typed (and outer sizes positive) or the load is `None`.
 pub(crate) fn load(path: &Path) -> Option<WindowStateData> {
+    fn u32_field(object: &serde_json::Map<String, Value>, key: &str) -> Option<Option<u32>> {
+        match object.get(key) {
+            None => Some(None),
+            Some(value) => u32::try_from(value.as_u64()?).ok().map(Some),
+        }
+    }
+
     let bytes = std::fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let object = value.as_object()?;
@@ -87,12 +131,30 @@ pub(crate) fn load(path: &Path) -> Option<WindowStateData> {
     let x = i32::try_from(object.get("x")?.as_i64()?).ok()?;
     let y = i32::try_from(object.get("y")?.as_i64()?).ok()?;
     let maximized = object.get("maximized")?.as_bool()?;
+    let outer_width = u32_field(object, "outer_width")?.unwrap_or(width);
+    let outer_height = u32_field(object, "outer_height")?.unwrap_or(height);
+    if outer_width == 0 || outer_height == 0 {
+        return None;
+    }
+    let frame_width = u32_field(object, "frame_width")?.unwrap_or(0);
+    let frame_height = u32_field(object, "frame_height")?.unwrap_or(0);
+    let menu_height = u32_field(object, "menu_height")?.unwrap_or(0);
+    let scale_factor = match object.get("scale_factor") {
+        None => 0.0,
+        Some(value) => value.as_f64()?,
+    };
     Some(WindowStateData {
         width,
         height,
         x,
         y,
         maximized,
+        outer_width,
+        outer_height,
+        frame_width,
+        frame_height,
+        menu_height,
+        scale_factor,
     })
 }
 
@@ -117,6 +179,12 @@ pub(crate) fn save(path: &Path, data: &WindowStateData) -> io::Result<()> {
         "x": data.x,
         "y": data.y,
         "maximized": data.maximized,
+        "outer_width": data.outer_width,
+        "outer_height": data.outer_height,
+        "frame_width": data.frame_width,
+        "frame_height": data.frame_height,
+        "menu_height": data.menu_height,
+        "scale_factor": data.scale_factor,
     });
     let bytes = serde_json::to_vec(&payload)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
@@ -137,12 +205,16 @@ pub(crate) fn save(path: &Path, data: &WindowStateData) -> io::Result<()> {
     }
 }
 
-/// Clamp `data`'s position so the window is fully visible on a
-/// monitor it intersects (first intersecting monitor wins). If the
-/// rect intersects no monitor (e.g. saved on a since-removed
+/// Clamp `data`'s position so the window's OUTER rect is fully
+/// inside a monitor's WORK area (`rcWork` — the monitor minus
+/// taskbar bands; first intersecting monitor wins). Clamping the
+/// outer rect against the work area (rather than the inner/client
+/// rect against `rcMonitor`, the pre-fix behavior) keeps the whole
+/// frame visible and on-screen above the taskbar. If the outer
+/// rect intersects no work area (e.g. saved on a since-removed
 /// monitor), the saved position is dropped — reset to the first
-/// monitor's origin — while size and maximized survive. With no
-/// monitor information at all (`monitors` empty, non-Windows
+/// monitor's work origin — while sizes and maximized survive. With
+/// no monitor information at all (`monitors` empty, non-Windows
 /// launch path) the data is returned unchanged: visibility cannot
 /// be judged, so a possibly-good position is not discarded.
 pub(crate) fn clamp_to_visible(
@@ -154,32 +226,75 @@ pub(crate) fn clamp_to_visible(
     };
     // i64 throughout: x/y are i32 and width/height add up to u32
     // range, so a right/bottom edge can exceed i32.
-    let right = i64::from(data.x) + i64::from(data.width);
-    let bottom = i64::from(data.y) + i64::from(data.height);
+    let right = i64::from(data.x) + i64::from(data.outer_width);
+    let bottom = i64::from(data.y) + i64::from(data.outer_height);
     for monitor in monitors {
-        let monitor_right = i64::from(monitor.x) + i64::from(monitor.width);
-        let monitor_bottom = i64::from(monitor.y) + i64::from(monitor.height);
-        let intersects = i64::from(data.x) < monitor_right
-            && right > i64::from(monitor.x)
-            && i64::from(data.y) < monitor_bottom
-            && bottom > i64::from(monitor.y);
+        let work_right = i64::from(monitor.work_x) + i64::from(monitor.work_width);
+        let work_bottom = i64::from(monitor.work_y) + i64::from(monitor.work_height);
+        let intersects = i64::from(data.x) < work_right
+            && right > i64::from(monitor.work_x)
+            && i64::from(data.y) < work_bottom
+            && bottom > i64::from(monitor.work_y);
         if intersects {
-            // Clamp into the monitor; a window larger than the
-            // monitor pins its top-left to the monitor origin.
-            let max_x = (monitor_right - i64::from(data.width)).max(i64::from(monitor.x));
-            let max_y = (monitor_bottom - i64::from(data.height)).max(i64::from(monitor.y));
+            // Clamp into the work area; a window larger than the
+            // work area pins its top-left to the work origin.
+            let max_x = (work_right - i64::from(data.outer_width)).max(i64::from(monitor.work_x));
+            let max_y =
+                (work_bottom - i64::from(data.outer_height)).max(i64::from(monitor.work_y));
             return WindowStateData {
-                x: i64::from(data.x).clamp(i64::from(monitor.x), max_x) as i32,
-                y: i64::from(data.y).clamp(i64::from(monitor.y), max_y) as i32,
+                x: i64::from(data.x).clamp(i64::from(monitor.work_x), max_x) as i32,
+                y: i64::from(data.y).clamp(i64::from(monitor.work_y), max_y) as i32,
                 ..data
             };
         }
     }
     WindowStateData {
-        x: first.x,
-        y: first.y,
+        x: first.work_x,
+        y: first.work_y,
         ..data
     }
+}
+
+/// The inner size to request from the tao WindowBuilder so the
+/// created window lands on the saved OUTER rect.
+///
+/// Why this is not simply the saved inner size: tao creation
+/// sizes the window as `requested_inner + frame` (its
+/// `AdjustWindowRectEx` frame delta, measured at capture as
+/// `frame_width`/`frame_height`), and afterwards the fork
+/// attaches its default menubar, which shrinks the client area
+/// by the menu height while leaving the outer rect untouched.
+/// Requesting `outer − frame` therefore reproduces both the
+/// outer rect (creation adds the frame back) and the client
+/// (menu loss is inside the captured outer−inner delta, already
+/// excluded from `frame`). The frame delta is rescaled from the
+/// capture scale to the target monitor's scale when both are
+/// known. Legacy sidecars (frame 0, outer = inner) reduce to the
+/// pre-fix derivation.
+pub(crate) fn builder_inner_size(data: &WindowStateData, monitors: &[MonitorRect]) -> (u32, u32) {
+    // Target monitor: the one whose work area contains the
+    // (already clamped) origin; else the first; else unknown.
+    let target_scale = monitors
+        .iter()
+        .find(|m| {
+            data.x >= m.work_x
+                && data.y >= m.work_y
+                && i64::from(data.x) < i64::from(m.work_x) + i64::from(m.work_width)
+                && i64::from(data.y) < i64::from(m.work_y) + i64::from(m.work_height)
+        })
+        .or_else(|| monitors.first())
+        .map(|m| m.scale)
+        .unwrap_or(data.scale_factor);
+    let rescale = |frame: u32| -> u32 {
+        if data.scale_factor > 0.0 && target_scale > 0.0 {
+            (f64::from(frame) * target_scale / data.scale_factor).round() as u32
+        } else {
+            frame
+        }
+    };
+    let inner_width = data.outer_width.saturating_sub(rescale(data.frame_width));
+    let inner_height = data.outer_height.saturating_sub(rescale(data.frame_height));
+    (inner_width.max(1), inner_height.max(1))
 }
 
 /// Rectangles of all currently visible monitors.
@@ -203,16 +318,37 @@ pub(crate) fn visible_monitors() -> Vec<MonitorRect> {
         _rect: *mut RECT,
         list: LPARAM,
     ) -> BOOL {
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
         let monitors = &mut *(list as *mut Vec<MonitorRect>);
         let mut info: MONITORINFOEXW = std::mem::zeroed();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0 {
             let rect = info.monitorInfo.rcMonitor;
+            let work = info.monitorInfo.rcWork;
+            let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+            let scale = if GetDpiForMonitor(
+                monitor,
+                MDT_EFFECTIVE_DPI,
+                &mut dpi_x,
+                &mut dpi_y,
+            ) == 0
+                && dpi_x > 0
+            {
+                f64::from(dpi_x) / 96.0
+            } else {
+                1.0
+            };
             monitors.push(MonitorRect {
                 x: rect.left,
                 y: rect.top,
                 width: (rect.right - rect.left).max(0) as u32,
                 height: (rect.bottom - rect.top).max(0) as u32,
+                work_x: work.left,
+                work_y: work.top,
+                work_width: (work.right - work.left).max(0) as u32,
+                work_height: (work.bottom - work.top).max(0) as u32,
+                scale,
             });
         }
         1 // TRUE: keep enumerating.
@@ -235,24 +371,162 @@ pub(crate) fn visible_monitors() -> Vec<MonitorRect> {
     Vec::new()
 }
 
-/// Capture the current geometry from a tao window handle
-/// (`outer_position`/`inner_size`/`is_maximized`). `None` when the
-/// platform cannot report an outer position.
+/// Env-gated window-geometry trace (fix wave, Phase 4 leg (d)
+/// investigation): when `VHA_WINDOW_TRACE` names a file, geometry
+/// snapshots at the builder-request / mount / settled /
+/// capture-close stages append one line each there. Same OnceLock
+/// pattern as `VHA_KEY_TRACE` in app.rs; inert when unset.
+static WINDOW_TRACE_PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+pub(crate) fn window_trace_enabled() -> bool {
+    WINDOW_TRACE_PATH
+        .get_or_init(|| {
+            std::env::var("VHA_WINDOW_TRACE")
+                .ok()
+                .filter(|value| !value.is_empty())
+        })
+        .is_some()
+}
+
+fn trace_line(line: String) {
+    let path = WINDOW_TRACE_PATH.get_or_init(|| {
+        std::env::var("VHA_WINDOW_TRACE")
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+    if let Some(path) = path {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+/// Whether the window currently carries an HMENU and, if so, the
+/// menu bar height in physical pixels (`SM_CYMENU` for this
+/// process's DPI). Windows only; elsewhere `(false, 0)`.
+#[cfg(windows)]
+pub(crate) fn menu_height_of(window: &dioxus::desktop::tao::window::Window) -> (bool, u32) {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetMenu, GetSystemMetrics, SM_CYMENU};
+
+    // tao's WindowExtWindows::hwnd returns the raw handle as isize;
+    // windows-sys HWND is a *mut c_void alias.
+    let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    unsafe {
+        if GetMenu(hwnd).is_null() {
+            (false, 0)
+        } else {
+            (true, GetSystemMetrics(SM_CYMENU).max(0) as u32)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn menu_height_of(_window: &dioxus::desktop::tao::window::Window) -> (bool, u32) {
+    (false, 0)
+}
+
+fn monitors_trace(monitors: &[MonitorRect]) -> String {
+    monitors
+        .iter()
+        .map(|m| {
+            format!(
+                "[mon {}x{}@{},{} work {}x{}@{},{} scale {}]",
+                m.width, m.height, m.x, m.y, m.work_width, m.work_height, m.work_x, m.work_y,
+                m.scale
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Log one live-window geometry snapshot (`stage` = mount /
+/// settled / capture-close). No-op when the trace env is unset.
+pub(crate) fn trace_window_stage(stage: &str, window: &dioxus::desktop::tao::window::Window) {
+    if !window_trace_enabled() {
+        return;
+    }
+    let pos = window
+        .outer_position()
+        .map(|p| format!("{},{}", p.x, p.y))
+        .unwrap_or_else(|_| "ERR".to_string());
+    let outer = window.outer_size();
+    let inner = window.inner_size();
+    let (menu_present, menu_height) = menu_height_of(window);
+    trace_line(format!(
+        "stage={stage} outer_pos={pos} outer={}x{} inner={}x{} scale={} maximized={} menuPresent={menu_present} menuHeight={menu_height} monitors={}",
+        outer.width,
+        outer.height,
+        inner.width,
+        inner.height,
+        window.scale_factor(),
+        window.is_maximized(),
+        monitors_trace(&visible_monitors())
+    ));
+}
+
+/// Log the launch-time restore decision in `main`: the clamped
+/// saved state, the monitors it was clamped against, and the inner
+/// size handed to the WindowBuilder. No-op when unset.
+pub(crate) fn trace_builder_request(
+    clamped: &WindowStateData,
+    monitors: &[MonitorRect],
+    builder_inner: (u32, u32),
+) {
+    if !window_trace_enabled() {
+        return;
+    }
+    trace_line(format!(
+        "stage=builder-request saved={clamped:?} builderInner={}x{} monitors={}",
+        builder_inner.0,
+        builder_inner.1,
+        monitors_trace(monitors)
+    ));
+}
+
+/// Capture the current geometry from a tao window handle:
+/// outer position/size, inner size, scale factor, maximized
+/// state, and the menubar cost. The frame delta decomposes the
+/// observed outer−inner gap into the part tao's creation adds
+/// (`AdjustWindowRectEx`, reproduced at restore) and the part
+/// the fork's post-creation menubar attach removes from the
+/// client (`menu_height`, measured live via `GetMenu` +
+/// `SM_CYMENU` — not a hardcoded constant: it scales with DPI
+/// and is 0 when no menu is attached). `None` when the platform
+/// cannot report an outer position.
 pub(crate) fn capture(window: &dioxus::desktop::tao::window::Window) -> Option<WindowStateData> {
     let position = window.outer_position().ok()?;
-    let size = window.inner_size();
+    let inner = window.inner_size();
+    let outer = window.outer_size();
+    let (menu_present, menu_height) = menu_height_of(window);
+    let menu_height = if menu_present { menu_height } else { 0 };
     Some(WindowStateData {
-        width: size.width,
-        height: size.height,
+        width: inner.width,
+        height: inner.height,
         x: position.x,
         y: position.y,
         maximized: window.is_maximized(),
+        outer_width: outer.width,
+        outer_height: outer.height,
+        frame_width: outer.width.saturating_sub(inner.width),
+        frame_height: outer
+            .height
+            .saturating_sub(inner.height)
+            .saturating_sub(menu_height),
+        menu_height,
+        scale_factor: window.scale_factor(),
     })
 }
 
 /// Capture `window`'s geometry and persist it to the sidecar in
 /// the settings directory.
 pub(crate) fn save_from_window(window: &dioxus::desktop::tao::window::Window) -> io::Result<()> {
+    trace_window_stage("capture-close", window);
     let data = capture(window).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::Unsupported,
@@ -271,8 +545,8 @@ pub(crate) fn save_from_window(window: &dioxus::desktop::tao::window::Window) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        clamp_to_visible, load, save, settings_dir_from, MonitorRect, WindowStateData,
-        WINDOW_STATE_FILE,
+        builder_inner_size, clamp_to_visible, load, save, settings_dir_from, MonitorRect,
+        WindowStateData, WINDOW_STATE_FILE,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -287,17 +561,62 @@ mod tests {
     }
 
     fn sample() -> WindowStateData {
+        // Outer = inner + frame(18x47) + menu(0x25), as capture()
+        // decomposes a live window at scale 1.25.
         WindowStateData {
             width: 800,
             height: 600,
             x: 100,
             y: 50,
             maximized: false,
+            outer_width: 818,
+            outer_height: 672,
+            frame_width: 18,
+            frame_height: 47,
+            menu_height: 25,
+            scale_factor: 1.25,
         }
     }
 
     fn monitor(x: i32, y: i32, width: u32, height: u32) -> MonitorRect {
-        MonitorRect { x, y, width, height }
+        // Work area defaults to the full monitor rect (no taskbar);
+        // clamp tests that exercise rcWork build their rects with
+        // `monitor_with_work` instead.
+        MonitorRect {
+            x,
+            y,
+            width,
+            height,
+            work_x: x,
+            work_y: y,
+            work_width: width,
+            work_height: height,
+            scale: 1.0,
+        }
+    }
+
+    fn monitor_with_work(
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        work_x: i32,
+        work_y: i32,
+        work_width: u32,
+        work_height: u32,
+        scale: f64,
+    ) -> MonitorRect {
+        MonitorRect {
+            x,
+            y,
+            width,
+            height,
+            work_x,
+            work_y,
+            work_width,
+            work_height,
+            scale,
+        }
     }
 
     #[test]
@@ -377,6 +696,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load(&path), None);
+        // A present-but-wrong-typed v2 field also fails the load.
+        std::fs::write(
+            &path,
+            br#"{"width":800,"height":600,"x":0,"y":0,"maximized":false,"outer_width":"818"}"#,
+        )
+        .unwrap();
+        assert_eq!(load(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_legacy_sidecar_without_v2_fields_loads_with_defaults() {
+        // Pre-fix sidecar (five fields only): outer defaults to the
+        // inner size, frame/menu default to 0, scale unknown — the
+        // legacy restore derivation for its first restore.
+        let dir = temp_dir("legacy");
+        let path = dir.join(WINDOW_STATE_FILE);
+        std::fs::write(
+            &path,
+            br#"{"width":1262,"height":728,"x":140,"y":100,"maximized":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load(&path),
+            Some(WindowStateData {
+                width: 1262,
+                height: 728,
+                x: 140,
+                y: 100,
+                maximized: false,
+                outer_width: 1262,
+                outer_height: 728,
+                frame_width: 0,
+                frame_height: 0,
+                menu_height: 0,
+                scale_factor: 0.0,
+            })
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -408,8 +765,9 @@ mod tests {
 
     #[test]
     fn clamp_partially_offscreen_right_bottom_pulls_into_monitor() {
-        // 1500+800 > 1920 and 900+600 > 1080: clamped to the
-        // bottom-right corner, fully visible.
+        // Outer 818x672 at 1500,900: right/bottom edges exceed the
+        // 1920x1080 work area; clamped on OUTER dims to
+        // (1920-818, 1080-672), fully visible.
         let data = WindowStateData {
             x: 1500,
             y: 900,
@@ -417,8 +775,23 @@ mod tests {
         };
         let monitors = [monitor(0, 0, 1920, 1080)];
         let clamped = clamp_to_visible(data, &monitors);
-        assert_eq!((clamped.x, clamped.y), (1120, 480));
+        assert_eq!((clamped.x, clamped.y), (1102, 408));
+        assert_eq!((clamped.outer_width, clamped.outer_height), (818, 672));
         assert_eq!((clamped.width, clamped.height), (800, 600));
+    }
+
+    #[test]
+    fn clamp_uses_outer_dims_against_work_area_not_monitor() {
+        // Taskbar eats the bottom 60px: work height 1020 of a
+        // 1080 monitor. Outer bottom at 400+672=1072 fits the
+        // MONITOR (1080) but not the work area (1020), and the
+        // inner bottom (400+600=1000) would fit both — only
+        // outer-vs-rcWork clamping moves this window (to
+        // y=1020-672=348).
+        let data = WindowStateData { y: 400, ..sample() };
+        let monitors = [monitor_with_work(0, 0, 1920, 1080, 0, 0, 1920, 1020, 1.25)];
+        let clamped = clamp_to_visible(data, &monitors);
+        assert_eq!((clamped.x, clamped.y), (100, 348));
     }
 
     #[test]
@@ -445,6 +818,7 @@ mod tests {
         let monitors = [monitor(0, 0, 1920, 1080)];
         let clamped = clamp_to_visible(data, &monitors);
         assert_eq!((clamped.x, clamped.y), (0, 0));
+        assert_eq!((clamped.outer_width, clamped.outer_height), (818, 672));
         assert_eq!((clamped.width, clamped.height), (800, 600));
         assert!(clamped.maximized);
     }
@@ -475,11 +849,11 @@ mod tests {
     #[test]
     fn clamp_window_larger_than_monitor_clamps_top_left_to_origin() {
         let data = WindowStateData {
-            width: 3000,
-            height: 2000,
+            outer_width: 3000,
+            outer_height: 2000,
             x: 100,
             y: 100,
-            maximized: false,
+            ..sample()
         };
         let monitors = [monitor(0, 0, 1920, 1080)];
         let clamped = clamp_to_visible(data, &monitors);
@@ -490,6 +864,69 @@ mod tests {
     fn clamp_with_no_monitor_information_keeps_data() {
         let data = sample();
         assert_eq!(clamp_to_visible(data, &[]), data);
+    }
+
+    #[test]
+    fn builder_inner_size_same_scale_recovers_outer_and_client() {
+        // Task21 leg (d) geometry at scale 1.25: captured outer
+        // 1280x800, inner 1262x728, frame 18x47, menu 25. The
+        // builder must be asked for outer-frame = 1262x753:
+        // creation adds the frame back (outer 1280x800), the
+        // post-creation menubar takes its 25px from the client
+        // (1262x728) — both canonical rects reproduced.
+        let data = WindowStateData {
+            width: 1262,
+            height: 728,
+            outer_width: 1280,
+            outer_height: 800,
+            frame_width: 18,
+            frame_height: 47,
+            ..sample()
+        };
+        let monitors = [monitor_with_work(0, 0, 1920, 1080, 0, 0, 1920, 1020, 1.25)];
+        assert_eq!(builder_inner_size(&data, &monitors), (1262, 753));
+        // Sample geometry: 818x672 - 18x47 = 800x625 (client 600 +
+        // menu 25 the builder must pre-pay).
+        assert_eq!(builder_inner_size(&sample(), &monitors), (800, 625));
+    }
+
+    #[test]
+    fn builder_inner_size_legacy_sidecar_reduces_to_stored_inner() {
+        // No frame captured (legacy defaults): builder gets the
+        // stored inner size, the pre-fix derivation.
+        let data = WindowStateData {
+            width: 1262,
+            height: 728,
+            outer_width: 1262,
+            outer_height: 728,
+            frame_width: 0,
+            frame_height: 0,
+            menu_height: 0,
+            scale_factor: 0.0,
+            ..sample()
+        };
+        let monitors = [monitor_with_work(0, 0, 1920, 1080, 0, 0, 1920, 1020, 1.25)];
+        assert_eq!(builder_inner_size(&data, &monitors), (1262, 728));
+        // No monitors at all: still the legacy identity.
+        assert_eq!(builder_inner_size(&data, &[]), (1262, 728));
+    }
+
+    #[test]
+    fn builder_inner_size_rescales_frame_to_target_scale() {
+        // Captured at scale 1.25 (frame 18x47), restored onto a
+        // scale-1.0 monitor: frame rescales by 1.0/1.25
+        // (18->14.4->14, 47->37.6->38), builder = outer - frame.
+        let data = WindowStateData {
+            width: 1262,
+            height: 728,
+            outer_width: 1280,
+            outer_height: 800,
+            frame_width: 18,
+            frame_height: 47,
+            ..sample()
+        };
+        let monitors = [monitor(0, 0, 1920, 1080)]; // scale 1.0
+        assert_eq!(builder_inner_size(&data, &monitors), (1266, 762));
     }
 
     #[test]

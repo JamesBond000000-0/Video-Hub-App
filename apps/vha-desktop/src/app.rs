@@ -1383,6 +1383,23 @@ pub fn App() -> Element {
         });
     });
 
+    // Window-geometry trace (fix wave): mount and settled snapshots
+    // when VHA_WINDOW_TRACE names a file; inert otherwise. The
+    // mount snapshot runs after the fork has built the window (and
+    // attached its surfaces), the settled one ~2s later.
+    let desktop_for_trace = desktop.clone();
+    use_hook(move || {
+        crate::window_state::trace_window_stage("mount", &desktop_for_trace.window);
+    });
+    let desktop_for_settled = desktop.clone();
+    use_hook(move || {
+        let desktop_for_settled = desktop_for_settled.clone();
+        spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            crate::window_state::trace_window_stage("settled", &desktop_for_settled.window);
+        });
+    });
+
     // Tray icon: created once via use_hook and retained in the hook
     // value (dropping the TrayIcon handle removes the icon). Quit is
     // a normal MenuItem with the namespaced id "vha.quit" — never

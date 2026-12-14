@@ -121,6 +121,24 @@ fn portable_exe_dir() -> Option<PathBuf> {
 }
 
 fn main() {
+    // DPI awareness MUST be established before any monitor query
+    // below (fix wave): tao only calls SetProcessDpiAwarenessContext
+    // when its EventLoop is created inside `launch()` — AFTER the
+    // window-state clamp. Until then this process is DPI-unaware
+    // and EnumDisplayMonitors/GetDpiForMonitor report VIRTUALIZED
+    // (96-DPI) coordinates, while saved window geometry is
+    // physical — clamping in that mixed space misplaces/drops
+    // positions. Setting PER_MONITOR_AWARE_V2 here (same value tao
+    // sets) makes the launch-time monitor query physical; tao's
+    // later call then re-sets the same context.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::HiDpi::{
+            SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        };
+        let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    }
+
     // Portable detection MUST run before `VhaState::new()`: core reads
     // `PORTABLE_EXECUTABLE_DIR` (state.rs) when resolving the settings
     // directory, so the env var has to be in place first. An explicit
@@ -212,17 +230,23 @@ fn main() {
     // Window geometry restore (Phase 4 Task 4): a valid sidecar in
     // the settings directory (same resolution as `settings.json`,
     // portable included) overrides the fork defaults via the tao
-    // builder. The position is clamped to the visible monitors
-    // first; a missing/corrupt sidecar leaves the defaults untouched.
+    // builder. The OUTER rect is clamped to a visible work area
+    // first, and the builder is requested with the inner size
+    // derived from the captured frame delta (fix wave — requesting
+    // the saved client size directly loses the menubar height
+    // between creation and mount). A missing/corrupt sidecar
+    // leaves the defaults untouched.
     let mut window_builder =
         dioxus::desktop::tao::window::WindowBuilder::new().with_title("Video Hub App 3");
     if let Some(saved) = window_state::load_saved() {
-        let restored =
-            window_state::clamp_to_visible(saved, &window_state::visible_monitors());
+        let monitors = window_state::visible_monitors();
+        let restored = window_state::clamp_to_visible(saved, &monitors);
+        let builder_inner = window_state::builder_inner_size(&restored, &monitors);
+        window_state::trace_builder_request(&restored, &monitors, builder_inner);
         window_builder = window_builder
             .with_inner_size(dioxus::desktop::tao::dpi::PhysicalSize::new(
-                restored.width,
-                restored.height,
+                builder_inner.0,
+                builder_inner.1,
             ))
             .with_position(dioxus::desktop::tao::dpi::PhysicalPosition::new(
                 restored.x,
