@@ -508,6 +508,14 @@ pub fn HomeView(
     /// App-owned home person filter (empty = no filter); sidebar
     /// clicks toggle it here.
     person_filter: Signal<String>,
+    /// App-owned grid view mode (Phase 3 Slice 6, Task 2: lifted
+    /// from a HomeView-local Signal so the root shortcut dispatcher
+    /// can switch it; the toolbar buttons set it here too).
+    view_mode: Signal<ViewMode>,
+    /// App-owned search query text (Task 2: lifted alongside
+    /// `view_mode` so `clearAllFilters` can clear it from the root
+    /// dispatcher; the search input writes it here).
+    search_query: Signal<String>,
     /// `buttonSettings.showPersonsSidebar.toggled` gate (App-computed,
     /// default true when absent).
     show_persons_sidebar: bool,
@@ -556,8 +564,10 @@ pub fn HomeView(
     let on_tag_mutate = on_tag_mutate;
     let on_tag_filter_autoset = on_tag_filter_autoset;
     let mut person_filter = person_filter;
-    let mut query = use_signal(String::new);
-    let mut view_mode = use_signal(|| ViewMode::Thumbnail);
+    // App-owned props (Task 2 lifts): bound under the local names
+    // the toolbar/grid code below already uses.
+    let mut query = search_query;
+    let mut view_mode = view_mode;
     let mut selected_hash = use_signal(|| None::<String>);
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from

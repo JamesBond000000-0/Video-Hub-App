@@ -108,6 +108,42 @@ fn importing_after_progress(stage: &str, current: bool) -> bool {
     }
 }
 
+/// Previous-screen memory update for entering Settings: record the
+/// screen being left, unless Settings is already current (clicking
+/// the header Settings button while on Settings keeps the memory).
+fn previous_after_entering_settings(
+    current: Screen,
+    previous: Option<Screen>,
+) -> Option<Screen> {
+    if current == Screen::Settings {
+        previous
+    } else {
+        Some(current)
+    }
+}
+
+/// `toggleSettings` shortcut transition (Angular parity): from
+/// Settings return to the remembered previous screen (default Home;
+/// a remembered Settings is discarded), from anywhere else enter
+/// Settings recording the current screen, and on the Wizard screen
+/// do nothing at all.
+fn toggle_settings_transition(
+    current: Screen,
+    previous: Option<Screen>,
+) -> (Screen, Option<Screen>) {
+    match current {
+        Screen::Wizard => (current, previous),
+        Screen::Settings => {
+            let previous = previous.filter(|screen| *screen != Screen::Settings);
+            (previous.unwrap_or(Screen::Home), previous)
+        }
+        other => (
+            Screen::Settings,
+            previous_after_entering_settings(other, previous),
+        ),
+    }
+}
+
 /// Route one core emission into the shell Signals. Called only from the
 /// `use_future` recv loop in the App (Dioxus runtime). Unknown channels
 /// are logged and dropped (later tasks extend this routing).
@@ -648,6 +684,17 @@ pub fn App() -> Element {
     // PersonsView keys its two-click-arm resets off this version.
     let face_index_version = use_signal(|| 0u64);
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
+    // Shortcut-dispatch state (Phase 3 Slice 6, Task 2), App-owned
+    // so the root keydown dispatcher can write it from anywhere:
+    // the screen remembered when Settings was entered (for
+    // `toggleSettings`; see `toggle_settings_transition`), the
+    // Home grid view mode and search query (lifted from
+    // HomeView-local Signals — they now also survive screen
+    // switches instead of resetting when HomeView unmounts, the
+    // accepted cost of the lift the dispatcher requires).
+    let mut previous_screen = use_signal(|| None::<Screen>);
+    let view_mode = use_signal(|| crate::home::ViewMode::Thumbnail);
+    let search_query = use_signal(String::new);
 
     // Event bridge recv loop: drains the channel in emission order and
     // routes each event into Signals. This runs in the Dioxus runtime
@@ -1023,8 +1070,120 @@ pub fn App() -> Element {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #ffffff; color: #111111;"
     };
 
+    // Root shortcut dispatcher captures (Task 2): Signal handles are
+    // Copy, so these shadow copies feed the `onkeydown` closure
+    // below without disturbing the other handlers using the same
+    // Signals. Capture coordination with the Task 3 shortcuts
+    // editor uses the documented simpler path: the editor section's
+    // own keydown handler consumes captures first (bubbling reaches
+    // it before this root handler) and stops propagation, so no
+    // App-owned capture Signal is needed here.
+    let mut screen_for_dispatch = screen;
+    let mut previous_for_dispatch = previous_screen;
+    let mut view_mode_for_dispatch = view_mode;
+    let mut settings_for_dispatch = settings;
+    let mut status_for_dispatch = status_note;
+    let mut search_for_dispatch = search_query;
+    let mut person_for_dispatch = face_person_filter;
+    let mut tag_union_for_dispatch = tag_union;
+    let mut tag_intersection_for_dispatch = tag_intersection;
+    let mut tag_exclusion_for_dispatch = tag_exclusion;
+    let snapshot_for_dispatch = snapshot.clone();
+    let state_for_dispatch = state.clone();
+    let desktop_for_dispatch = desktop.clone();
+
     rsx! {
         div { style: "{root_style}",
+            tabindex: "0",
+            autofocus: true,
+            onkeydown: move |e: KeyboardEvent| {
+                // Only character keys can resolve to a shortcut;
+                // plain Esc/Enter/Tab (and every other non-character
+                // key) return here untouched so the element handlers
+                // that own them keep working exactly as before.
+                let Key::Character(key_char) = e.key() else {
+                    return;
+                };
+                let modifiers = e.modifiers();
+                let ctrl_or_meta = modifiers.contains(Modifiers::CONTROL)
+                    || modifiers.contains(Modifiers::META);
+                let map = crate::shortcuts::shortcuts_map(&settings_for_dispatch.read());
+                // `resolve_shortcut` owns the modifier, composing,
+                // and single-[0-9a-z]-char gates (uppercase never
+                // matches); unresolved keys are inert here.
+                let Some(action) = crate::shortcuts::resolve_shortcut(
+                    &key_char,
+                    ctrl_or_meta,
+                    e.is_composing(),
+                    &map,
+                ) else {
+                    return;
+                };
+                match action.as_str() {
+                    "showThumbnails" => {
+                        view_mode_for_dispatch.set(crate::home::ViewMode::Thumbnail)
+                    }
+                    "showFilmstrip" => {
+                        view_mode_for_dispatch.set(crate::home::ViewMode::Filmstrip)
+                    }
+                    "showClips" => {
+                        view_mode_for_dispatch.set(crate::home::ViewMode::Clips)
+                    }
+                    "darkMode" => {
+                        // Same write path as the Settings dark-mode
+                        // toggle: `set_dark_mode` via the guarded
+                        // `save_settings_edit`, mirrored into the
+                        // settings Signal only on success (failure
+                        // is a status note, per the other App-side
+                        // settings writes).
+                        let next =
+                            !crate::settings::is_dark_mode(&settings_for_dispatch.read());
+                        match save_settings_edit(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            |s| crate::settings::set_dark_mode(s, next),
+                        ) {
+                            Ok(merged) => {
+                                if *settings_for_dispatch.read() != merged {
+                                    settings_for_dispatch.set(merged);
+                                }
+                            }
+                            Err(error) => {
+                                status_for_dispatch
+                                    .set(format!("dark mode setting not saved: {error}"));
+                            }
+                        }
+                    }
+                    "toggleSettings" => {
+                        let current = *screen_for_dispatch.read();
+                        let previous = *previous_for_dispatch.read();
+                        let (target, next_previous) =
+                            toggle_settings_transition(current, previous);
+                        previous_for_dispatch.set(next_previous);
+                        screen_for_dispatch.set(target);
+                    }
+                    "startWizard" => screen_for_dispatch.set(Screen::Wizard),
+                    "clearAllFilters" => {
+                        search_for_dispatch.set(String::new());
+                        person_for_dispatch.set(String::new());
+                        tag_union_for_dispatch.set(Vec::new());
+                        tag_intersection_for_dispatch.set(Vec::new());
+                        tag_exclusion_for_dispatch.set(Vec::new());
+                    }
+                    // Same close path as tray Quit: show + focus
+                    // first so a vetoed close (save failure) leaves
+                    // the window visible with the error dialog in
+                    // front, then request the veto-consulted close.
+                    "quit" => {
+                        desktop_for_dispatch.set_visible(true);
+                        desktop_for_dispatch.set_focus();
+                        desktop_for_dispatch.close();
+                    }
+                    // Every other mapped action resolves but is
+                    // inert until its target feature exists.
+                    _ => {}
+                }
+            },
             header { style: "display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #888; padding-bottom: 8px;",
                 span { style: "font-size: 20px; font-weight: bold;", "Video Hub App 3" }
                 button {
@@ -1099,7 +1258,16 @@ pub fn App() -> Element {
                     "新規ハブ"
                 }
                 button {
-                    onclick: move |_| screen.set(Screen::Settings),
+                    onclick: move |_| {
+                        // Entering Settings records the screen being
+                        // left, so `toggleSettings` returns there.
+                        let current = *screen.read();
+                        let previous = *previous_screen.read();
+                        previous_screen.set(previous_after_entering_settings(
+                            current, previous,
+                        ));
+                        screen.set(Screen::Settings);
+                    },
                     "設定"
                 }
                 button {
@@ -1146,6 +1314,8 @@ pub fn App() -> Element {
                                 media_epoch: *media_epoch.read(),
                                 face_index,
                                 person_filter: face_person_filter,
+                                view_mode,
+                                search_query,
                                 show_persons_sidebar,
                                 on_view_persons,
                                 tag_union,
@@ -1294,6 +1464,72 @@ mod tests {
         // Empty stage leaves the state untouched.
         assert!(importing_after_progress("", true));
         assert!(!importing_after_progress("", false));
+    }
+
+    #[test]
+    fn toggle_settings_enters_and_records_current_screen() {
+        assert_eq!(
+            toggle_settings_transition(Screen::Home, None),
+            (Screen::Settings, Some(Screen::Home))
+        );
+        assert_eq!(
+            toggle_settings_transition(Screen::Persons, None),
+            (Screen::Settings, Some(Screen::Persons))
+        );
+        // Entering overwrites a stale memory with the screen left.
+        assert_eq!(
+            toggle_settings_transition(Screen::Statistics, Some(Screen::Home)),
+            (Screen::Settings, Some(Screen::Statistics))
+        );
+    }
+
+    #[test]
+    fn toggle_settings_from_settings_returns_to_previous_or_home() {
+        assert_eq!(
+            toggle_settings_transition(Screen::Settings, Some(Screen::Persons)),
+            (Screen::Persons, Some(Screen::Persons))
+        );
+        // No memory yet: default Home.
+        assert_eq!(
+            toggle_settings_transition(Screen::Settings, None),
+            (Screen::Home, None)
+        );
+        // A poisoned Settings memory is discarded to Home.
+        assert_eq!(
+            toggle_settings_transition(Screen::Settings, Some(Screen::Settings)),
+            (Screen::Home, None)
+        );
+    }
+
+    #[test]
+    fn toggle_settings_suppressed_on_wizard() {
+        assert_eq!(
+            toggle_settings_transition(Screen::Wizard, Some(Screen::Home)),
+            (Screen::Wizard, Some(Screen::Home))
+        );
+        assert_eq!(
+            toggle_settings_transition(Screen::Wizard, None),
+            (Screen::Wizard, None)
+        );
+    }
+
+    #[test]
+    fn entering_settings_records_left_screen_unless_already_there() {
+        assert_eq!(
+            previous_after_entering_settings(Screen::Home, None),
+            Some(Screen::Home)
+        );
+        // Header entry from Wizard records Wizard (suppression is a
+        // shortcut-toggle rule, not a nav rule).
+        assert_eq!(
+            previous_after_entering_settings(Screen::Wizard, Some(Screen::Home)),
+            Some(Screen::Wizard)
+        );
+        // Clicking 設定 while on Settings keeps the memory intact.
+        assert_eq!(
+            previous_after_entering_settings(Screen::Settings, Some(Screen::Persons)),
+            Some(Screen::Persons)
+        );
     }
 
     #[test]
