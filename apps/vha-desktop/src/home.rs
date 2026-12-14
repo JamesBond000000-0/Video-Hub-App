@@ -30,7 +30,8 @@ use crate::persons::{
 };
 use crate::protocol::{face_crop_url, media_url};
 use crate::tags::{
-    TagMutation, TagSort, TagSource, display_tags, manual_tag_suggestion, tag_text_color,
+    TagMutation, TagSort, TagSource, display_tags, item_matches_tag_filters,
+    manual_tag_suggestion, tag_text_color,
 };
 
 /// Angular's exact 3×3 manual-tag color palette (spec Goal 5), in
@@ -218,6 +219,67 @@ pub fn matches_person_filter(
         .unwrap_or(false)
 }
 
+/// Add one trimmed token to a tag-filter set (exact-case dedupe):
+/// empty-after-trim and duplicates return false with the set
+/// unchanged. Used by the typed filter inputs (Enter).
+fn add_filter_token(set: &mut Vec<String>, raw: &str) -> bool {
+    let token = raw.trim();
+    if token.is_empty() || set.iter().any(|existing| existing == token) {
+        return false;
+    }
+    set.push(token.to_string());
+    true
+}
+
+/// Pop the last token of a tag-filter set (typed-input Backspace on
+/// an empty draft); false when already empty.
+fn pop_last_filter_token(set: &mut Vec<String>) -> bool {
+    set.pop().is_some()
+}
+
+/// Toggle one hub `images` index in a batch selection set (insert
+/// when absent, remove when present). Pure set logic behind the
+/// batch-mode grid click.
+fn toggle_index_selection(
+    selection: &mut std::collections::HashSet<usize>,
+    index: usize,
+) {
+    if !selection.insert(index) {
+        selection.remove(&index);
+    }
+}
+
+/// Tag-filter predicate for one grid item (Phase 3 Slice 3, Task 4):
+/// exact-token membership over the item's DISPLAY chips, i.e.
+/// [`display_tags`] gated by the three source toggles
+/// (`manualTags`/`autoFileTags`/`autoFolderTags`, passed in). The
+/// union/intersection/exclusion sets apply as-is (empty = pass);
+/// they are NOT additionally gated on their settings toggles here —
+/// toggle-off clears the set in the Settings gesture and chip
+/// clicks auto-enable the toggle, so a toggle-off set is already
+/// empty (no double-gating).
+pub fn matches_tag_filters_for_item(
+    item: &GridItem,
+    manual_tags_on: bool,
+    auto_file_on: bool,
+    auto_folder_on: bool,
+    tag_colors: &Value,
+    union: &[String],
+    intersection: &[String],
+    exclusion: &[String],
+) -> bool {
+    let display = display_tags(
+        &item.tags,
+        &item.clean_name,
+        &item.partial_path,
+        manual_tags_on,
+        auto_file_on,
+        auto_folder_on,
+        tag_colors,
+    );
+    item_matches_tag_filters(&display, union, intersection, exclusion)
+}
+
 /// Full media path for an item: inputDirs[inputSource].path +
 /// partialPath + fileName, joined through core `hub::video_path`
 /// (traversal-safe). `None` when the source is unknown.
@@ -284,6 +346,117 @@ const GRID_ROW_H: usize = 195;
 const VISIBLE_ROWS: usize = 5;
 const FILM_ROW_H: usize = 185;
 
+/// One tag-filter kind row (Phase 3 Slice 3, Task 4): the kind
+/// label, the active filter chips (one `×` per token + a clear-all
+/// button, shown only while the set is non-empty), and — only
+/// while the kind's settings toggle is on — a typed input (local
+/// Signal per row): Enter adds the trimmed, deduped token,
+/// Backspace on an empty draft pops the last token, Esc clears the
+/// draft. The chips row is driven by the App-owned set Signal
+/// passed in (union/intersection/exclusion).
+#[component]
+fn TagFilterRow(
+    label: &'static str,
+    input_id: &'static str,
+    placeholder: &'static str,
+    clear_aria: &'static str,
+    set: Signal<Vec<String>>,
+    toggle_on: bool,
+) -> Element {
+    let set = set;
+    let draft = use_signal(String::new);
+    let tokens = set.read().clone();
+    let draft_now = draft.read().clone();
+    let visible = !tokens.is_empty() || toggle_on;
+    rsx! {
+        div {
+            style: if visible {
+                "display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;"
+            } else {
+                "display: none;"
+            },
+            if visible {
+                span { style: "font-weight: bold; font-size: 12px;", "{label}" }
+            }
+            if !tokens.is_empty() {
+                for token in tokens {
+                    {
+                        let token_name = token.clone();
+                        let remove_aria = format!("remove {token_name}");
+                        let mut remove_set = set;
+                        rsx! {
+                            span {
+                                key: "{token_name}",
+                                style: "display: inline-flex; align-items: center; gap: 2px; background: #e8e8e8; border: 1px solid #999; border-radius: 10px; padding: 2px 8px; font-size: 12px;",
+                                "{token_name}"
+                                button {
+                                    title: "フィルターを削除",
+                                    "aria-label": "{remove_aria}",
+                                    style: "background: transparent; border: none; cursor: pointer; padding: 0 2px; font-size: 12px;",
+                                    onclick: move |_| {
+                                        remove_set.write().retain(|existing| existing != &token_name);
+                                    },
+                                    "×"
+                                }
+                            }
+                        }
+                    }
+                }
+                {
+                    let mut clear_set = set;
+                    rsx! {
+                        button {
+                            title: "このフィルターをすべてクリア",
+                            "aria-label": "{clear_aria}",
+                            style: "padding: 2px 8px; font-size: 12px;",
+                            onclick: move |_| clear_set.set(Vec::new()),
+                            "クリア"
+                        }
+                    }
+                }
+            }
+            if toggle_on {
+                {
+                    let mut input_draft = draft;
+                    let mut enter_set = set;
+                    let mut enter_draft = draft;
+                    rsx! {
+                        input {
+                            id: "{input_id}",
+                            "aria-label": "{input_id}",
+                            r#type: "text",
+                            placeholder: "{placeholder}",
+                            value: "{draft_now}",
+                            oninput: move |e: FormEvent| input_draft.set(e.value()),
+                            onkeydown: move |e: KeyboardEvent| {
+                                match e.key() {
+                                    Key::Enter => {
+                                        let raw = enter_draft.read().clone();
+                                        let mut guard = enter_set.write();
+                                        if add_filter_token(&mut guard, &raw) {
+                                            drop(guard);
+                                            enter_draft.set(String::new());
+                                        }
+                                    }
+                                    Key::Backspace => {
+                                        if enter_draft.read().is_empty() {
+                                            let mut guard = enter_set.write();
+                                            pop_last_filter_token(&mut guard);
+                                        }
+                                    }
+                                    Key::Escape => enter_draft.set(String::new()),
+                                    _ => {}
+                                }
+                            },
+                            style: "flex: 1; max-width: 240px; padding: 4px;",
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn HomeView(
     hub_object: Option<Value>,
@@ -303,9 +476,9 @@ pub fn HomeView(
     show_persons_sidebar: bool,
     /// Sidebar "view all" (すべて表示): navigate to the Persons screen.
     on_view_persons: EventHandler<()>,
-    // Tag props (Phase 3 Slice 3, Task 2 plumbing; consumed by the
-    // Tasks 3–4 editor/filter/batch UI — no UI here yet). The blurbs
-    // below pin each prop's meaning for those tasks.
+    // Tag props (Phase 3 Slice 3): the editor (Task 3) and the
+    // filter/batch UI (Task 4) consume these Signals, callbacks,
+    // and toggle bools. The blurbs below pin each prop's meaning.
     /// App-owned tag filter set (union: include any).
     tag_union: Signal<Vec<String>>,
     /// App-owned tag filter set (intersection: include all).
@@ -336,16 +509,11 @@ pub fn HomeView(
     /// `buttonSettings.tagExclusion.toggled` (default false).
     exclusion_on: bool,
 ) -> Element {
-    // Task 3 consumes the editor props (mutation/autoset callbacks,
-    // intersection/exclusion sets, batch/selection Signals, the three
-    // chip-source toggles). The union set + all three filter toggles
-    // are consumed by the Task 4 filter UI.
-    let _tag_union = tag_union;
-    let _union_on = union_on;
-    let _intersection_on = intersection_on;
-    let _exclusion_on = exclusion_on;
-    let tag_intersection = tag_intersection;
-    let tag_exclusion = tag_exclusion;
+    // All tag props are consumed below: the editor (Task 3) uses the
+    // mutation/autoset callbacks, intersection/exclusion sets,
+    // batch/selection Signals, and the three chip-source toggles;
+    // the filter/batch UI (Task 4) additionally uses the union set
+    // and the three filter-toggle bools (typed-row visibility)/sets.
     let batch_mode = batch_mode;
     let tag_selection = tag_selection;
     let on_tag_mutate = on_tag_mutate;
@@ -388,14 +556,38 @@ pub fn HomeView(
         .collect();
     let display_crops = display_crop_face_ids(&face_payload);
     let query_now = query.read().clone();
+    // Tag filter sets (App-owned) applied as-is in the pipeline
+    // below (empty = pass; no double-gating on the settings
+    // toggles — see `matches_tag_filters_for_item`). Read here so
+    // the toolbar filter rows below render from the same snapshot.
+    let union_now = tag_union.read().clone();
+    let intersection_now = tag_intersection.read().clone();
+    let exclusion_now = tag_exclusion.read().clone();
+    let tag_colors = hub_object
+        .get("tagColors")
+        .cloned()
+        .unwrap_or(Value::Null);
     let filtered: Vec<GridItem> = items
         .iter()
         .filter(|item| {
             matches_search(item, &query_now)
                 && matches_person_filter(&item.hash, &person_filter_now, &persons)
+                && matches_tag_filters_for_item(
+                    item,
+                    manual_tags_on,
+                    auto_file_on,
+                    auto_folder_on,
+                    &tag_colors,
+                    &union_now,
+                    &intersection_now,
+                    &exclusion_now,
+                )
         })
         .cloned()
         .collect();
+    // ALL filtered indices (batch Select-all-visible target — every
+    // filtered item, not just the virtualized window).
+    let filtered_indices: Vec<usize> = filtered.iter().map(|item| item.index).collect();
     let mode = *view_mode.read();
     let selected = selected_hash
         .read()
@@ -434,10 +626,6 @@ pub fn HomeView(
     // item, the typeahead suggestion over ALL hub manual tags
     // (recomputed per keystroke from the current input), the sorted
     // batch-selection indices, and the picker popover state.
-    let tag_colors = hub_object
-        .get("tagColors")
-        .cloned()
-        .unwrap_or(Value::Null);
     let selected_chips = selected
         .as_ref()
         .map(|item| {
@@ -467,6 +655,12 @@ pub fn HomeView(
     };
     let picker_now = picker_tag.read().clone();
     let picker_pos_now = *picker_pos.read();
+    let selected_count = selection_indices.len();
+    // Handler-specific copies for the toolbar batch toggle (exit
+    // clears mode + selection in that one gesture).
+    let mut batch_mode_button = batch_mode;
+    let mut batch_selection_button = tag_selection;
+    let batch_button_on = batch_on;
 
     let (columns, row_h) = match mode {
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
@@ -514,6 +708,87 @@ pub fn HomeView(
                     onclick: move |_| view_mode.set(ViewMode::Clips),
                     style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "" },
                     "クリップ"
+                }
+                button {
+                    "aria-label": "batchModeButton",
+                    title: "バッチモード: ONの間はグリッドクリックで選択し、チップ/入力が選択中のアイテムに適用されます",
+                    style: if batch_on { "font-weight: bold;" } else { "" },
+                    onclick: move |_| {
+                        let next = !batch_button_on;
+                        batch_mode_button.set(next);
+                        if !next {
+                            batch_selection_button.set(std::collections::HashSet::new());
+                        }
+                    },
+                    "バッチモード"
+                }
+            }
+            if !union_now.is_empty()
+                || !intersection_now.is_empty()
+                || !exclusion_now.is_empty()
+                || union_on
+                || intersection_on
+                || exclusion_on
+                || batch_on
+            {
+                div { style: "margin-bottom: 8px;",
+                    TagFilterRow {
+                        key: "tagUnion",
+                        label: "タグ検索(OR)",
+                        input_id: "tagUnion",
+                        placeholder: "いずれかのタグを入力してEnter",
+                        clear_aria: "clear tagUnion",
+                        set: tag_union,
+                        toggle_on: union_on,
+                    }
+                    TagFilterRow {
+                        key: "tagIntersection",
+                        label: "タグ検索(AND)",
+                        input_id: "tagIntersection",
+                        placeholder: "すべてのタグを入力してEnter",
+                        clear_aria: "clear tagIntersection",
+                        set: tag_intersection,
+                        toggle_on: intersection_on,
+                    }
+                    TagFilterRow {
+                        key: "tagExclusion",
+                        label: "除外するタグ",
+                        input_id: "tagExclusion",
+                        placeholder: "除外するタグを入力してEnter",
+                        clear_aria: "clear tagExclusion",
+                        set: tag_exclusion,
+                        toggle_on: exclusion_on,
+                    }
+                    if batch_on {
+                        {
+                            let mut select_all_selection = tag_selection;
+                            let select_all_indices = filtered_indices.clone();
+                            let mut clear_selection = tag_selection;
+                            rsx! {
+                                div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
+                                    span { style: "font-weight: bold;", "{selected_count} selected" }
+                                    button {
+                                        "aria-label": "select all visible",
+                                        title: "表示中のフィルターに一致するすべてのアイテムを選択",
+                                        style: "padding: 4px 12px;",
+                                        onclick: move |_| {
+                                            select_all_selection.set(
+                                                select_all_indices.iter().copied().collect(),
+                                            );
+                                        },
+                                        "Select all visible"
+                                    }
+                                    button {
+                                        "aria-label": "clear batch selection",
+                                        title: "選択をクリア (バッチモードは継続)",
+                                        style: "padding: 4px 12px;",
+                                        onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
+                                        "Clear"
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             div { style: "display: flex; gap: 12px; align-items: flex-start;",
@@ -611,8 +886,19 @@ pub fn HomeView(
                                         let item_hash_click = item.hash.clone();
                                         let item_hash_dbl = item.hash.clone();
                                         let item_index = item.index;
+                                        let click_batch = batch_on;
+                                        let dbl_batch = batch_on;
+                                        let mut click_selection = tag_selection;
+                                        let is_batch_selected =
+                                            batch_on && selection_indices.contains(&item.index);
                                         let title = if item.clean_name.is_empty() { item.file_name.clone() } else { item.clean_name.clone() };
-                                        let border = if is_selected { "2px solid #06c;" } else { "1px solid #ccc;" };
+                                        let border = if is_batch_selected {
+                                            "2px solid #2e7d32;"
+                                        } else if is_selected {
+                                            "2px solid #06c;"
+                                        } else {
+                                            "1px solid #ccc;"
+                                        };
                                         let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
                                         rsx! {
                                             div {
@@ -626,10 +912,18 @@ pub fn HomeView(
                                                     let x = e.element_coordinates().x;
                                                     scrub.set((x / TILE_W).clamp(0.0, 1.0));
                                                 },
-                                                onclick: move |_| selected_hash.set(Some(item_hash_click.clone())),
+                                                onclick: move |_| {
+                                                    selected_hash.set(Some(item_hash_click.clone()));
+                                                    if click_batch {
+                                                        let mut guard = click_selection.write();
+                                                        toggle_index_selection(&mut guard, item_index);
+                                                    }
+                                                },
                                                 ondoubleclick: move |_| {
-                                                    selected_hash.set(Some(item_hash_dbl.clone()));
-                                                    on_open.call(item_index);
+                                                    if !dbl_batch {
+                                                        selected_hash.set(Some(item_hash_dbl.clone()));
+                                                        on_open.call(item_index);
+                                                    }
                                                 },
                                                 style: format!("border:{border}; padding:4px; box-sizing:border-box; cursor:pointer;"),
                                                 match mode {
@@ -1124,6 +1418,76 @@ mod tests {
         // No persons at all: empty filter matches, active filter doesn't.
         assert!(matches_person_filter("abc123", "", &[]));
         assert!(!matches_person_filter("abc123", "p000001", &[]));
+    }
+
+    #[test]
+    fn tag_filter_pipeline_applies_all_sets_over_source_gated_display() {
+        let items = map_images(&sample_hub());
+        let first = &items[0]; // manual ["music", "live"], clean "Jeremy Song", path "/music/"
+        let colors = Value::Null;
+        let none: Vec<String> = Vec::new();
+        // Empty sets pass with every source arrangement.
+        assert!(matches_tag_filters_for_item(first, true, true, true, &colors, &none, &none, &none));
+        assert!(matches_tag_filters_for_item(first, false, false, false, &colors, &none, &none, &none));
+        // Intersection on a manual tag matches only while manualTags is on.
+        let music = vec!["music".to_string()];
+        assert!(matches_tag_filters_for_item(first, true, false, false, &colors, &none, &music, &none));
+        assert!(!matches_tag_filters_for_item(first, false, true, false, &colors, &none, &music, &none));
+        // ...but the folder source also yields "music" (partialPath "/music/").
+        assert!(matches_tag_filters_for_item(first, false, false, true, &colors, &none, &music, &none));
+        // Union over an auto-file token ("song" from cleanName).
+        let union = vec!["nope".to_string(), "song".to_string()];
+        assert!(matches_tag_filters_for_item(first, false, true, false, &colors, &union, &none, &none));
+        assert!(!matches_tag_filters_for_item(first, false, false, false, &colors, &union, &none, &none));
+        // Exclusion on a present manual tag hides the item; an absent one keeps it.
+        let live = vec!["live".to_string()];
+        assert!(!matches_tag_filters_for_item(first, true, true, true, &colors, &none, &none, &live));
+        let jazz = vec!["jazz".to_string()];
+        assert!(matches_tag_filters_for_item(first, true, true, true, &colors, &none, &none, &jazz));
+        // All three sets AND-ed: union pass + intersection pass + exclusion pass.
+        assert!(matches_tag_filters_for_item(first, true, true, false, &colors, &union, &live, &jazz));
+        assert!(!matches_tag_filters_for_item(first, true, true, false, &colors, &union, &live, &music));
+    }
+
+    #[test]
+    fn filter_tokens_add_trim_dedupe_pop_last() {
+        let mut set: Vec<String> = Vec::new();
+        assert!(add_filter_token(&mut set, "  rock "));
+        assert_eq!(set, vec!["rock".to_string()]);
+        // Exact-case duplicate and empty-after-trim are rejected unchanged.
+        assert!(!add_filter_token(&mut set, "rock"));
+        assert!(!add_filter_token(&mut set, "   "));
+        assert!(!add_filter_token(&mut set, ""));
+        assert_eq!(set, vec!["rock".to_string()]);
+        assert!(add_filter_token(&mut set, "Rock")); // different case is a different token
+        assert!(add_filter_token(&mut set, "roll"));
+        assert_eq!(
+            set,
+            vec!["rock".to_string(), "Rock".to_string(), "roll".to_string()]
+        );
+        // Backspace-pop removes from the end, then reports empty.
+        assert!(pop_last_filter_token(&mut set));
+        assert_eq!(set, vec!["rock".to_string(), "Rock".to_string()]);
+        assert!(pop_last_filter_token(&mut set));
+        assert!(pop_last_filter_token(&mut set));
+        assert!(!pop_last_filter_token(&mut set));
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn batch_selection_toggles_by_hub_index() {
+        let mut selection = std::collections::HashSet::new();
+        toggle_index_selection(&mut selection, 3);
+        toggle_index_selection(&mut selection, 7);
+        assert!(selection.contains(&3));
+        assert!(selection.contains(&7));
+        assert_eq!(selection.len(), 2);
+        // Second toggle on the same index removes only that index.
+        toggle_index_selection(&mut selection, 3);
+        assert!(!selection.contains(&3));
+        assert!(selection.contains(&7));
+        toggle_index_selection(&mut selection, 3);
+        assert!(selection.contains(&3));
     }
 
     #[test]

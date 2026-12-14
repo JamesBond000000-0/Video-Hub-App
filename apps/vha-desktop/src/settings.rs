@@ -641,6 +641,46 @@ fn commit_show_persons_sidebar(
     }
 }
 
+/// Commit one tag toggle (Phase 3 Slice 3, Task 4): the same
+/// save-on-change shape as [`commit_show_persons_sidebar`]
+/// (`buttonSettings.<key>.toggled` via [`set_tag_toggle_value`]),
+/// plus — for the three FILTER toggles only — clearing the
+/// corresponding App-owned filter set Signal when the toggle goes
+/// OFF (Angular parity; the set is already empty while off, and
+/// typed rows hide with the toggle). The clear happens only on a
+/// successful save: a failed save reverts the controlled checkbox
+/// to on, so the set must stay. The manual/auto source toggles pass
+/// `None` (source gates only, never clear a set). Chip-click
+/// auto-enable needs no extra wiring here: the App autoset callback
+/// writes `toggled = true` into this same settings Signal, which
+/// these checkboxes read back every render.
+fn commit_tag_toggle(
+    snapshot: &SharedSnapshot,
+    state: &SharedState,
+    settings: &mut Signal<Value>,
+    error_dialog: &mut Signal<Option<ErrorDialog>>,
+    status_note: &mut Signal<String>,
+    key: &str,
+    toggled: bool,
+    clear_target: Option<&mut Signal<Vec<String>>>,
+) {
+    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
+        set_tag_toggle_value(s, key, toggled)
+    }) {
+        Ok(merged) => {
+            if *settings.read() != merged {
+                settings.set(merged);
+            }
+            if !toggled {
+                if let Some(target) = clear_target {
+                    target.set(Vec::new());
+                }
+            }
+        }
+        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
+    }
+}
+
 /// Commit one face-settings edit (whole-object patch flow):
 /// build `with_face_defaults(current core settings)` with `key`
 /// replaced, send it to core `face_settings_updated` FIRST, then
@@ -746,6 +786,12 @@ pub fn SettingsView(
     /// `showPersonsSidebar` toggle goes off (see
     /// `commit_show_persons_sidebar`).
     face_person_filter: Signal<String>,
+    /// App-owned tag filter sets (Phase 3 Slice 3, Task 4): each is
+    /// cleared in the same gesture that turns its settings toggle
+    /// off (see `commit_tag_toggle`).
+    tag_union: Signal<Vec<String>>,
+    tag_intersection: Signal<Vec<String>>,
+    tag_exclusion: Signal<Vec<String>>,
     load_failed: bool,
     load_error: String,
     state: SharedState,
@@ -761,6 +807,9 @@ pub fn SettingsView(
     let mut hub_object = hub_object;
     let mut face_download = face_download;
     let mut face_person_filter = face_person_filter;
+    let mut tag_union = tag_union;
+    let mut tag_intersection = tag_intersection;
+    let mut tag_exclusion = tag_exclusion;
 
     let settings_now = settings.read().clone();
     let wizard_now = wizard.read().clone();
@@ -829,6 +878,16 @@ pub fn SettingsView(
         .and_then(Value::as_f64)
         .unwrap_or(0.5);
     let show_persons_sidebar_now = is_show_persons_sidebar(&settings_now);
+    // Tag toggles (Phase 3 Slice 3, Task 4): same settings Signal
+    // the chip-click autoset callback writes, so auto-enabled
+    // filter toggles show here checked with no extra wiring.
+    // Defaults exactly as `settings-buttons.ts`.
+    let manual_tags_now = get_tag_toggle(&settings_now, "manualTags", true);
+    let auto_file_tags_now = get_tag_toggle(&settings_now, "autoFileTags", true);
+    let auto_folder_tags_now = get_tag_toggle(&settings_now, "autoFolderTags", false);
+    let tag_union_now = get_tag_toggle(&settings_now, "tagUnion", false);
+    let tag_intersection_now = get_tag_toggle(&settings_now, "tagIntersection", false);
+    let tag_exclusion_now = get_tag_toggle(&settings_now, "tagExclusion", false);
 
     let face_status_now = face_model_status.read().clone();
     let status_known = face_status_now.is_object();
@@ -1075,6 +1134,20 @@ pub fn SettingsView(
     let sink_face_threshold = sink.clone();
     let snap_sidebar = snapshot.clone();
     let state_sidebar = state.clone();
+    // Tag-toggle handler clones (one pair per toggle; rsx `move`
+    // closures consume what they capture).
+    let snap_tag_manual = snapshot.clone();
+    let state_tag_manual = state.clone();
+    let snap_tag_auto_file = snapshot.clone();
+    let state_tag_auto_file = state.clone();
+    let snap_tag_auto_folder = snapshot.clone();
+    let state_tag_auto_folder = state.clone();
+    let snap_tag_union = snapshot.clone();
+    let state_tag_union = state.clone();
+    let snap_tag_intersection = snapshot.clone();
+    let state_tag_intersection = state.clone();
+    let snap_tag_exclusion = snapshot.clone();
+    let state_tag_exclusion = state.clone();
     let state_download = state.clone();
     let sink_download = sink.clone();
     let state_download_cancel = state.clone();
@@ -1801,6 +1874,145 @@ pub fn SettingsView(
                             },
                             "Re-run classification"
                         }
+                    }
+                }
+            }
+            // Tag toggles (Phase 3 Slice 3, Task 4): settings.json
+            // `buttonSettings.<key>.toggled` via `commit_tag_toggle`
+            // (merge-preserving save-on-change; disabled while the
+            // startup load failed, like every other settings.json
+            // control here). `manualTags` gates manual chips, the
+            // add-tag editor, and the filter source set;
+            // `autoFileTags`/`autoFolderTags` gate the auto chips
+            // and filter sources. The three filter toggles also
+            // govern the typed-input rows on Home and clear their
+            // App set Signal when turned off.
+            h3 { "タグ" }
+            div { style: "margin-bottom: 12px;",
+                div { style: "margin-bottom: 6px;",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "manualTags",
+                            checked: manual_tags_now,
+                            disabled: load_failed,
+                            onclick: {
+                                let next = !manual_tags_now;
+                                move |_| {
+                                    commit_tag_toggle(
+                                        &snap_tag_manual, &state_tag_manual, &mut settings,
+                                        &mut error_dialog, &mut status_note,
+                                        "manualTags", next, None,
+                                    );
+                                }
+                            },
+                        }
+                        " 手動タグを表示"
+                    }
+                }
+                div { style: "margin-bottom: 6px;",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "autoFileTags",
+                            checked: auto_file_tags_now,
+                            disabled: load_failed,
+                            onclick: {
+                                let next = !auto_file_tags_now;
+                                move |_| {
+                                    commit_tag_toggle(
+                                        &snap_tag_auto_file, &state_tag_auto_file, &mut settings,
+                                        &mut error_dialog, &mut status_note,
+                                        "autoFileTags", next, None,
+                                    );
+                                }
+                            },
+                        }
+                        " 自動タグを表示 (ファイル名)"
+                    }
+                }
+                div { style: "margin-bottom: 6px;",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "autoFolderTags",
+                            checked: auto_folder_tags_now,
+                            disabled: load_failed,
+                            onclick: {
+                                let next = !auto_folder_tags_now;
+                                move |_| {
+                                    commit_tag_toggle(
+                                        &snap_tag_auto_folder, &state_tag_auto_folder, &mut settings,
+                                        &mut error_dialog, &mut status_note,
+                                        "autoFolderTags", next, None,
+                                    );
+                                }
+                            },
+                        }
+                        " 自動フォルダタグを表示"
+                    }
+                }
+                div { style: "margin-bottom: 6px;",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "tagUnion",
+                            checked: tag_union_now,
+                            disabled: load_failed,
+                            onclick: {
+                                let next = !tag_union_now;
+                                move |_| {
+                                    commit_tag_toggle(
+                                        &snap_tag_union, &state_tag_union, &mut settings,
+                                        &mut error_dialog, &mut status_note,
+                                        "tagUnion", next, Some(&mut tag_union),
+                                    );
+                                }
+                            },
+                        }
+                        " タグ検索(OR) — いずれか一致"
+                    }
+                }
+                div { style: "margin-bottom: 6px;",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "tagIntersection",
+                            checked: tag_intersection_now,
+                            disabled: load_failed,
+                            onclick: {
+                                let next = !tag_intersection_now;
+                                move |_| {
+                                    commit_tag_toggle(
+                                        &snap_tag_intersection, &state_tag_intersection, &mut settings,
+                                        &mut error_dialog, &mut status_note,
+                                        "tagIntersection", next, Some(&mut tag_intersection),
+                                    );
+                                }
+                            },
+                        }
+                        " タグ検索(AND) — すべて一致"
+                    }
+                }
+                div { style: "margin-bottom: 6px;",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "tagExclusion",
+                            checked: tag_exclusion_now,
+                            disabled: load_failed,
+                            onclick: {
+                                let next = !tag_exclusion_now;
+                                move |_| {
+                                    commit_tag_toggle(
+                                        &snap_tag_exclusion, &state_tag_exclusion, &mut settings,
+                                        &mut error_dialog, &mut status_note,
+                                        "tagExclusion", next, Some(&mut tag_exclusion),
+                                    );
+                                }
+                            },
+                        }
+                        " 除外するタグ"
                     }
                 }
             }
