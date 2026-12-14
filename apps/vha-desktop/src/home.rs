@@ -753,7 +753,15 @@ pub(crate) fn rename_error_message(key: &str) -> String {
             "同じ名前のファイルが既に存在します。".to_string()
         }
         "RIGHTCLICK.errorFileNotFound" => "元のファイルが見つかりません。".to_string(),
-        "RIGHTCLICK.errorSomeError" => "エラーが発生しました".to_string(),
+        // Core emits one generic key for every remaining fs error, so
+        // the copy names the two causes a user can actually act on
+        // instead of a bare 「エラーが発生しました」 (UI review HIGH:
+        // an error that names no way to recover).
+        "RIGHTCLICK.errorSomeError" => {
+            "名前を変更できませんでした。使用できない文字（\\ / : * ? \" < > |）が含まれていないか、\
+             同じ名前のファイルが無いか確認してください。"
+                .to_string()
+        }
         other => other.to_string(),
     }
 }
@@ -1502,6 +1510,7 @@ fn FolderTile(
     media_epoch: u64,
     folder_path: Signal<String>,
     first_row: Signal<usize>,
+    reduced_motion_on: bool,
 ) -> Element {
     let mut folder_path = folder_path;
     let mut first_row = first_row;
@@ -1549,15 +1558,26 @@ fn FolderTile(
                     ViewMode::Clips => rsx! {
                         div { style: "display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; width: 232px; height: 135px;",
                             for hash in folder.preview_hashes.iter().take(4) {
-                                video {
-                                    key: "folder-clip-{media_epoch}-{hash}",
-                                    src: media_url("clips", hash, "mp4"),
-                                    poster: media_url("thumbnails", hash, "jpg"),
-                                    autoplay: true,
-                                    muted: true,
-                                    loop: true,
-                                    playsinline: true,
-                                    style: "width: 100%; height: 100%; object-fit: cover; display: block; min-width: 0;",
+                                // Reduced motion (UI review HIGH, 2.2.2):
+                                // autoplaying looped clips are motion the
+                                // user asked to reduce; the poster stands in.
+                                if reduced_motion_on {
+                                    img {
+                                        key: "folder-clip-still-{media_epoch}-{hash}",
+                                        src: media_url("thumbnails", hash, "jpg"),
+                                        style: "width: 100%; height: 100%; object-fit: cover; display: block; min-width: 0;",
+                                    }
+                                } else {
+                                    video {
+                                        key: "folder-clip-{media_epoch}-{hash}",
+                                        src: media_url("clips", hash, "mp4"),
+                                        poster: media_url("thumbnails", hash, "jpg"),
+                                        autoplay: true,
+                                        muted: true,
+                                        loop: true,
+                                        playsinline: true,
+                                        style: "width: 100%; height: 100%; object-fit: cover; display: block; min-width: 0;",
+                                    }
                                 }
                             }
                         }
@@ -2046,7 +2066,10 @@ fn MetaEditor(
                                 let click_current = stars_current;
                                 let click_index = stars_index;
                                 let mutate = stars_meta;
-                                let button_style = if lit { "background: transparent; border: none; cursor: pointer; color: #e6a817; font-size: 16px; padding: 0 2px;" } else { "background: transparent; border: none; cursor: pointer; color: #999; font-size: 16px; padding: 0 2px;" };
+                                // Contrast (UI review HIGH, 1.4.11): lit #8a6d00
+                                // = 4.92:1 and unlit #767676 = 4.54:1 on white;
+                                // the old #e6a817 (2.1:1) / #999 (2.85:1) failed.
+                                let button_style = if lit { "background: transparent; border: none; cursor: pointer; color: #8a6d00; font-size: 16px; padding: 0 2px;" } else { "background: transparent; border: none; cursor: pointer; color: #767676; font-size: 16px; padding: 0 2px;" };
                                 rsx! {
                                     button {
                                         key: "star-{click_value}",
@@ -2389,6 +2412,10 @@ pub fn HomeView(
     /// `buttonSettings.showPersonsSidebar.toggled` gate (App-computed,
     /// default true when absent).
     show_persons_sidebar: bool,
+    /// `prefers-reduced-motion: reduce` (App-evaluated once at
+    /// startup): autoplaying hover/folder preview videos render their
+    /// poster image instead when true (UI review HIGH, 2.2.2).
+    reduced_motion_on: bool,
     /// Sidebar "view all" (すべて表示): navigate to the Persons screen.
     on_view_persons: EventHandler<()>,
     // Tag props (Phase 3 Slice 3): the editor (Task 3) and the
@@ -4160,7 +4187,10 @@ pub fn HomeView(
                                                         // hover keeps the poster image only
                                                         // (no <video> element, no 404 clip
                                                         // request) — see photo_indices.
-                                                        if is_hovered && !item.is_photo {
+                                                        // Reduced motion (UI review HIGH,
+                                                        // 2.2.2): the poster stands in for
+                                                        // the autoplaying hover clip.
+                                                        if is_hovered && !item.is_photo && !reduced_motion_on {
                                                             rsx! {
                                                                 video {
                                                                     key: "clip-{media_epoch}-{item.hash}",
@@ -4239,7 +4269,7 @@ pub fn HomeView(
                                                             button {
                                                                 title: if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
                                                                 "aria-label": if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                                style: if files_favorite { "background: transparent; border: none; cursor: pointer; color: #ff2255; flex: none; padding: 0 2px; font-size: 12px;" } else { "background: transparent; border: none; cursor: pointer; color: #999; flex: none; padding: 0 2px; font-size: 12px;" },
+                                                                style: if files_favorite { "background: transparent; border: none; cursor: pointer; color: #ff2255; flex: none; padding: 0 2px; font-size: 12px;" } else { "background: transparent; border: none; cursor: pointer; color: #767676; flex: none; padding: 0 2px; font-size: 12px;" },
                                                                 onclick: move |e: MouseEvent| {
                                                                     e.stop_propagation();
                                                                     heart_meta.call(MetaMutation::SetStars {
@@ -4291,7 +4321,7 @@ pub fn HomeView(
                                                         button {
                                                             title: if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
                                                             "aria-label": if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                            style: if full_favorite { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #ff2255; padding: 0 2px; font-size: 12px;" } else { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #999; padding: 0 2px; font-size: 12px;" },
+                                                            style: if full_favorite { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #ff2255; padding: 0 2px; font-size: 12px;" } else { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #767676; padding: 0 2px; font-size: 12px;" },
                                                             onclick: move |e: MouseEvent| {
                                                                 e.stop_propagation();
                                                                 full_heart_meta.call(MetaMutation::SetStars {
@@ -4506,6 +4536,7 @@ pub fn HomeView(
                                                         media_epoch,
                                                         folder_path,
                                                         first_row,
+                                                        reduced_motion_on,
                                                     }
                                                 }
                                             }
@@ -5740,7 +5771,8 @@ mod tests {
         );
         assert_eq!(
             rename_error_message("RIGHTCLICK.errorSomeError"),
-            "エラーが発生しました"
+            "名前を変更できませんでした。使用できない文字（\\ / : * ? \" < > |）が含まれていないか、\
+             同じ名前のファイルが無いか確認してください。"
         );
         assert_eq!(
             rename_error_message("RIGHTCLICK.unknownThing"),

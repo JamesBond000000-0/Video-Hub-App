@@ -1052,6 +1052,24 @@ pub fn App() -> Element {
     let mut previous_screen = use_signal(|| None::<Screen>);
     let view_mode = use_signal(|| crate::home::ViewMode::Thumbnail);
     let search_query = use_signal(String::new);
+    // `prefers-reduced-motion` (UI review HIGH): evaluated once at
+    // startup through `document::eval` (desktop webview supports it,
+    // third_party/dioxus-desktop/src/document.rs); autoplaying hover
+    // and folder preview videos render their poster when it is set.
+    // Failure keeps the default (motion allowed) and is silent: the
+    // preference is advisory and the read is best-effort.
+    let mut reduced_motion = use_signal(|| false);
+    use_future(move || async move {
+        let result = document::eval(
+            "return window.matchMedia('(prefers-reduced-motion: reduce)').matches;",
+        )
+        .await;
+        if let Ok(value) = result {
+            if let Some(matches) = value.as_bool() {
+                reduced_motion.set(matches);
+            }
+        }
+    });
     // Armed editor capture (fix wave, P3/P4): the action whose
     // Settings chip was clicked, App-owned so the ROOT dispatcher
     // consumes the capture keypress before every other gate (the
@@ -2365,6 +2383,7 @@ pub fn App() -> Element {
                                 view_mode,
                                 search_query,
                                 show_persons_sidebar,
+                                reduced_motion_on: *reduced_motion.read(),
                                 on_view_persons,
                                 tag_union,
                                 tag_intersection,
