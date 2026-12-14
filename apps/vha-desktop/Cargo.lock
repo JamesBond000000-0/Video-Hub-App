@@ -5247,6 +5247,7 @@ name = "vha-desktop"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "dirs",
  "fuzzy-matcher",
  "regex",
  "rfd 0.18.0",

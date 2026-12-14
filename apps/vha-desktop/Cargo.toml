@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 dioxus = { version = "0.7.10", features = ["desktop"] }
+dirs = "6.0"
 fuzzy-matcher = "0.3"
 regex = "1"
 rfd = "0.18"
@@ -12,7 +13,9 @@ serde_json = "1.0"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 vha-core = { path = "../../crates/vha-core" }
 
-# Single-instance mutex + named-pipe forwarding (single_instance.rs).
+# Single-instance mutex + named-pipe forwarding (single_instance.rs),
+# plus monitor enumeration for the window-state clamp
+# (window_state.rs, Graphics_Gdi).
 # Same windows-sys 0.59 line as vha-core; features cover CreateMutexW
 # (Threading; gated on Security), the named-pipe APIs (Pipes), and
 # CreateFileW/ReadFile/WriteFile (Storage_FileSystem + System_IO for
@@ -20,6 +23,7 @@ vha-core = { path = "../../crates/vha-core" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

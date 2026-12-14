@@ -1342,6 +1342,16 @@ pub fn App() -> Element {
     // the window open (with core's error dialog arriving through
     // the event bridge) on either path. The handler captures Arc
     // clones only (snapshot/state/sink/assets), never Signals.
+    //
+    // Window-state sidecar (Phase 4 Task 4): on the allow path of
+    // this same handler (capture BEFORE the close completes, while
+    // the tao window handle is still live) the current geometry is
+    // persisted beside `settings.json`. A save failure is noted on
+    // stderr only and never vetoes the close — the handler stays
+    // Signal-free (a fork panic would veto the close), and the
+    // window is closing anyway, so a status note could never be
+    // seen. Tray Quit reaches this handler too (it only requests
+    // the close), so the sidecar has exactly this one save point.
     let desktop = use_window();
 
     let handler_snapshot = snapshot.clone();
@@ -1354,13 +1364,22 @@ pub fn App() -> Element {
         let handler_state = handler_state.clone();
         let handler_sink = handler_sink.clone();
         let handler_assets = handler_assets.clone();
+        let desktop_for_save = desktop_for_handler.clone();
         desktop_for_handler.set_on_close_handler(move || {
-            run_close_save(
+            let proceed = run_close_save(
                 &handler_snapshot,
                 &handler_state,
                 &handler_sink,
                 &handler_assets,
-            )
+            );
+            if proceed {
+                if let Err(error) =
+                    crate::window_state::save_from_window(&desktop_for_save.window)
+                {
+                    eprintln!("vha-desktop: failed to save window state: {error}");
+                }
+            }
+            proceed
         });
     });
 

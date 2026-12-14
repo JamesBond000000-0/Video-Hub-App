@@ -21,6 +21,7 @@ mod single_instance;
 mod sink;
 mod statistics;
 mod tags;
+mod window_state;
 mod wizard;
 
 use std::path::{Path, PathBuf};
@@ -208,11 +209,30 @@ fn main() {
     // shared state and reads the currently open hub at request time.
     let media_state = state.clone();
 
+    // Window geometry restore (Phase 4 Task 4): a valid sidecar in
+    // the settings directory (same resolution as `settings.json`,
+    // portable included) overrides the fork defaults via the tao
+    // builder. The position is clamped to the visible monitors
+    // first; a missing/corrupt sidecar leaves the defaults untouched.
+    let mut window_builder =
+        dioxus::desktop::tao::window::WindowBuilder::new().with_title("Video Hub App 3");
+    if let Some(saved) = window_state::load_saved() {
+        let restored =
+            window_state::clamp_to_visible(saved, &window_state::visible_monitors());
+        window_builder = window_builder
+            .with_inner_size(dioxus::desktop::tao::dpi::PhysicalSize::new(
+                restored.width,
+                restored.height,
+            ))
+            .with_position(dioxus::desktop::tao::dpi::PhysicalPosition::new(
+                restored.x,
+                restored.y,
+            ))
+            .with_maximized(restored.maximized);
+    }
+
     let mut desktop_config = dioxus::desktop::Config::new()
-        .with_window(
-            dioxus::desktop::tao::window::WindowBuilder::new()
-                .with_title("Video Hub App 3"),
-        )
+        .with_window(window_builder)
         .with_custom_protocol("vha-media", protocol::media_handler(media_state));
     // Window icon from the embedded app icon. `with_icon` must run
     // after `with_window` above (which replaces the whole window
