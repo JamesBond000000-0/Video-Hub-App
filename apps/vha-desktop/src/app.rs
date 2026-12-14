@@ -25,6 +25,7 @@ use crate::close_state::{
     record_hub_opened, run_close_save, save_hub_object, save_settings_edit,
 };
 use crate::sink::EventReceiverSlot;
+use crate::tags::{TagMutation, TagSort};
 
 /// Quiet period after the last scan accumulation before its
 /// debounced save to the .vha2 runs. Close/flush paths remain
@@ -128,6 +129,11 @@ fn handle_event(
     mut face_index: Signal<Value>,
     mut face_model_status: Signal<Value>,
     mut face_person_filter: Signal<String>,
+    mut tag_union: Signal<Vec<String>>,
+    mut tag_intersection: Signal<Vec<String>>,
+    mut tag_exclusion: Signal<Vec<String>>,
+    mut batch_mode: Signal<bool>,
+    mut tag_selection: Signal<std::collections::HashSet<usize>>,
     mut face_faces: Signal<Value>,
     mut face_faces_person: Signal<String>,
     mut face_download: Signal<Value>,
@@ -243,6 +249,16 @@ fn handle_event(
             face_faces_person.set(String::new());
             face_download.set(Value::Null);
             face_person_filter.set(String::new());
+            // Tag filter/batch state is hub-scoped too: clear the
+            // three filter sets, batch mode, and the batch selection
+            // alongside the person filter (recorded deviation:
+            // Angular keeps tag filters across hub open; the Dioxus
+            // shell clears them like the person filter).
+            tag_union.set(Vec::new());
+            tag_intersection.set(Vec::new());
+            tag_exclusion.set(Vec::new());
+            batch_mode.set(false);
+            tag_selection.set(std::collections::HashSet::new());
             // Bump the payload version so any mounted Persons view
             // resets its two-click arms against the cleared index.
             let mut version = face_index_version.write();
@@ -572,6 +588,17 @@ pub fn App() -> Element {
     let face_index = use_signal(|| Value::Null);
     let face_model_status = use_signal(|| Value::Null);
     let face_person_filter = use_signal(String::new);
+    // Tag Signals (Phase 3 Slice 3, Task 2): the three filter sets,
+    // batch mode, and the batch selection (hub `images` indices,
+    // gaps included — shell memory only, never persisted; core
+    // strips `selected` on save). All five are App-owned and
+    // cleared in the `final-object-returning` arm above, alongside
+    // `face_person_filter`.
+    let tag_union = use_signal(Vec::<String>::new);
+    let tag_intersection = use_signal(Vec::<String>::new);
+    let tag_exclusion = use_signal(Vec::<String>::new);
+    let batch_mode = use_signal(|| false);
+    let tag_selection = use_signal(std::collections::HashSet::<usize>::new);
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
     let face_download = use_signal(|| Value::Null);
@@ -614,6 +641,11 @@ pub fn App() -> Element {
                         face_index,
                         face_model_status,
                         face_person_filter,
+                        tag_union,
+                        tag_intersection,
+                        tag_exclusion,
+                        batch_mode,
+                        tag_selection,
                         face_faces,
                         face_faces_person,
                         face_download,
@@ -785,6 +817,96 @@ pub fn App() -> Element {
         );
     });
 
+    // Tag mutation callback (Phase 3 Slice 3, Task 2): clone the hub
+    // Signal value, apply the Task 1 helper per index (AddTag /
+    // RemoveTag skip duplicates silently per item), set the Signal
+    // optimistically, then save once per gesture through
+    // `save_hub_object`. No-op detection compares the hub value
+    // before/after rather than trusting helper return values: the
+    // helpers normalize object-form tags in place even when they
+    // return false (duplicate add / miss remove), so a false helper
+    // can still have changed the hub — that change must save; only
+    // a truly unchanged hub (including a SetColor no-op) skips the
+    // save. Save failure follows `on_open`'s surface: error dialog
+    // + status note, the Signal keeps the optimistic value, and
+    // `save_hub_object` keeps the snapshot dirty for close-retry.
+    let mut hub_for_tag_mutate = hub_object;
+    let hub_path_for_tag_mutate = hub_path;
+    let mut error_dialog_for_tag_mutate = error_dialog;
+    let mut status_for_tag_mutate = status_note;
+    let snapshot_for_tag_mutate = snapshot.clone();
+    let on_tag_mutate = EventHandler::new(move |mutation: TagMutation| {
+        let Some(mut updated) = hub_for_tag_mutate.read().clone() else {
+            return;
+        };
+        let before = updated.clone();
+        match &mutation {
+            TagMutation::AddTag { indices, tag } => {
+                for &index in indices {
+                    crate::tags::add_manual_tag(&mut updated, index, tag);
+                }
+            }
+            TagMutation::RemoveTag { indices, tag } => {
+                for &index in indices {
+                    crate::tags::remove_manual_tag(&mut updated, index, tag);
+                }
+            }
+            TagMutation::SetColor { tag, color } => {
+                crate::tags::set_tag_color(&mut updated, tag, color.as_deref());
+            }
+        }
+        if updated == before {
+            return;
+        }
+        hub_for_tag_mutate.set(Some(updated.clone()));
+        if hub_path_for_tag_mutate.read().is_empty() {
+            record_hub_mutation(&snapshot_for_tag_mutate, &updated);
+            status_for_tag_mutate
+                .set("tag: no hub path recorded; change not saved".to_string());
+        } else if let Err(error) = save_hub_object(&snapshot_for_tag_mutate, &updated) {
+            error_dialog_for_tag_mutate.set(Some(ErrorDialog {
+                title: "Error".to_string(),
+                content: "ハブへの変更を保存できませんでした".to_string(),
+                details: error.clone(),
+            }));
+            status_for_tag_mutate.set(format!(
+                "tag: save failed (change visible but unsaved): {error}"
+            ));
+        }
+    });
+
+    // Tag-filter auto-enable callback (Task 2): persist
+    // `buttonSettings.<tagUnion|tagIntersection|tagExclusion>.toggled
+    // = true` through `save_settings_edit` (merge-preserving; the
+    // guarded helper skips the write when already on) and mirror
+    // the merged settings into the Signal on success. Failure is a
+    // status note only — no error dialog — because the chip click in
+    // Home (Task 3) still adds the tag to the in-memory filter set
+    // upstream regardless of this persist result.
+    let mut settings_for_autoset = settings;
+    let mut status_for_autoset = status_note;
+    let snapshot_for_autoset = snapshot.clone();
+    let state_for_autoset = state.clone();
+    let on_tag_filter_autoset = EventHandler::new(move |sort: TagSort| {
+        let key = match sort {
+            TagSort::Union => "tagUnion",
+            TagSort::Intersection => "tagIntersection",
+            TagSort::Exclusion => "tagExclusion",
+        };
+        match save_settings_edit(&snapshot_for_autoset, &state_for_autoset.settings_file(), |s| {
+            crate::settings::set_tag_toggle_value(s, key, true)
+        }) {
+            Ok(merged) => {
+                if *settings_for_autoset.read() != merged {
+                    settings_for_autoset.set(merged);
+                }
+            }
+            Err(error) => {
+                status_for_autoset.set(format!("tag filter setting not saved: {error}"));
+            }
+        }
+    });
+
     // Home sidebar "view all" callback: navigate to the Persons
     // screen (Task 3 placeholder; Task 4 fills the real screen).
     let on_view_persons = EventHandler::new(move |_: ()| {
@@ -819,6 +941,17 @@ pub fn App() -> Element {
         .pointer("/buttonSettings/showPersonsSidebar/toggled")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    // Tag toggle gates (Phase 3 Slice 3, Task 2), read from the
+    // settings Signal with the `settings-buttons.ts` defaults and
+    // passed to HomeView for Tasks 3–4 to consume:
+    // manualTags/autoFileTags default on, the rest default off.
+    let manual_tags_on = crate::settings::get_tag_toggle(&settings_now, "manualTags", true);
+    let auto_file_on = crate::settings::get_tag_toggle(&settings_now, "autoFileTags", true);
+    let auto_folder_on = crate::settings::get_tag_toggle(&settings_now, "autoFolderTags", false);
+    let union_on = crate::settings::get_tag_toggle(&settings_now, "tagUnion", false);
+    let intersection_on =
+        crate::settings::get_tag_toggle(&settings_now, "tagIntersection", false);
+    let exclusion_on = crate::settings::get_tag_toggle(&settings_now, "tagExclusion", false);
     let root_style = if dark_now {
         "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
     } else {
@@ -946,6 +1079,19 @@ pub fn App() -> Element {
                                 person_filter: face_person_filter,
                                 show_persons_sidebar,
                                 on_view_persons,
+                                tag_union,
+                                tag_intersection,
+                                tag_exclusion,
+                                batch_mode,
+                                tag_selection,
+                                on_tag_mutate,
+                                on_tag_filter_autoset,
+                                manual_tags_on,
+                                auto_file_on,
+                                auto_folder_on,
+                                union_on,
+                                intersection_on,
+                                exclusion_on,
                             }
                             p { "status: {status_now}" }
                         }

@@ -15,6 +15,29 @@ pub(crate) enum TagSource {
     AutoFolder,
 }
 
+/// One App-owned tag mutation (Phase 3 Slice 3, Task 2): the Home
+/// editor/batch gestures emit these; App applies the matching
+/// Task 1 helper (`add_manual_tag` / `remove_manual_tag` /
+/// `set_tag_color`) and saves once per gesture.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TagMutation {
+    AddTag { indices: Vec<usize>, tag: String },
+    RemoveTag { indices: Vec<usize>, tag: String },
+    SetColor { tag: String, color: Option<String> },
+}
+
+/// Which tag-filter toggle a chip click auto-enables (Task 2):
+/// persisted to `buttonSettings.<key>.toggled = true` by the App
+/// callback (`on_tag_filter_autoset`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TagSort {
+    Union,
+    Intersection,
+    Exclusion,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TagChip {

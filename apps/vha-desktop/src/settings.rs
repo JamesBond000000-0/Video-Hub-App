@@ -165,6 +165,37 @@ pub fn set_show_persons_sidebar(settings: &mut Value, toggled: bool) {
         .insert("toggled".to_string(), Value::Bool(toggled));
 }
 
+/// Read one tag-related `buttonSettings.<key>.toggled` flag
+/// (Phase 3 Slice 3): `manualTags`/true, `autoFileTags`/true,
+/// `autoFolderTags`/false, `tagUnion`/`tagIntersection`/
+/// `tagExclusion`/false (Angular `settings-buttons.ts` defaults —
+/// the caller passes the default). Absent or non-bool reads as
+/// the default.
+pub(crate) fn get_tag_toggle(settings: &Value, key: &str, default: bool) -> bool {
+    settings
+        .pointer(&format!("/buttonSettings/{key}/toggled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+/// Set one tag-related `buttonSettings.<key>.toggled` flag,
+/// creating the `buttonSettings`/`<key>` objects when missing or
+/// non-object and preserving sibling keys of both (e.g. `hidden`),
+/// mirroring [`set_dark_mode`].
+pub(crate) fn set_tag_toggle_value(settings: &mut Value, key: &str, on: bool) {
+    let buttons = child_object_mut(settings, "buttonSettings");
+    let toggle = buttons
+        .entry(key.to_string())
+        .or_insert_with(|| json!({}));
+    if !toggle.is_object() {
+        *toggle = json!({});
+    }
+    toggle
+        .as_object_mut()
+        .expect("object ensured above")
+        .insert("toggled".to_string(), Value::Bool(on));
+}
+
 /// Clustering-threshold clamp/round (Angular `changeFaceThreshold`):
 /// round to 2dp, then clamp into 0.1–0.9. Callers gate non-finite
 /// input first ([`parse_cluster_threshold`]).
@@ -2081,6 +2112,82 @@ mod tests {
         assert_eq!(settings["untouched"], json!([1, 2, 3]));
         set_show_persons_sidebar(&mut settings, true);
         assert!(is_show_persons_sidebar(&settings));
+    }
+
+    #[test]
+    fn tag_toggle_absent_reads_default_and_present_reads_value() {
+        // Absent key / absent toggled / non-bool toggled -> caller default.
+        assert!(get_tag_toggle(&json!({}), "manualTags", true));
+        assert!(!get_tag_toggle(&json!({}), "manualTags", false));
+        assert!(get_tag_toggle(
+            &json!({ "buttonSettings": { "autoFileTags": { "hidden": true } } }),
+            "autoFileTags",
+            true
+        ));
+        assert!(!get_tag_toggle(
+            &json!({ "buttonSettings": { "tagUnion": { "toggled": "yes" } } }),
+            "tagUnion",
+            false
+        ));
+        // Present bool wins over the default, in both directions.
+        assert!(!get_tag_toggle(
+            &json!({ "buttonSettings": { "manualTags": { "toggled": false } } }),
+            "manualTags",
+            true
+        ));
+        assert!(get_tag_toggle(
+            &json!({ "buttonSettings": { "autoFolderTags": { "toggled": true } } }),
+            "autoFolderTags",
+            false
+        ));
+    }
+
+    #[test]
+    fn tag_toggle_set_preserves_siblings_and_creates_objects() {
+        let mut settings = json!({
+            "buttonSettings": {
+                "darkMode": { "toggled": true },
+                "tagUnion": { "hidden": true, "toggled": false, "extra": [1] }
+            },
+            "untouched": { "keep": true }
+        });
+        set_tag_toggle_value(&mut settings, "tagUnion", true);
+        assert!(get_tag_toggle(&settings, "tagUnion", false));
+        // Sibling keys of the toggle object and of buttonSettings survive.
+        assert_eq!(settings["buttonSettings"]["tagUnion"]["hidden"], json!(true));
+        assert_eq!(settings["buttonSettings"]["tagUnion"]["extra"], json!([1]));
+        assert_eq!(settings["buttonSettings"]["darkMode"], json!({ "toggled": true }));
+        assert_eq!(settings["untouched"], json!({ "keep": true }));
+
+        // Missing sections/key are created.
+        let mut settings = json!({ "shortcuts": { "d": "darkMode" } });
+        set_tag_toggle_value(&mut settings, "manualTags", false);
+        assert_eq!(
+            settings["buttonSettings"]["manualTags"],
+            json!({ "toggled": false })
+        );
+        assert_eq!(settings["shortcuts"], json!({ "d": "darkMode" }));
+
+        // Non-object intermediates at every level are replaced.
+        let mut settings = json!("oops");
+        set_tag_toggle_value(&mut settings, "tagExclusion", true);
+        assert_eq!(
+            settings,
+            json!({ "buttonSettings": { "tagExclusion": { "toggled": true } } })
+        );
+        let mut settings = json!({ "buttonSettings": "oops", "keep": 1 });
+        set_tag_toggle_value(&mut settings, "tagIntersection", true);
+        assert_eq!(settings["keep"], json!(1));
+        assert_eq!(
+            settings["buttonSettings"]["tagIntersection"]["toggled"],
+            json!(true)
+        );
+        let mut settings = json!({ "buttonSettings": { "tagUnion": 42 } });
+        set_tag_toggle_value(&mut settings, "tagUnion", true);
+        assert_eq!(
+            settings["buttonSettings"]["tagUnion"],
+            json!({ "toggled": true })
+        );
     }
 
     #[test]

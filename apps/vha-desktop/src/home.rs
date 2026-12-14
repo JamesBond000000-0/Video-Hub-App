@@ -246,7 +246,55 @@ pub fn HomeView(
     show_persons_sidebar: bool,
     /// Sidebar "view all" (すべて表示): navigate to the Persons screen.
     on_view_persons: EventHandler<()>,
+    // Tag props (Phase 3 Slice 3, Task 2 plumbing; consumed by the
+    // Tasks 3–4 editor/filter/batch UI — no UI here yet). The blurbs
+    // below pin each prop's meaning for those tasks.
+    /// App-owned tag filter set (union: include any).
+    tag_union: Signal<Vec<String>>,
+    /// App-owned tag filter set (intersection: include all).
+    tag_intersection: Signal<Vec<String>>,
+    /// App-owned tag filter set (exclusion: have none).
+    tag_exclusion: Signal<Vec<String>>,
+    /// App-owned batch-mode gate (cleared on hub open).
+    batch_mode: Signal<bool>,
+    /// App-owned batch selection: hub `images` indices (shell
+    /// memory only, never persisted; cleared on hub open).
+    tag_selection: Signal<std::collections::HashSet<usize>>,
+    /// App-owned tag mutation callback (Task 2): applies a
+    /// `TagMutation` to the hub and saves once per gesture.
+    on_tag_mutate: EventHandler<crate::tags::TagMutation>,
+    /// App-owned tag-filter auto-enable callback (Task 2):
+    /// persists the matching `buttonSettings` filter toggle on.
+    on_tag_filter_autoset: EventHandler<crate::tags::TagSort>,
+    /// `buttonSettings.manualTags.toggled` (default true).
+    manual_tags_on: bool,
+    /// `buttonSettings.autoFileTags.toggled` (default true).
+    auto_file_on: bool,
+    /// `buttonSettings.autoFolderTags.toggled` (default false).
+    auto_folder_on: bool,
+    /// `buttonSettings.tagUnion.toggled` (default false).
+    union_on: bool,
+    /// `buttonSettings.tagIntersection.toggled` (default false).
+    intersection_on: bool,
+    /// `buttonSettings.tagExclusion.toggled` (default false).
+    exclusion_on: bool,
 ) -> Element {
+    // Task 2 is plumbing only: the tag props above are consumed by
+    // the Tasks 3–4 UI. Bind them unused here so the signature is
+    // complete without rendering anything yet.
+    let _tag_union = tag_union;
+    let _tag_intersection = tag_intersection;
+    let _tag_exclusion = tag_exclusion;
+    let _batch_mode = batch_mode;
+    let _tag_selection = tag_selection;
+    let _on_tag_mutate = on_tag_mutate;
+    let _on_tag_filter_autoset = on_tag_filter_autoset;
+    let _manual_tags_on = manual_tags_on;
+    let _auto_file_on = auto_file_on;
+    let _auto_folder_on = auto_folder_on;
+    let _union_on = union_on;
+    let _intersection_on = intersection_on;
+    let _exclusion_on = exclusion_on;
     let mut person_filter = person_filter;
     let mut query = use_signal(String::new);
     let mut view_mode = use_signal(|| ViewMode::Thumbnail);
