@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Applies to `apps/vha-desktop` only. The Angular app in `src/` is untouched.
-- Stylesheet path: `apps/vha-desktop/assets/app.css`, referenced as `asset!("/assets/app.css")` (crate-root relative).
+- Stylesheet path: `apps/vha-desktop/assets/app.css`, embedded via `include_str!` and rendered as `document::Style { "{APP_CSS}" }` (never `asset!()` - it does not load without the dx CLI).
 - No CSS framework or preprocessor, no webfonts; system font stack from the spec.
 - Inline styles beat classes: every migrated site must drop the inline property it replaces.
 - Keep inline: virtualizer geometry, popover position, photo zoom sizes, and data-driven colors (tag palette, person colors).
@@ -105,7 +105,7 @@ In `app.css`: `.app` (root surface: `min-height: 100vh; padding: var(--sp-5); ba
 
 - [ ] **Step 3: Migrate `app.rs`**
 
-- Add `use dioxus::document;` and inside `rsx!` before the root div: `document::Stylesheet { href: asset!("/assets/app.css") }`.
+- Add `use dioxus::document;`, a module-level `const APP_CSS: &str = include_str!("../assets/app.css");`, and inside `rsx!` before the root div: `document::Style { "{APP_CSS}" }`.
 - Delete the `root_style` variable; the root div becomes `div { class: "app", "data-theme": if dark_now { "dark" } else { "light" }, tabindex: "0", autofocus: true, ... }` keeping `onmounted`/`onkeydown` untouched.
 - Header: title span → `.app-header` child with `--fs-xl` bold; unstyled nav buttons → `.btn .btn-ghost`; progress row → `.toolbar-row` + `.meta` for the progress text; Cancel → `.btn`; error banner → `.error-box`.
 

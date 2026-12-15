@@ -105,10 +105,15 @@ behavior.
 ### 1. Asset pipeline
 
 - Stylesheet lives at `apps/vha-desktop/assets/app.css`.
-- Loaded once in the `app.rs` root rsx:
-  `document::Stylesheet { href: asset!("/assets/app.css") }`
-  (`dioxus::document::Stylesheet` exists in 0.7.10; manganis resolves the
-  asset path relative to the crate root at build time).
+- Embedded at compile time, not loaded by URL: `const APP_CSS: &str =
+  include_str!("../assets/app.css");` in `app.rs`, rendered once in the root
+  rsx as `document::Style { "{APP_CSS}" }` (`dioxus::document::Style` takes
+  inline contents as a single text node).
+- `document::Stylesheet { href: asset!("/assets/app.css") }` was the first
+  attempt and was rejected: without the dx CLI a cargo build resolves the
+  asset to its absolute Windows source path, which WebView2 does not load -
+  verified by pixel sampling (the app rendered unstyled white). Embedding
+  works identically in dev, in the gate-script exe, and in the packaged app.
 - No other CSS files. Sections inside `app.css`, in order: tokens, base,
   primitives, screen sections.
 
