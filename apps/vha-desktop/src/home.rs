@@ -1106,7 +1106,15 @@ pub fn visible_range(
 
 const TILE_W: f64 = 240.0;
 const GRID_COLUMNS: usize = 4;
-const GRID_ROW_H: usize = 195;
+/// Tile-grid virtualizer row (px). Whole pixels only: the spacer is
+/// `rows * GRID_ROW_H` and the window top is `first * GRID_ROW_H`, so
+/// this must equal the rendered row pitch exactly. The tile content
+/// is 135 (image) + ~16.6 (caption line at fs-sm) + 4 (caption
+/// margin) + 2*4 (tile padding, sp-2) + 2*1 (border) = 165.6 CSS at
+/// 125% DPI; 168 is the smallest multiple of 8 that contains it, and
+/// the grid style pins `grid-auto-rows` to this constant so the row
+/// pitch never follows the fractional text metric (Task 11 rescale).
+const GRID_ROW_H: usize = 168;
 const VISIBLE_ROWS: usize = 5;
 const FILM_ROW_H: usize = 185;
 /// Files rows are single text lines: Angular's `.element-container`
@@ -3906,7 +3914,7 @@ pub fn HomeView(
                             div {
                                 style: match mode {
                                     ViewMode::Thumbnail | ViewMode::Clips => format!(
-                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px);",
+                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px); grid-auto-rows: {GRID_ROW_H}px;",
                                         first * row_h
                                     ),
                                     // Details (Slice 11, Task 2): the
@@ -5306,6 +5314,14 @@ mod tests {
         // 30px text rows (Angular 20px content + 5px×2 padding).
         assert_eq!(grid_geometry(ViewMode::Thumbnail), (GRID_COLUMNS, GRID_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Clips), (GRID_COLUMNS, GRID_ROW_H));
+        // Task 11 rescale (measured, 125% DPI): the tile is the 135px
+        // image plus caption line (~16.6 at fs-sm), its 4px margin,
+        // 4px tile padding per side and the 1px border = 165.6 CSS.
+        // The row is locked to the next whole 8px step and the grid
+        // pins it with `grid-auto-rows`, so spacer/offset math is
+        // exact at every row count (no fractional text metric).
+        assert_eq!(GRID_ROW_H, 168);
+        assert_eq!(GRID_ROW_H % 8, 0);
         assert_eq!(grid_geometry(ViewMode::Filmstrip), (1, FILM_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Files), (1, 30));
         // Details/Details2 (Slice 11, per-mode heights since the
