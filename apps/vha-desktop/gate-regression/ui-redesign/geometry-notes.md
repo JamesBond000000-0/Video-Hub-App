@@ -28,3 +28,30 @@ rerun against the final build and fail exactly as on the stashed baseline
 - task18: Full titles not exposed (11 gates/observations)
 - task19: early journey exception (tile title not matched via UIA)
 - task20: filmstrip item0 geometry not exposed
+
+## 12px minimum text (batch 3, Task 6)
+
+`--fs-xs` 11px -> **12px** is the only change (`--fs-sm` was already 12px;
+every inline `font-size` in `src/` is 12px or larger, so 12px is now the
+floor). Measured in the running app over WebView2 CDP at 125% DPI (CSS px,
+1486x783 viewport, gerrardon fixture with a folder tile):
+
+| Element | Before (fs-xs 11) | After (fs-xs 12) | Row budget |
+|---|---|---|---|
+| Thumbnail tile (video) | 240x168; caption 19.2 (fs-sm) ends 5px above the tile bottom | identical - the caption uses `--fs-sm`, unchanged | `GRID_ROW_H` 168 still contains it |
+| Thumbnail folder meta line | 17.6 line box, bottom 617 vs tile bottom 602.4 | 19.2 line box, bottom 618.6 | Pre-existing overflow (clipped by 15.4px before, 16.2px after); the row budget counts the caption line, the caption and count badge are not clipped. Not a regression. |
+| Files row | row 30; meta-mono 17.6, bottom 426.8 vs row bottom 432.8 | row 30; meta-mono 19.2, bottom 460.0 vs row bottom 465.2 (5.2px slack) | `FILES_ROW_H` 30 still contains it |
+| Details rows | 390 / 440 wrappers, 132+ CSS slack | same wrappers; vertical-clipping audit found nothing | `DETAILS_ROW_H` / `DETAILS2_ROW_H` unchanged |
+
+A vertical-clipping audit (every leaf text node against its nearest
+overflow ancestor) on the final build reports only the pre-existing folder
+meta overflow in Thumbnail, nothing in Files, nothing in Details. No row
+constant changed, so `home.rs` and its unit tests are untouched; the full
+suite is 325 passed.
+
+The four dimension-hardcoding gates were rerun on the final build: every leg
+is identical to its baseline (same PASS/FAIL set, same early exceptions) -
+task16 (hub-inputdirs-exact PASS, files-root-leg/files-row-layout FAIL, then
+the same journey exception), task18 (14 legs identical), task19
+(early journey exception), task20 (10 legs identical, seek + thumbnail legs
+PASS). No gate script was re-baselined because no hardcoded dimension moved.
