@@ -1497,6 +1497,18 @@ pub fn visible_rows_for(avail_h: f64, row_h: usize) -> usize {
     ((avail_h / row_h as f64).floor() as usize).max(1)
 }
 
+/// Scroll-container height for a measured available height: at least
+/// one full row (`row_h`), otherwise the measured value. Below one row
+/// the page scrolls instead - accepted, since the chrome above the
+/// grid can be taller than a small window. NaN falls back to one row.
+pub fn grid_viewport_height(avail: f64, row_h: usize) -> f64 {
+    let row = row_h.max(1) as f64;
+    if !avail.is_finite() {
+        return row;
+    }
+    avail.max(row)
+}
+
 /// Fixed-row virtualizer geometry per mode: `(columns, row_height)`.
 /// Thumbnail/Clips are the 4-column tile grid, Filmstrip and Files
 /// are single-column row lists (Files rows are short text rows).
@@ -3084,14 +3096,31 @@ pub fn HomeView(
                 // every later resize push. The retry loop covers the
                 // eval running before the element exists.
                 let script = r#"
+                    // Space below the scroller: bottom margin of the element
+                    // itself plus padding/margin/border of every ancestor
+                    // (main 24, .app 12 at the current tokens).
+                    const bottomReserve = (start) => {
+                        let total = 0;
+                        for (let n = start; n; n = n.parentElement) {
+                            const cs = getComputedStyle(n);
+                            total += parseFloat(cs.marginBottom) || 0;
+                            if (n !== start) {
+                                total += parseFloat(cs.paddingBottom) || 0;
+                                total += parseFloat(cs.borderBottomWidth) || 0;
+                            }
+                        }
+                        return total;
+                    };
                     const attach = () => {
                         const el = document.getElementById('grid-scroller');
                         if (!el) { setTimeout(attach, 250); return; }
                         const push = () => {
                             const rect = el.getBoundingClientRect();
-                            // Available height: the window below the scroller's
-                            // top offset, minus the 44px of page padding under it.
-                            dioxus.send([el.clientWidth, Math.max(0, window.innerHeight - rect.top - 44)]);
+                            // Document-space top: the height must not grow
+                            // when the page itself is scrolled.
+                            const top = rect.top + window.scrollY;
+                            const clientH = document.documentElement.clientHeight;
+                            dioxus.send([el.clientWidth, Math.max(0, clientH - top - bottomReserve(el))]);
                         };
                         const ro = new ResizeObserver(push);
                         ro.observe(el);
@@ -3859,12 +3888,16 @@ pub fn HomeView(
         VISIBLE_ROWS * row_h
     };
     // Scroll container height: the Thumbnail/Clips tile grid is sized to
-    // the measured available height (the same number the visible rows
-    // derive from, so the page never scrolls and the window always covers
-    // the box); the row-list modes keep the fixed nominal viewport.
+    // the measured available height, clamped to at least one row (the same
+    // numbers the visible rows derive from; below one row the page scrolls
+    // - accepted when the chrome above the grid outgrows a small window).
+    // The row-list modes keep the fixed nominal viewport.
     let scroller_height_style = if is_thumb_grid {
         if grid_measured {
-            format!("height:{grid_view_h}px;")
+            format!(
+                "height:{}px;",
+                grid_viewport_height(grid_view_h, GRID_ROW_H)
+            )
         } else {
             format!("height:{}px;", VISIBLE_ROWS * GRID_ROW_H)
         }
@@ -3882,7 +3915,9 @@ pub fn HomeView(
     let full_mode_scroll = is_full;
 
     rsx! {
-        div { style: "width: 100%;",
+        div {
+            class: "home-fill",
+            style: "width: 100%; flex: 1; min-height: 0; display: flex; flex-direction: column;",
             div { class: "toolbar-row", style: "margin-bottom: 8px;",
                 input {
                     r#type: "text",
@@ -4327,7 +4362,7 @@ pub fn HomeView(
                     }
                 }
             }
-            div { style: "display: flex; gap: 12px; align-items: flex-start;",
+            div { style: "display: flex; gap: 12px; flex: 1; min-height: 0;",
                 if show_sidebar {
                     div { class: "sidebar",
                         div { style: "display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;",
@@ -6506,6 +6541,21 @@ mod tests {
         assert_eq!(visible_rows_for(0.0, 168), 1);
         assert_eq!(visible_rows_for(f64::NAN, 168), 1);
         assert_eq!(visible_rows_for(840.0, 0), 1);
+    }
+
+    #[test]
+    fn grid_viewport_height_keeps_at_least_one_row() {
+        // Below one row the scroller stays one row tall (the page
+        // scrolls instead); at or above it the measurement wins.
+        assert_eq!(grid_viewport_height(0.0, 168), 168.0);
+        assert_eq!(grid_viewport_height(38.2, 168), 168.0);
+        assert_eq!(grid_viewport_height(167.9, 168), 168.0);
+        assert_eq!(grid_viewport_height(168.0, 168), 168.0);
+        assert_eq!(grid_viewport_height(328.0, 168), 328.0);
+        assert_eq!(grid_viewport_height(-5.0, 168), 168.0);
+        assert_eq!(grid_viewport_height(f64::NAN, 168), 168.0);
+        // A zero row height still yields a positive box.
+        assert_eq!(grid_viewport_height(0.0, 0), 1.0);
     }
 
     #[test]

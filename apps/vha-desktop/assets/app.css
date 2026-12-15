@@ -583,6 +583,17 @@ h3 { font-size: var(--fs-lg); }
 
 /* --- Home -------------------------------------------------------------- */
 
+/* The Home screen hands the remaining viewport height to the grid so the
+   thumbnail scroller is sized from a measured viewport instead of the page:
+   the app becomes exactly one viewport tall, main flexes, and the row is
+   bounded so the side rails scroll inside it rather than stretching the page.
+   Below one grid row the page scrolls again (accepted). */
+.app:has(.home-fill) { height: 100vh; }
+main:has(.home-fill) { flex: 1 1 auto; }
+/* app.rs wraps the Home view in a plain `width:100%` div; it must flex too or
+   the grid column has no bounded height to fill. */
+main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+
 /* Person filter rail beside the grid: clamped width (16vw between the
    160px and 220px rails), scrolls on its own. The clamp stays literal
    (controller ruling): a token cannot hold a responsive clamp cleanly. */
