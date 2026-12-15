@@ -26,6 +26,7 @@
 //! a transient guard.)
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -879,6 +880,24 @@ fn toggle_index_selection(
     if !selection.insert(index) {
         selection.remove(&index);
     }
+}
+
+/// Hub indices of an inclusive Shift+click range, in display order:
+/// `visible` is the grid's current display order (hub indices) and
+/// `anchor`/`target` are positions in that list. Both ends are
+/// included; a reversed gesture (target before anchor) returns the
+/// same items in ascending display order. An anchor (or target) that
+/// is not a position in `visible` yields no range.
+fn range_indices(anchor: usize, target: usize, visible: &[usize]) -> Vec<usize> {
+    if anchor >= visible.len() || target >= visible.len() {
+        return Vec::new();
+    }
+    let (start, end) = if anchor <= target {
+        (anchor, target)
+    } else {
+        (target, anchor)
+    };
+    visible[start..=end].to_vec()
 }
 
 /// Tag-filter predicate for one grid item (Phase 3 Slice 3, Task 4):
@@ -2714,6 +2733,10 @@ pub fn HomeView(
     let mut query = search_query;
     let mut view_mode = view_mode;
     let mut selected_hash = use_signal(|| None::<String>);
+    // Last plain/Ctrl-clicked hub index: the anchor a Shift+click
+    // range extends from. Kept as a hub index (stable across
+    // sort/filter changes); the range resolves its display position.
+    let selection_anchor = use_signal(|| None::<usize>);
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from
     // element-relative mouse coordinates over the fixed-width tile.
@@ -3324,6 +3347,18 @@ pub fn HomeView(
     let first = if is_full { start } else { first };
     let total_rows = total.div_ceil(columns.max(1));
     let visible: Vec<GridRow> = rows.get(start..end).map(|s| s.to_vec()).unwrap_or_default();
+    // Display-ordered hub indices (File rows only, in the grid's
+    // current sort/filter order): the Shift+click range spans this
+    // order, not raw hub indices. Shared into every tile handler by
+    // Arc so a click can slice it without cloning the whole list.
+    let display_indices: Arc<Vec<usize>> = Arc::new(
+        rows.iter()
+            .filter_map(|row| match row {
+                GridRow::File(item) => Some(item.index),
+                GridRow::Folder(_) | GridRow::Up { .. } => None,
+            })
+            .collect(),
+    );
     let view_height = if is_full {
         FULL_VIEWPORT_H as usize
     } else {
@@ -3962,6 +3997,8 @@ pub fn HomeView(
                                         let mut key_selection = tag_selection;
                                         let key_batch = batch_on;
                                         let mut click_selection = tag_selection;
+                                        let mut click_anchor = selection_anchor;
+                                        let click_display = display_indices.clone();
                                         // Hover start (Slice 9, Task 2; Angular
                                         // thumbnail.ts ngOnInit/mouseLeft
                                         // defaultScreenOffset rule): a stored
@@ -3992,7 +4029,7 @@ pub fn HomeView(
                                         let heart_meta = on_meta_mutate;
                                         let files_heart_stars = item.stars;
                                         let is_batch_selected =
-                                            batch_on && selection_indices.contains(&item.index);
+                                            selection_indices.contains(&item.index);
                                         let title = if item.clean_name.is_empty() { item.file_name.clone() } else { item.clean_name.clone() };
                                         // Files-row labels (Task 3): mapped
                                         // display strings with derived
@@ -4267,8 +4304,50 @@ pub fn HomeView(
                                                             index: item_index,
                                                             thumb_index,
                                                         });
+                                                    } else if modifiers.contains(Modifiers::CONTROL)
+                                                        || modifiers.contains(Modifiers::META)
+                                                    {
+                                                        // Ctrl/meta+click toggles this
+                                                        // item in the shared selection
+                                                        // set (the ring shows outside
+                                                        // batch mode too) and moves the
+                                                        // Shift-range anchor here.
+                                                        click_anchor.set(Some(item_index));
+                                                        let mut guard = click_selection.write();
+                                                        toggle_index_selection(&mut guard, item_index);
+                                                    } else if modifiers.contains(Modifiers::SHIFT) {
+                                                        // Shift+click extends the
+                                                        // selection over the
+                                                        // display-ordered range from
+                                                        // the anchor (the last plain/
+                                                        // Ctrl click) through this
+                                                        // item; with no anchor yet
+                                                        // there is no range.
+                                                        if let Some(anchor_hub) = *click_anchor.read() {
+                                                            let anchor_pos = click_display
+                                                                .iter()
+                                                                .position(|&index| index == anchor_hub);
+                                                            let target_pos = click_display
+                                                                .iter()
+                                                                .position(|&index| index == item_index);
+                                                            if let (Some(anchor_pos), Some(target_pos)) =
+                                                                (anchor_pos, target_pos)
+                                                            {
+                                                                let range = range_indices(
+                                                                    anchor_pos,
+                                                                    target_pos,
+                                                                    &click_display,
+                                                                );
+                                                                click_selection.write().extend(range);
+                                                            }
+                                                        }
                                                     } else {
                                                         selected_hash.set(Some(item_hash_click.clone()));
+                                                        // Plain click keeps today's
+                                                        // single-select behavior and
+                                                        // drops any Ctrl/Shift set.
+                                                        click_selection.write().clear();
+                                                        click_anchor.set(Some(item_index));
                                                     }
                                                 },
                                                 ondoubleclick: move |e: MouseEvent| {
@@ -5179,6 +5258,15 @@ mod tests {
         assert!(pop_last_filter_token(&mut set));
         assert!(!pop_last_filter_token(&mut set));
         assert!(set.is_empty());
+    }
+
+    #[test]
+    fn range_indices_spans_visible_order_in_both_directions() {
+        let visible = vec![10, 30, 20, 40];
+        assert_eq!(range_indices(1, 3, &visible), vec![30, 20, 40]);
+        assert_eq!(range_indices(3, 1, &visible), vec![30, 20, 40]);
+        assert_eq!(range_indices(1, 1, &visible), vec![30]);
+        assert!(range_indices(99, 1, &visible).is_empty()); // anchor not visible
     }
 
     #[test]
