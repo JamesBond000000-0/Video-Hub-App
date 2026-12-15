@@ -21,9 +21,12 @@ if (-not (Test-Path -LiteralPath $CssPath)) {
 $Css = Get-Content -LiteralPath $CssPath -Raw
 
 # Collect every color token declared in every block matching the selector.
-function Get-TokensForSelector([string]$Selector) {
+# The selector argument is a regex fragment: `:root` is escaped, and the dark
+# block matches its whole selector list (the attribute selector plus the
+# html:has() arm that carries the tokens up to html/body).
+function Get-TokensForSelector([string]$SelectorPattern) {
     $tokens = @{}
-    $pattern = [regex]::Escape($Selector) + '\s*\{([^}]*)\}'
+    $pattern = $SelectorPattern + '\s*\{([^}]*)\}'
     foreach ($block in [regex]::Matches($Css, $pattern)) {
         foreach ($m in [regex]::Matches($block.Groups[1].Value, '--([A-Za-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;')) {
             $tokens[$m.Groups[1].Value] = $m.Groups[2].Value.ToLowerInvariant()
@@ -52,10 +55,10 @@ function Get-Contrast([string]$Foreground, [string]$Background) {
     return ($hi + 0.05) / ($lo + 0.05)
 }
 
-$RootTokens = Get-TokensForSelector ':root'
+$RootTokens = Get-TokensForSelector ([regex]::Escape(':root'))
 $DarkTokens = @{}
 foreach ($key in $RootTokens.Keys) { $DarkTokens[$key] = $RootTokens[$key] }
-$DarkOverrides = Get-TokensForSelector '[data-theme="dark"]'
+$DarkOverrides = Get-TokensForSelector '\[data-theme="dark"\](?:,\s*html:has\(\[data-theme="dark"\]\))?'
 foreach ($key in $DarkOverrides.Keys) { $DarkTokens[$key] = $DarkOverrides[$key] }
 
 # Each pair carries its own threshold: text/semantic colors are 4.5:1 (WCAG AA),

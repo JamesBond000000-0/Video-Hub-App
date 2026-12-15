@@ -54,7 +54,7 @@
   --fs-lg: 16px;
   --fs-xl: 20px;
   --fs-2xl: 24px;
-  --font-ui: system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-ui: system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", Meiryo, Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 
   /* elevation */
@@ -65,7 +65,10 @@
   --t-fast: 120ms ease;
 }
 
-[data-theme="dark"] {
+/* The :has() arm lets the tokens reach html/body too: data-theme lives on
+   .app, and the viewport scrollbar/gutter follow html's color-scheme. */
+[data-theme="dark"],
+html:has([data-theme="dark"]) {
   color-scheme: dark;
   --bg: #14161a;
   --surface: #1c1f24;
@@ -98,6 +101,11 @@ html, body {
   font-family: var(--font-ui);
 }
 
+/* Base line height for wrapped Japanese text; component rules that need
+   tighter vertical geometry (the virtualizer's px heights in home.rs)
+   override it locally. */
+body { line-height: 1.6; }
+
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 ::selection { background: var(--accent-weak); }
@@ -113,9 +121,9 @@ html, body {
    specific rules live in their own section below.
    ========================================================================== */
 
-/* Root surface. min-height (not height) so long screens still scroll, and
-   the background covers the viewport even when html/body stay on the light
-   :root tokens in dark mode (data-theme lives on this element). */
+/* Root surface. min-height (not height) so long screens still scroll; the
+   dark tokens reach html/body through the html:has([data-theme="dark"])
+   arm of the dark block above (data-theme lives on this element). */
 .app {
   min-height: 100vh;
   padding: var(--sp-5);

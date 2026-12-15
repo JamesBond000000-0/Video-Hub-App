@@ -2081,6 +2081,7 @@ pub fn App() -> Element {
         document::Style { "{APP_CSS}" }
         div {
             class: "app",
+            lang: "ja",
             "data-theme": if dark_now { "dark" } else { "light" },
             tabindex: "0",
             autofocus: true,
