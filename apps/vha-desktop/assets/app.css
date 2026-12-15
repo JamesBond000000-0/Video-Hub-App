@@ -148,13 +148,16 @@ body { line-height: 1.6; }
 
 .toolbar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-5);
+  row-gap: var(--sp-2);
 }
 
 /* One padding rhythm and radius for every button in the app. */
 .btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
@@ -166,6 +169,7 @@ body { line-height: 1.6; }
   font-family: inherit;
   font-size: var(--fs-md);
   line-height: 1.4;
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--t-fast), border-color var(--t-fast), filter var(--t-fast);
 }
@@ -313,6 +317,7 @@ body { line-height: 1.6; }
 
 .photo-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-2);
@@ -626,6 +631,7 @@ body { line-height: 1.6; }
    which supplies the padding, border and focus ring). */
 .search-input {
   flex: 1;
+  min-width: 0;
   max-width: 420px;
 }
 
