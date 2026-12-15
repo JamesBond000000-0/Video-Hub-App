@@ -60,7 +60,7 @@
 #   intact, disk fileName/timesPlayed unchanged) -> fix-wave-2
 #   probe E2: batch mode ON, select A only via row thumb, then
 #   click into B's ROW tag input => batch count unchanged
-#   ("1 selected"), type a tag + Enter via B's row editor =>
+#   (batch bar "1 <selected suffix>"), type a tag + Enter via B's row editor =>
 #   applied to the originally selected set {A} only (disk by
 #   hash, B gains nothing) -> toolbar back to
 #   Thumbnail intact (gate) -> details PANE spot-check: set
@@ -85,7 +85,7 @@ $BtnPersons  = JP @(0x4EBA,0x7269)
 $BtnStats    = JP @(0x7D71,0x8A08)
 $BtnBackHome = JP @(0x30DB,0x30FC,0x30E0,0x306B,0x623B,0x308B)
 $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
-$SelSuffix   = JP @(0x4EF6,0x9078,0x629E,0x4E2D)                                    # 件選択中
+$SelSuffix   = JP @(0x4EF6,0x9078,0x629E,0x4E2D)                                    # batch bar "<n> selected" suffix
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)

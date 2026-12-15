@@ -63,6 +63,7 @@ $BtnWizard   = JP @(0x65B0,0x898F,0x30CF,0x30D6)
 $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPersons  = JP @(0x4EBA,0x7269)
 $BtnStats    = JP @(0x7D71,0x8A08)
+$BtnHomeChip = JP @(0x30DB,0x30FC,0x30E0)   # breadcrumb root chip
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
@@ -908,7 +909,7 @@ try {
     }
     $upA = @(Find-TextExact $GlyphUp); $bA = @(Find-TextExact $titleB); $inA = @(Find-TextExact 'inner')
     $innerBandDetail = if ($inA.Count -ge 1) { (@(Get-RowBand $inA[0]) | ForEach-Object { "[$($_.Name)]@$($_.Cx),$($_.Cy)" }) -join ' ' } else { '(inner anchor missing)' }
-    $homeBtns = @(Find-ButtonsByName (Get-Root) 'Home')
+    $homeBtns = @(Find-ButtonsByName (Get-Root) $BtnHomeChip)
     $crumbSubBtns = @(Find-ButtonsByName (Get-Root) 'sub')
     $note += "subLegOk=$subLegOk rendering=[$(Get-RenderingTextNow)] upCx=$(if($upA.Count-ge 1){$upA[0].Cx}else{'-1'}) bCx=$(if($bA.Count-ge 1){$bA[0].Cx}else{'-1'}) innerCx=$(if($inA.Count-ge 1){$inA[0].Cx}else{'-1'}) upCy=$(if($upA.Count-ge 1){$upA[0].Cy}else{'-1'}) innerBand=[$innerBandDetail] homeButtons=$($homeBtns.Count) crumbSubButtons=$($crumbSubBtns.Count)"
     if (-not $subLegOk) { $null = Dump-UIA 'files-sub-timeout' }
@@ -917,7 +918,7 @@ try {
     Log-Gate 'files-sub-leg' $gateSub "inside sub: UP row first in stacked row order, Cy-primary (glyph Cy=$(if($upA.Count-ge 1){$upA[0].Cy}else{'missing'}) < inner Cy=$(if($inA.Count-ge 1){$inA[0].Cy}else{'missing'}) and < B Cy=$(if($bA.Count-ge 1){$bA[0].Cy}else{'missing'}); Cx recorded for evidence up=$(if($upA.Count-ge 1){$upA[0].Cx}else{'missing'}) inner=$(if($inA.Count-ge 1){$inA[0].Cx}else{'missing'}) B=$(if($bA.Count-ge 1){$bA[0].Cx}else{'missing'})) + B file row title=[$titleB] + inner folder row count=[$innerCount] totals size=[$innerSizeLabel] dur=[$innerDurLabel] band=[$innerBandDetail]; rendering=[$(Get-RenderingTextNow)] expected total 3; breadcrumb Home buttons=$($homeBtns.Count) sub chip buttons=$($crumbSubBtns.Count) (screenshot task16-04-files-sub.png)"
 
     # ================= Breadcrumb Home returns to root =================
-    $homeInvoked = Invoke-ButtonByName (Get-Root) 'Home'
+    $homeInvoked = Invoke-ButtonByName (Get-Root) $BtnHomeChip
     $note += "breadcrumbHomeInvoked=$homeInvoked"
     $homeOk = Poll-UiCond 30 {
         $tA = @(Find-TextExact $titleA)

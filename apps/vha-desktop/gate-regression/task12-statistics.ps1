@@ -11,7 +11,7 @@
 #   via PORTABLE_EXECUTABLE_DIR):
 #     open copy -> Statistics nav -> assert General rows
 #     (folders/files), Extraction rows (preview px, thumbs wording
-#     per screenshotSettings.fixed, clips "抽出しない" when
+#     per screenshotSettings.fixed, clips no-extract wording when
 #     clipSnippets=0 with the clip rows hidden), and length/size
 #     rows (all equal the single computed value) -> screenshot ->
 #     clean X close.
@@ -74,10 +74,10 @@ $LblAverage  = JP @(0x5E73,0x5747)
 $LblMin      = JP @(0x6700,0x5C0F)
 $LblMax      = JP @(0x6700,0x5927)
 $WatchMark   = JP @(0x20,0x28,0x76E3,0x8996,0x4E2D,0x29)
-$FragPerVideo  = JP @(0x31,0x672C,0x3042,0x305F,0x308A)                            # 1本あたり
-$FragEvery     = JP @(0x5206,0x3054,0x3068,0x306B,0x31,0x679A)                     # 分ごとに1枚
-$FragNoExtract = JP @(0x62BD,0x51FA,0x3057,0x306A,0x3044)                          # 抽出しない
-$FragSeconds   = JP @(0x79D2)                                                      # 秒
+$FragPerVideo  = JP @(0x31,0x672C,0x3042,0x305F,0x308A)                            # "<n> per video" prefix
+$FragEvery     = JP @(0x5206,0x3054,0x3068,0x306B,0x31,0x679A)                     # "one every <n> minutes" suffix
+$FragNoExtract = JP @(0x62BD,0x51FA,0x3057,0x306A,0x3044)                          # "do not extract"
+$FragSeconds   = JP @(0x79D2)                                                      # "seconds" unit
 $NeedleGrid1 = 'rendering 0..1 of 1'
 $NeedleGrid2 = 'rendering 0..2 of 2'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
