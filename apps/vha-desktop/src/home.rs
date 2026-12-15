@@ -349,6 +349,20 @@ pub(crate) fn set_stars(hub: &mut Value, image_index: usize, stars: f64) -> bool
     true
 }
 
+/// Flag `hub.images[image_index]` as deleted. The element stays in
+/// place with `deleted: true` (Angular's delete flow): `map_images`
+/// filters it out of the grid and core `hub::save` drops it from
+/// disk, so no index-based state (selection, anchor, context target,
+/// details item) ever shifts. Returns true when the target element
+/// existed.
+pub(crate) fn mark_deleted(hub: &mut Value, image_index: usize) -> bool {
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    image.insert("deleted".to_string(), Value::Bool(true));
+    true
+}
+
 /// Validate one year-input commit, mirroring Angular meta
 /// `validateYear` exactly: the parsed value is `NaN` for empty or
 /// unparseable text (⇒ `None`, the field is removed); a finite
@@ -968,6 +982,17 @@ fn menu_targets(target: usize, selection: &std::collections::HashSet<usize>) -> 
     targets
 }
 
+/// How many of the menu's target indices the current filter hides
+/// (targets absent from the visible display order). The delete
+/// confirmation warns with this count so selected-but-hidden items
+/// are never trashed silently.
+fn hidden_target_count(targets: &[usize], visible: &[usize]) -> usize {
+    targets
+        .iter()
+        .filter(|index| !visible.contains(index))
+        .count()
+}
+
 /// Conservative context-menu box, matching `.context-menu`'s
 /// max-width/max-height: the clamp reserves exactly this much room.
 const MENU_W: f64 = 300.0;
@@ -1197,16 +1222,23 @@ fn seed_from_time() -> u64 {
 /// partialPath + fileName, joined through core `hub::video_path`
 /// (traversal-safe). `None` when the source is unknown.
 pub fn full_path_for(hub_object: &Value, item: &GridItem) -> Option<PathBuf> {
-    let base = hub_object
-        .get("inputDirs")?
-        .get(item.input_source.to_string().as_str())?
-        .get("path")?
-        .as_str()?;
+    let base = source_root_for(hub_object, item)?;
     Some(vha_core::hub::video_path(
         Path::new(base),
         &item.partial_path,
         &item.file_name,
     ))
+}
+
+/// Source root of an item's input directory
+/// (`inputDirs[inputSource].path`): the base every media path is
+/// joined onto. `None` when the hub has no entry for the source.
+fn source_root_for<'a>(hub_object: &'a Value, item: &GridItem) -> Option<&'a str> {
+    hub_object
+        .get("inputDirs")?
+        .get(item.input_source.to_string().as_str())?
+        .get("path")?
+        .as_str()
 }
 
 /// Reveal a file in the OS file manager (the context menu's
@@ -2978,6 +3010,15 @@ pub fn HomeView(
     // grid tile or row): the target item index, the clamped viewport
     // origin and the keyboard-open flag; None = closed.
     let context_menu = use_signal(|| None::<ContextTarget>);
+    // Delete confirmation (Task 6): the target hub indices while the
+    // small modal is open; confirming trashes each item through core
+    // one call at a time. The `file-deleted` event bridge arm in
+    // app.rs marks the hub element deleted and saves.
+    let delete_confirm = use_signal(|| None::<Vec<usize>>);
+    // Launch-provided sink context (same as the photo viewer/settings
+    // children read): the delete confirm calls core
+    // `delete_media_file` directly with it.
+    let sink = use_context::<Arc<dyn vha_core::EventSink>>();
     // Draft for the context menu's add-tag input (Task 4): Enter
     // submits it to the whole selection and clears it.
     let menu_tag_draft = use_signal(String::new);
@@ -3318,6 +3359,20 @@ pub fn HomeView(
     // selection (navigation-only, never batch/open targets). When
     // folders are off this is every filtered item, as before.
     let filtered_indices: Vec<usize> = row_file_indices(&rows);
+    // Delete confirmation data (Task 6): the target indices while the
+    // modal is open, how many of them the current filter hides (the
+    // warning line), and the file name for a single-target delete.
+    let delete_now = delete_confirm.read().clone();
+    let delete_hidden = delete_now
+        .as_ref()
+        .map(|targets| hidden_target_count(targets, &filtered_indices))
+        .unwrap_or(0);
+    let delete_single_name = delete_now
+        .as_ref()
+        .filter(|targets| targets.len() == 1)
+        .and_then(|targets| items.iter().find(|item| item.index == targets[0]))
+        .map(|item| item.file_name.clone())
+        .unwrap_or_default();
     let selected = selected_hash
         .read()
         .as_ref()
@@ -5400,6 +5455,9 @@ pub fn HomeView(
                                             let mut close_favorite = context_menu;
                                             let mut close_rename = context_menu;
                                             let mut close_reveal = context_menu;
+                                            let mut close_delete = context_menu;
+                                            let mut open_delete = delete_confirm;
+                                            let delete_targets = context_targets.clone();
                                             let play_open = on_open;
                                             let favorite_meta = on_meta_mutate;
                                             // Navigation entries switch the global
@@ -5634,6 +5692,140 @@ pub fn HomeView(
                                                     },
                                                     "エクスプローラーで表示"
                                                 }
+                                                div { class: "context-menu-sep" }
+                                                button {
+                                                    class: "context-menu-item is-danger",
+                                                    onclick: move |_| {
+                                                        // The confirmation owns the
+                                                        // next step; the menu closes
+                                                        // so only one dialog is up.
+                                                        close_delete.set(None);
+                                                        open_delete.set(Some(
+                                                            delete_targets.clone(),
+                                                        ));
+                                                    },
+                                                    "削除"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Delete confirmation (Task 6): a small modal over the
+                    // grid, opened from the context menu's danger item.
+                    // Confirming loops core `delete_media_file` per target
+                    // (trash by default); app.rs's `file-deleted` arm marks
+                    // the hub entry deleted and saves.
+                    if let Some(delete_targets) = delete_now.clone() {
+                        {
+                            let delete_count = delete_targets.len();
+                            let hidden_note = if delete_hidden > 0 {
+                                format!(
+                                    "（うち{delete_hidden}件は現在のフィルターで非表示）"
+                                )
+                            } else {
+                                String::new()
+                            };
+                            let single_name = delete_single_name.clone();
+                            let mut cancel_backdrop = delete_confirm;
+                            let mut cancel_button = delete_confirm;
+                            let mut esc_close = delete_confirm;
+                            let mut confirm_close = delete_confirm;
+                            let mut confirm_selection = tag_selection;
+                            let mut confirm_menu = context_menu;
+                            let mut confirm_status = status_note;
+                            let confirm_sink = sink.clone();
+                            let confirm_hub = hub_object.clone();
+                            let confirm_targets = delete_targets.clone();
+                            rsx! {
+                                div {
+                                    style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
+                                    onclick: move |_| cancel_backdrop.set(None),
+                                    div {
+                                        class: "popover",
+                                        role: "dialog",
+                                        "aria-modal": "true",
+                                        "aria-label": "動画を削除",
+                                        tabindex: "0",
+                                        autofocus: true,
+                                        style: "width: min(420px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
+                                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                                        onkeydown: move |e: KeyboardEvent| {
+                                            if e.key() == Key::Escape {
+                                                e.stop_propagation();
+                                                esc_close.set(None);
+                                            }
+                                        },
+                                        h2 { style: "margin-top: 0;", "動画を削除" }
+                                        p { "{delete_count}件の動画をゴミ箱へ移動しますか？{hidden_note}" }
+                                        if delete_count == 1 && !single_name.is_empty() {
+                                            p { class: "meta", "{single_name}" }
+                                        }
+                                        div {
+                                            style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
+                                            button {
+                                                class: "btn",
+                                                onclick: move |_| cancel_button.set(None),
+                                                "キャンセル"
+                                            }
+                                            button {
+                                                class: "btn btn-danger",
+                                                onclick: move |_| {
+                                                    {
+                                                        let hub = &confirm_hub;
+                                                        let grid_items = map_images(hub);
+                                                        for index in confirm_targets.iter().copied() {
+                                                            let Some(grid_item) = grid_items
+                                                                .iter()
+                                                                .find(|item| item.index == index)
+                                                            else {
+                                                                continue;
+                                                            };
+                                                            let Some(json_item) = hub
+                                                                .get("images")
+                                                                .and_then(Value::as_array)
+                                                                .and_then(|images| images.get(index))
+                                                                .cloned()
+                                                            else {
+                                                                continue;
+                                                            };
+                                                            let Some(base_path) =
+                                                                source_root_for(hub, grid_item)
+                                                            else {
+                                                                confirm_status.set(format!(
+                                                                    "delete failed: source folder not found ({})",
+                                                                    grid_item.file_name
+                                                                ));
+                                                                continue;
+                                                            };
+                                                            // One item per call: core trashes the
+                                                            // file and emits `file-deleted` on
+                                                            // success; an Err keeps the item.
+                                                            if let Err(error) =
+                                                                vha_core::handlers::delete_media_file(
+                                                                    &confirm_sink,
+                                                                    vec![
+                                                                        Value::String(base_path.to_string()),
+                                                                        json_item,
+                                                                        Value::Bool(false),
+                                                                    ],
+                                                                )
+                                                            {
+                                                                confirm_status.set(format!(
+                                                                    "delete failed: {} ({error})",
+                                                                    grid_item.file_name
+                                                                ));
+                                                            }
+                                                        }
+                                                    }
+                                                    confirm_selection
+                                                        .set(std::collections::HashSet::new());
+                                                    confirm_menu.set(None);
+                                                    confirm_close.set(None);
+                                                },
+                                                "削除"
                                             }
                                         }
                                     }
@@ -5998,6 +6190,23 @@ mod tests {
         assert_eq!(menu_targets(7, &sel), vec![7]);
         assert_eq!(favorite_next(true), 0.5);
         assert_eq!(favorite_next(false), 5.5);
+    }
+
+    #[test]
+    fn mark_deleted_flags_without_shifting_indices() {
+        let mut hub = serde_json::json!({ "images": [ {"fileName": "a.mp4"}, {"fileName": "b.mp4"} ] });
+        assert!(mark_deleted(&mut hub, 1));
+        assert_eq!(hub["images"][0]["fileName"], "a.mp4"); // index 0 unchanged
+        assert_eq!(hub["images"][1]["deleted"], true);
+        assert!(!mark_deleted(&mut hub, 9)); // out of range
+    }
+
+    #[test]
+    fn hidden_target_count_warns_about_filtered_out_selection() {
+        let visible = vec![0, 2];
+        assert_eq!(hidden_target_count(&[0, 2], &visible), 0);
+        assert_eq!(hidden_target_count(&[0, 1, 2, 5], &visible), 2);
+        assert_eq!(hidden_target_count(&[], &visible), 0);
     }
 
     #[test]

@@ -628,6 +628,64 @@ fn handle_event(
                 status_note.set(format!("rename failed: {err_msg}"));
             }
         }
+        // Core `delete_media_file` success (handlers.rs emits the
+        // element): flag it `deleted: true` in place (never splice -
+        // every index-based state stays valid; `map_images` filters
+        // it), drop it from the batch selection, and save the hub so
+        // the removal survives a restart (`hub::save` drops deleted
+        // elements from disk).
+        "file-deleted" => {
+            if let Some(item) = args.into_iter().next() {
+                let file_name = item
+                    .get("fileName")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let partial_path = item
+                    .get("partialPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let mut updated = hub_object.read().clone();
+                let marked = updated.as_mut().and_then(|hub| {
+                    let index = hub.get("images")?.as_array()?.iter().position(|image| {
+                        image.get("deleted").and_then(Value::as_bool) != Some(true)
+                            && image
+                                .get("fileName")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                == file_name
+                            && image
+                                .get("partialPath")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                == partial_path
+                    })?;
+                    crate::home::mark_deleted(hub, index).then_some(index)
+                });
+                if let Some(index) = marked {
+                    tag_selection.write().remove(&index);
+                    let updated = updated.expect("marked implies a hub value");
+                    hub_object.set(Some(updated.clone()));
+                    if hub_path.read().is_empty() {
+                        record_hub_mutation(snapshot, &updated);
+                        status_note
+                            .set("delete: no hub path recorded; change not saved".to_string());
+                    } else if let Err(error) = save_hub_object(snapshot, &updated) {
+                        error_dialog.set(Some(ErrorDialog {
+                            title: "Error".to_string(),
+                            content: "ハブへの変更を保存できませんでした".to_string(),
+                            details: error.clone(),
+                        }));
+                        status_note.set(format!(
+                            "delete: save failed (change visible but unsaved): {error}"
+                        ));
+                    } else {
+                        status_note.set(format!("deleted: {file_name}"));
+                    }
+                }
+            }
+        }
         // Core `replace_thumbnail` completion (handlers.rs emits
         // with no args from its worker thread through the sink):
         // bump the media epoch so thumbnails re-request with the
