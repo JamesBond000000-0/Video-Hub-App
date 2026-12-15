@@ -2776,6 +2776,9 @@ pub fn HomeView(
     reduced_motion_on: bool,
     /// Sidebar "view all" (すべて表示): navigate to the Persons screen.
     on_view_persons: EventHandler<()>,
+    /// Open the hub file picker (the same handler as the header's
+    /// 「ハブを開く」 button); used by the no-hub empty state.
+    on_open_hub: EventHandler<()>,
     // Tag props (Phase 3 Slice 3): the editor (Task 3) and the
     // filter/batch UI (Task 4) consume these Signals, callbacks,
     // and toggle bools. The blurbs below pin each prop's meaning.
@@ -3100,7 +3103,14 @@ pub fn HomeView(
 
     let Some(hub_object) = hub_object else {
         return rsx! {
-            p { "no hub loaded yet — use 「ハブを開く」 to open a .vha2 hub" }
+            div { class: "toolbar-row",
+                p { "ハブが開かれていません。「ハブを開く」から .vha2 ハブを開いてください。" }
+                button {
+                    class: "btn",
+                    onclick: move |_| on_open_hub.call(()),
+                    "ハブを開く"
+                }
+            }
         };
     };
 

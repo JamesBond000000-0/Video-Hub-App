@@ -1889,6 +1889,73 @@ pub fn App() -> Element {
         screen.set(Screen::Home);
     });
 
+    // Open-hub handler shared by the header button and the no-hub
+    // empty states on the Home and Persons screens.
+    // The picker MUST run async (rfd spawns its own thread for
+    // AsyncFileDialog): the synchronous rfd dialog pumps a modal
+    // message loop on this UI thread while Dioxus holds its arena
+    // borrow for this click, so any queued tao thread-event (e.g. the
+    // render wake from screen.set below when switching Wizard ->
+    // Home) dispatches reentrantly and panics/crashes inside
+    // poll_vdom. Awaiting instead returns from the handler
+    // immediately; the dialog's modal loop lives on rfd's thread and
+    // the main loop keeps dispatching normally.
+    let state_for_open_hub = state.clone();
+    let sink_for_open_hub = sink.clone();
+    let assets_for_open_hub = assets.clone();
+    let snapshot_for_open_hub = snapshot.clone();
+    let on_open_hub = EventHandler::new(move |_: ()| {
+        if *hub_dialog_open.read() {
+            return;
+        }
+        hub_dialog_open.set(true);
+        screen.set(Screen::Home);
+        let state_for_open = state_for_open_hub.clone();
+        let sink_for_open = sink_for_open_hub.clone();
+        let assets_for_open = assets_for_open_hub.clone();
+        let snapshot_for_open = snapshot_for_open_hub.clone();
+        spawn(async move {
+            let dialog = rfd::AsyncFileDialog::new()
+                .add_filter("Video Hub", &["vha2"]);
+            let picked = dialog.pick_file().await;
+            hub_dialog_open.set(false);
+            if let Some(handle) = picked {
+                let path_string = handle.path().to_string_lossy().to_string();
+                // Flush-before-switch (core
+                // load_this_vha_file semantics): a dirty
+                // previous hub is saved first; on failure
+                // the helper emits exactly one dialog via
+                // the sink and the open is refused — the
+                // previous hub, its path, and dirty=true
+                // all stay intact for a retry.
+                if let Err(error) =
+                    crate::close_state::flush_previous_hub_before_open(
+                        &snapshot_for_open,
+                        &state_for_open,
+                        &sink_for_open,
+                    )
+                {
+                    status_note.set(format!(
+                        "hub open aborted: previous hub could not be saved: {error}"
+                    ));
+                } else if let Err(error) =
+                    vha_core::handlers::open_hub_with_feedback(
+                        &state_for_open,
+                        &sink_for_open,
+                        assets_for_open.as_ref(),
+                        vec![Value::String(path_string)],
+                    )
+                {
+                    // Core emits the error dialog itself on
+                    // failure (open_hub_with_feedback); the
+                    // shell only records the status note, so
+                    // no double dialog.
+                    status_note.set(format!("hub open failed: {error}"));
+                }
+            }
+        });
+    });
+
     let screen_now = *screen.read();
     let photo_viewer_open_now = *photo_viewer_open.read();
     let error_now = error_dialog.read().clone();
@@ -2322,70 +2389,7 @@ pub fn App() -> Element {
                 span { class: "title-lg", "Video Hub App 3" }
                 button {
                     class: "btn btn-ghost",
-                    onclick: move |_| {
-                        // The picker MUST run async (rfd spawns its own
-                        // thread for AsyncFileDialog): the synchronous
-                        // rfd dialog pumps a modal message loop on this
-                        // UI thread while Dioxus holds its arena borrow
-                        // for this click, so any queued tao thread-event
-                        // (e.g. the render wake from screen.set below
-                        // when switching Wizard -> Home) dispatches
-                        // reentrantly and panics/crashes inside
-                        // poll_vdom. Awaiting instead returns from the
-                        // handler immediately; the dialog's modal loop
-                        // lives on rfd's thread and the main loop keeps
-                        // dispatching normally.
-                        if *hub_dialog_open.read() {
-                            return;
-                        }
-                        hub_dialog_open.set(true);
-                        screen.set(Screen::Home);
-                        let state_for_open = state.clone();
-                        let sink_for_open = sink.clone();
-                        let assets_for_open = assets.clone();
-                        let snapshot_for_open = snapshot.clone();
-                        spawn(async move {
-                            let dialog = rfd::AsyncFileDialog::new()
-                                .add_filter("Video Hub", &["vha2"]);
-                            let picked = dialog.pick_file().await;
-                            hub_dialog_open.set(false);
-                            if let Some(handle) = picked {
-                                let path_string =
-                                    handle.path().to_string_lossy().to_string();
-                                // Flush-before-switch (core
-                                // load_this_vha_file semantics): a dirty
-                                // previous hub is saved first; on failure
-                                // the helper emits exactly one dialog via
-                                // the sink and the open is refused — the
-                                // previous hub, its path, and dirty=true
-                                // all stay intact for a retry.
-                                if let Err(error) =
-                                    crate::close_state::flush_previous_hub_before_open(
-                                        &snapshot_for_open,
-                                        &state_for_open,
-                                        &sink_for_open,
-                                    )
-                                {
-                                    status_note.set(format!(
-                                        "hub open aborted: previous hub could not be saved: {error}"
-                                    ));
-                                } else if let Err(error) =
-                                    vha_core::handlers::open_hub_with_feedback(
-                                        &state_for_open,
-                                        &sink_for_open,
-                                        assets_for_open.as_ref(),
-                                        vec![Value::String(path_string)],
-                                    )
-                                {
-                                    // Core emits the error dialog itself on
-                                    // failure (open_hub_with_feedback); the
-                                    // shell only records the status note, so
-                                    // no double dialog.
-                                    status_note.set(format!("hub open failed: {error}"));
-                                }
-                            }
-                        });
-                    },
+                    onclick: move |_| on_open_hub.call(()),
                     "ハブを開く"
                 }
                 button {
@@ -2458,6 +2462,7 @@ pub fn App() -> Element {
                                 show_persons_sidebar,
                                 reduced_motion_on: *reduced_motion.read(),
                                 on_view_persons,
+                                on_open_hub,
                                 tag_union,
                                 tag_intersection,
                                 tag_exclusion,
@@ -2573,6 +2578,7 @@ pub fn App() -> Element {
                             sink: crate::persons::SharedSink(sink.clone()),
                             on_navigate_home,
                             on_apply_filter,
+                            on_open_hub,
                         }
                     },
                     Screen::Statistics => rsx! {

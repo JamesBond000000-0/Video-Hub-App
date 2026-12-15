@@ -821,6 +821,9 @@ pub fn PersonsView(
     sink: SharedSink,
     on_navigate_home: EventHandler<()>,
     on_apply_filter: EventHandler<String>,
+    /// Open the hub file picker (the same handler as the header's
+    /// 「ハブを開く」 button); used by the no-hub empty state.
+    on_open_hub: EventHandler<()>,
 ) -> Element {
     let mut face_faces_person = face_faces_person;
     let mut face_faces = face_faces;
@@ -1111,7 +1114,14 @@ pub fn PersonsView(
             if ordered_persons.is_empty() {
                 div { class: "panel", style: "padding: var(--sp-7); text-align: center;",
                     if !hub_present {
-                        p { "No hub loaded yet — use 「ハブを開く」 to open a .vha2 hub." }
+                        div { class: "toolbar-row",
+                            p { "ハブが開かれていません。「ハブを開く」から .vha2 ハブを開いてください。" }
+                            button {
+                                class: "btn",
+                                onclick: move |_| on_open_hub.call(()),
+                                "ハブを開く"
+                            }
+                        }
                     } else if mismatch {
                         p { "人物が見つかりません（モデル不一致。上の注意を参照してください）。" }
                     } else {

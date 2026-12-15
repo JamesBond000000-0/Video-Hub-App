@@ -373,7 +373,7 @@ pub fn WizardView(
             input {
                 r#type: "text",
                 "aria-label": "ハブ名",
-                placeholder: "ハブ名 (英数字とスペースのみ)",
+                placeholder: "例: 私のハブ",
                 value: "{opts.future_hub_name}",
                 class: "field",
                 oninput: move |e: FormEvent| {
@@ -381,6 +381,7 @@ pub fn WizardView(
                     wizard.write().future_hub_name = clean;
                 },
             }
+            p { class: "meta", "英数字とスペースが使えます" }
             // Step 2: source folder
             p { "2. ビデオの入ったフォルダ" }
             div { class: "folder-row",
