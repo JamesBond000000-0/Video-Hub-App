@@ -583,10 +583,12 @@ h3 { font-size: var(--fs-lg); }
 
 /* --- Home -------------------------------------------------------------- */
 
-/* Person filter rail beside the grid: fixed width, scrolls on its own. */
+/* Person filter rail beside the grid: clamped width (16vw between the
+   160px and 220px rails), scrolls on its own. The clamp stays literal
+   (controller ruling): a token cannot hold a responsive clamp cleanly. */
 .sidebar {
   flex: none;
-  width: 220px;
+  width: clamp(160px, 16vw, 220px);
   overflow-y: auto;
   padding: var(--sp-4);
   border-right: 1px solid var(--border);
@@ -734,11 +736,12 @@ h3 { font-size: var(--fs-lg); }
 /* The ⌃ glyph on the up tile keeps its full 48px size. */
 .up-glyph { font-size: 48px; }
 
-/* Details pane beside the grid: fixed rail width, own left divider and
-   inner padding. The grid column takes the remaining width. */
+/* Details pane beside the grid: clamped rail width (26vw between 240px
+   and 320px), own left divider and inner padding. The grid column takes
+   the remaining width. The clamp stays literal (controller ruling). */
 .details-pane {
   flex: none;
-  width: 320px;
+  width: clamp(240px, 26vw, 320px);
   padding: var(--sp-4);
   border-left: 1px solid var(--border);
 }

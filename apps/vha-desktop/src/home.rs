@@ -4292,7 +4292,7 @@ pub fn HomeView(
                         }
                     }
                 }
-                div { style: "flex: 1; min-width: 0;",
+                div { style: "flex: 1; min-width: 320px;",
                     p { "rendering {start}..{end} of {total} (first row {first})" }
                     div {
                         onscroll: move |e: ScrollEvent| {
