@@ -1142,6 +1142,54 @@ pub fn full_path_for(hub_object: &Value, item: &GridItem) -> Option<PathBuf> {
     ))
 }
 
+/// Reveal a file in the OS file manager (the context menu's
+/// エクスプローラーで表示): Windows selects the file in Explorer,
+/// macOS reveals it in Finder, other platforms open its folder.
+/// Best effort - a failed spawn has no UI surface here.
+fn reveal_in_file_manager(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // `/select,"<path>"` must reach Explorer as one raw argument:
+        // the default arg quoting would wrap the leading `/select,`
+        // too and Explorer would treat the whole thing as a path.
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let folder = path.parent().unwrap_or(path);
+        let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+    }
+}
+
+/// Focus the details-pane rename editor for one item (the context
+/// menu's 名前を変更… action). The pane's input id is
+/// `rename-pane-{index}` while Details rows use
+/// `rename-row-{index}`, so the menu focuses the pane editor even
+/// when the same item is also mounted as a row. A few animation
+/// frames of retry cover the pane not having rendered the item yet.
+async fn focus_pane_rename(index: usize) {
+    let script = format!(
+        "const id = 'rename-pane-{index}'; \
+         const tick = (tries) => {{ \
+           const el = document.getElementById(id); \
+           if (el) {{ el.focus(); return; }} \
+           if (tries < 10) requestAnimationFrame(() => tick(tries + 1)); \
+         }}; \
+         tick(0);"
+    );
+    let _ = document::eval(&script).await;
+}
+
 /// Format a duration in seconds as `m:ss` or `h:mm:ss`.
 pub fn format_duration(seconds: f64) -> String {
     if !seconds.is_finite() || seconds <= 0.0 {
@@ -2093,6 +2141,15 @@ fn MetaEditor(
                     div { style: "margin-bottom: 4px;",
                         input {
                             key: "rename-{rename_index}",
+                            // Pane vs row ids: the context menu's
+                            // 名前を変更… focuses the pane editor
+                            // (`focus_pane_rename`) even when the same
+                            // item is also mounted as a Details row.
+                            id: if compact {
+                                format!("rename-row-{rename_index}")
+                            } else {
+                                format!("rename-pane-{rename_index}")
+                            },
                             "aria-label": "名前を変更",
                             title: "Enter: ファイル名を変更 / Esc・フォーカス外し: キャンセル",
                             r#type: "text",
@@ -3266,6 +3323,15 @@ pub fn HomeView(
     // (the right-clicked item is always in the selection, so 1 is the
     // floor).
     let context_now = *context_menu.read();
+    // The menu's target item, re-derived from the current hub object
+    // every render so its star/heart state reflects a just-applied
+    // mutation immediately.
+    let context_item = context_now.and_then(|target| {
+        items
+            .iter()
+            .find(|item| item.index == target.index)
+            .cloned()
+    });
     let context_count = selected_count.max(1);
     // Handler-specific copies for the toolbar batch toggle (exit
     // clears mode + selection in that one gesture).
@@ -5183,6 +5249,159 @@ pub fn HomeView(
                                     div {
                                         class: "context-menu-header",
                                         "{context_count}件を対象"
+                                    }
+                                    if let Some(item) = context_item {
+                                        {
+                                            let menu_index = item.index;
+                                            let menu_hash = item.hash.clone();
+                                            let menu_stars = item.stars;
+                                            let menu_is_favorite = file_row_is_favorite(&item);
+                                            // The rename editor works on clean names
+                                            // (the extension is preserved by the
+                                            // submit path), so seed it exactly like
+                                            // the pane does - never the full file
+                                            // name, which would double the extension
+                                            // on an unedited Enter.
+                                            let menu_rename_seed = item.clean_name.clone();
+                                            let menu_path = full_path_for(&hub_object, &item);
+                                            // One close handle per action: every
+                                            // item closes the menu except the star
+                                            // row, which stays open for repeated
+                                            // edits (the tag section does too).
+                                            let mut close_play = context_menu;
+                                            let mut close_full = context_menu;
+                                            let mut close_details = context_menu;
+                                            let mut close_favorite = context_menu;
+                                            let mut close_rename = context_menu;
+                                            let mut close_reveal = context_menu;
+                                            let play_open = on_open;
+                                            let favorite_meta = on_meta_mutate;
+                                            // Navigation entries switch the global
+                                            // view mode and select the clicked item;
+                                            // the multi-selection stays intact
+                                            // (spec decision 6).
+                                            let mut full_mode = view_mode;
+                                            let mut full_hash = selected_hash;
+                                            let mut details_mode = view_mode;
+                                            let mut details_hash = selected_hash;
+                                            let full_hash_value = menu_hash.clone();
+                                            let details_hash_value = menu_hash.clone();
+                                            let rename_hash_value = menu_hash.clone();
+                                            let mut rename_action_hash = selected_hash;
+                                            let mut rename_action_wip = rename_wip;
+                                            let rename_seed = menu_rename_seed.clone();
+                                            let reveal_disabled = menu_path.is_none();
+                                            let reveal_path = menu_path.clone();
+                                            rsx! {
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_play.set(None);
+                                                        // Same call as the tile
+                                                        // double-click: photos
+                                                        // route to the photo
+                                                        // viewer inside the App.
+                                                        play_open.call((menu_index, None));
+                                                    },
+                                                    "再生"
+                                                }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_full.set(None);
+                                                        full_hash.set(Some(full_hash_value.clone()));
+                                                        full_mode.set(ViewMode::Full);
+                                                    },
+                                                    "フルビューで開く"
+                                                }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_details.set(None);
+                                                        details_hash.set(Some(details_hash_value.clone()));
+                                                        details_mode.set(ViewMode::Details);
+                                                    },
+                                                    "詳細を開く"
+                                                }
+                                                div { class: "context-menu-sep" }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_favorite.set(None);
+                                                        favorite_meta.call(MetaMutation::SetStars {
+                                                            index: menu_index,
+                                                            stars: heart_toggle_stars(menu_stars),
+                                                        });
+                                                    },
+                                                    if menu_is_favorite {
+                                                        span { "✓" }
+                                                    }
+                                                    "お気に入り切替"
+                                                }
+                                                div { class: "context-menu-stars",
+                                                    for (button_value, threshold) in [(1.5, 1.0), (2.5, 2.0), (3.5, 3.0), (4.5, 4.0), (5.5, 5.0)] {
+                                                        {
+                                                            let lit = star_button_lit(menu_stars, threshold);
+                                                            let glyph = if lit { "★" } else { "☆" };
+                                                            let star_class = if lit { "is-lit" } else { "" };
+                                                            let click_value = button_value;
+                                                            let click_current = menu_stars;
+                                                            let star_meta = on_meta_mutate;
+                                                            rsx! {
+                                                                button {
+                                                                    key: "menu-star-{click_value}",
+                                                                    title: "{click_value}",
+                                                                    "aria-label": "スター {click_value}",
+                                                                    class: "{star_class}",
+                                                                    // Same click rule as the details
+                                                                    // pane's stars (clicking the current
+                                                                    // rating resets to 0.5).
+                                                                    onclick: move |_| {
+                                                                        star_meta.call(MetaMutation::SetStars {
+                                                                            index: menu_index,
+                                                                            stars: star_rating_for_click(click_current, click_value),
+                                                                        });
+                                                                    },
+                                                                    "{glyph}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_rename.set(None);
+                                                        rename_action_hash.set(Some(rename_hash_value.clone()));
+                                                        // Seed the pane's rename
+                                                        // editor with the current
+                                                        // clean name, then focus it
+                                                        // (autofocus does not
+                                                        // refire on an update).
+                                                        rename_action_wip.set(Some((
+                                                            menu_index,
+                                                            rename_seed.clone(),
+                                                        )));
+                                                        spawn(async move {
+                                                            focus_pane_rename(menu_index).await;
+                                                        });
+                                                    },
+                                                    "名前を変更…"
+                                                }
+                                                div { class: "context-menu-sep" }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    disabled: reveal_disabled,
+                                                    onclick: move |_| {
+                                                        close_reveal.set(None);
+                                                        if let Some(path) = reveal_path.clone() {
+                                                            reveal_in_file_manager(&path);
+                                                        }
+                                                    },
+                                                    "エクスプローラーで表示"
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
