@@ -37,7 +37,9 @@
 # as argv (task21 cold-open pattern; the 'd' shortcut proved unreliable
 # here). The committed shots land in gate-regression/ui-redesign/
 # (task22-menu-light.png, task22-menu-dark.png) with names derived
-# from the ACTUAL theme.
+# from the ACTUAL theme, and their mean luma is asserted (dark < 120
+# and light - dark > 60) so a run where the app ignored darkMode could
+# never pass this leg or overwrite the dark artifact with a light shot.
 # Evidence (JSONL + journey screenshots + UIA dumps) -> task22-out/
 # (uncommitted).
 $ErrorActionPreference = 'Continue'
@@ -784,24 +786,42 @@ function Type-IntoElement($el, [string]$text) {
     return $how
 }
 function Test-HeartForTitle([string]$title, [string]$heartName) {
+    # Rows/tiles are ordered top-to-bottom and each row carries exactly
+    # one heart, so attribute a heart to a row by nearest Y (the wrapper's
+    # reported rect can be clipped, so strict rect containment is flaky).
     $row = Get-TileButtonByTitle $title
     if ($null -eq $row) { return "row-not-found" }
-    $rr = $row.Current.BoundingRectangle
-    foreach ($b in @(Find-ButtonsByName (Get-Root) $heartName)) {
+    $ry = $row.Current.BoundingRectangle.Y
+    $best = $null; $bestD = [double]::MaxValue
+    foreach ($b in (Get-Buttons (Get-Root))) {
         try {
+            $n = "$($b.Current.Name)"
+            if ($n -ne $HeartOn -and $n -ne $HeartOff) { continue }
             $r = $b.Current.BoundingRectangle
-            $cy = $r.Y + $r.Height / 2
-            $cx = $r.X + $r.Width / 2
-            if ($cy -ge $rr.Y -and $cy -le ($rr.Y + $rr.Height) -and $cx -ge $rr.X -and $cx -le ($rr.X + $rr.Width)) { return "found" }
+            $d = [Math]::Abs(($r.Y + $r.Height / 2) - $ry)
+            if ($d -lt $bestD) { $bestD = $d; $best = $n }
         } catch {}
     }
-    return "not-found"
+    if ($null -eq $best) { return "heart-not-found" }
+    if ($best -eq $heartName) { return "nearest-match dist=$([Math]::Round($bestD,1))" }
+    return "nearest-other=[$best] dist=$([Math]::Round($bestD,1))"
 }
-function Switch-View([string]$btnName, [string]$expectTitle) {
+function Switch-View([string]$btnName, [string]$expectTitle, [string]$shape) {
+    # $shape: 'wide' = Files rows, 'narrow' = thumbnail tiles. Waiting only
+    # for a title match races the rerender (the old view's element still
+    # matches); wait for the new geometry instead.
     $root = Get-Root
     if (-not (Invoke-ButtonByExactName $root $btnName)) { return "FAILED invoke [$btnName]" }
-    $ok = Poll-FileCond 15 { $null -ne (Get-TileButtonByTitle $expectTitle) }
-    return "invoked=[$btnName] tileFound=$ok"
+    $ok = Poll-FileCond 20 {
+        $tile = Get-TileButtonByTitle $expectTitle
+        if ($null -eq $tile) { return $false }
+        $w = $tile.Current.BoundingRectangle.Width
+        if ($shape -eq 'wide') { return ($w -ge 800) }
+        return ($w -le 400)
+    }
+    $tileNow = Get-TileButtonByTitle $expectTitle
+    $wNow = if ($tileNow) { [int]$tileNow.Current.BoundingRectangle.Width } else { -1 }
+    return "invoked=[$btnName] shape=$shape tileW=$wNow ok=$ok"
 }
 function Set-DarkModeOnDisk([bool]$dark) {
     # Theme knob owned by the portable settings COPY (closed app only:
@@ -836,6 +856,28 @@ function Test-RecycleBin([string]$fileName) {
         foreach ($item in $bin.Items()) { if ("$($item.Name)" -eq $fileName) { return $true } }
     } catch {}
     return $false
+}
+function Get-ImageMeanLuma([string]$path) {
+    # Mean perceived luma over every 8th pixel: proves the dark capture
+    # is actually dark rather than trusting the disk theme flag alone.
+    $bmp = $null
+    try {
+        $bmp = [System.Drawing.Bitmap]::FromFile($path)
+        $sum = 0.0; $count = 0
+        for ($y = 0; $y -lt $bmp.Height; $y += 8) {
+            for ($x = 0; $x -lt $bmp.Width; $x += 8) {
+                $c = $bmp.GetPixel($x, $y)
+                $sum += 0.2126 * $c.R + 0.7152 * $c.G + 0.0722 * $c.B
+                $count += 1
+            }
+        }
+        if ($count -eq 0) { return -1.0 }
+        return [Math]::Round($sum / $count, 1)
+    } catch {
+        return -1.0
+    } finally {
+        if ($bmp) { $bmp.Dispose() }
+    }
 }
 
 $pass = $false
@@ -1013,9 +1055,18 @@ try {
     $note += "launch2TilesReady=$tileReady2 gridTotal=$(Get-GridTotalNow)"
     if (-not $tileReady2) { throw "tiles not back after dark relaunch (argv hub open)" }
     $cap2 = Capture-MenuShot 'capture-2'
-    $themesOk = $cap1.Ok -and $cap2.Ok -and ($null -ne $cap1.Dark) -and ($null -ne $cap2.Dark) -and ($cap1.Dark -ne $cap2.Dark) -and ($cap2.Dark -eq $wantDark)
+    # Luma proof: the disk flag alone could pass even if the app stopped
+    # honoring darkMode (both shots light, still named light/dark). The
+    # dark capture must be measurably darker than the light one.
+    $lightPath = if ($cap1.Dark) { $cap2.Path } else { $cap1.Path }
+    $darkPath = if ($cap1.Dark) { $cap1.Path } else { $cap2.Path }
+    $lumaLight = if ($lightPath) { Get-ImageMeanLuma $lightPath } else { -1.0 }
+    $lumaDark = if ($darkPath) { Get-ImageMeanLuma $darkPath } else { -1.0 }
+    $lumaOk = ($lumaLight -ge 0) -and ($lumaDark -ge 0) -and (($lumaLight - $lumaDark) -gt 60) -and ($lumaDark -lt 120)
+    $note += "themeLuma light=$lumaLight dark=$lumaDark diff=$([Math]::Round($lumaLight - $lumaDark,1)) ok=$lumaOk (dark<120 and light-dark>60)"
+    $themesOk = $cap1.Ok -and $cap2.Ok -and ($null -ne $cap1.Dark) -and ($null -ne $cap2.Dark) -and ($cap1.Dark -ne $cap2.Dark) -and ($cap2.Dark -eq $wantDark) -and $lumaOk
     $gateTheme = if ($themesOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'theme-screenshots' $gateTheme "$($cap1.Detail); relaunch $themeHow; $($cap2.Detail); files task22-menu-light.png / task22-menu-dark.png in ui-redesign/"
+    Log-Gate 'theme-screenshots' $gateTheme "$($cap1.Detail); relaunch $themeHow; $($cap2.Detail); luma light=$lumaLight dark=$lumaDark diff=$([Math]::Round($lumaLight - $lumaDark,1)) ok=$lumaOk (dark<120 and light-dark>60); files task22-menu-light.png / task22-menu-dark.png in ui-redesign/"
 
     # ================= (2) Favorite toggle -> heart state =================
     $tileA2 = Get-TileButtonByTitle $script:TitleA
@@ -1027,15 +1078,15 @@ try {
     }
     $starsNow = Get-DiskFieldState $script:HashA 'stars'
     # Heart state in Files view: A lit (お気に入りを取り消す), B not.
-    $viewFilesHow = Switch-View $BtnText $script:TitleA
+    $viewFilesHow = Switch-View $BtnText $script:TitleA 'wide'
     $heartOnA = Test-HeartForTitle $script:TitleA $HeartOn
     $heartOffB = Test-HeartForTitle $script:TitleB $HeartOff
-    $viewThumbHow = Switch-View $BtnThumb $script:TitleA
+    $viewThumbHow = Switch-View $BtnThumb $script:TitleA 'narrow'
     # Reopen the menu: the favorite entry shows its check glyph when all target.
     $openChk = Open-MenuOnTile (Get-TileButtonByTitle $script:TitleA)
     $favBtnNames = @(Find-ButtonsByName (Get-Root) $MenuFavorite | ForEach-Object { try { "$($_.Current.Name)" } catch { '?' } })
     $closeChk = Close-Menu
-    $gateFavorite = if ($favDisk -and ($heartOnA -eq 'found') -and ($heartOffB -eq 'found')) { 'PASS' } else { 'FAIL' }
+    $gateFavorite = if ($favDisk -and $heartOnA.StartsWith('nearest-match') -and $heartOffB.StartsWith('nearest-match')) { 'PASS' } else { 'FAIL' }
     Log-Gate 'favorite-heart' $gateFavorite "menu on A ($openFav); clicked $MenuFavorite ($favClick); disk stars=$(Get-DiskFieldState $script:HashA 'stars') poll5.5=$favDisk; Files view ($viewFilesHow): row A heart lit=[$heartOnA] row B heart unlit=[$heartOffB]; back to thumbnail ($viewThumbHow); reopened menu ($openChk) favorite entry names=[$($favBtnNames -join '|')] (check glyph recorded, not required: UIA text concat is unreliable)"
 
     # ================= (3) Ctrl+click two tiles -> header 2件 =================
