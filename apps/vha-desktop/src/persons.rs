@@ -695,6 +695,12 @@ fn scan_now(
 /// next `face-index-returning` bumps `face_index_version`.
 const SCAN_PENDING_NOTE: &str = "スキャン中…";
 
+/// Note when the completion signal never arrives (worker died, index
+/// request failed): the pending state is released after this timeout.
+const SCAN_TIMEOUT_NOTE: &str =
+    "スキャンの完了通知が届きませんでした。もう一度実行するか、アプリを再起動してください。";
+const SCAN_TIMEOUT_SECS: u64 = 600;
+
 /// Note after a scan settles with no persons: the most likely cause is
 /// missing model files, so point at the settings section.
 pub(crate) fn scan_settled_note(persons: usize) -> Option<&'static str> {
@@ -1119,12 +1125,33 @@ pub fn PersonsView(
                             let s = state_arc.clone();
                             let k = sink_arc.clone();
                             let images = images_verbatim.clone();
-                            move |_| match scan_now(&s, &k, &images) {
-                                Ok(()) => {
-                                    scan_pending.set(true);
-                                    scan_note.set(SCAN_PENDING_NOTE.to_string());
+                            move |_| {
+                                scan_pending.set(true);
+                                scan_note.set(SCAN_PENDING_NOTE.to_string());
+                                match scan_now(&s, &k, &images) {
+                                    Ok(()) => {
+                                        // Failsafe: no completion signal
+                                        // (worker died, index request
+                                        // failed) means the pending
+                                        // state would never clear.
+                                        let mut pending = scan_pending;
+                                        let mut note = scan_note;
+                                        spawn(async move {
+                                            tokio::time::sleep(std::time::Duration::from_secs(
+                                                SCAN_TIMEOUT_SECS,
+                                            ))
+                                            .await;
+                                            if *pending.read() {
+                                                pending.set(false);
+                                                note.set(SCAN_TIMEOUT_NOTE.to_string());
+                                            }
+                                        });
+                                    }
+                                    Err(error) => {
+                                        scan_pending.set(false);
+                                        scan_note.set(scan_start_error_note(&error));
+                                    }
                                 }
-                                Err(error) => scan_note.set(scan_start_error_note(&error)),
                             }
                         },
                         if *scan_pending.read() { "スキャン中…" } else { "Scan now" }
@@ -1869,6 +1896,7 @@ mod tests {
         let err = scan_start_error_note("no hub");
         assert!(err.contains("no hub"));
         assert!(err.contains("確認してください"));
+        assert!(SCAN_TIMEOUT_NOTE.contains("再起動"));
     }
 
     /// Slim-payload fixture mirroring core `face::payload()`:
