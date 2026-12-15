@@ -366,19 +366,19 @@ html, body {
   margin-top: var(--sp-6);
 }
 
-/* Two-column stats table: label left, value right-aligned on digits. */
+/* Two-column stats table: label left, value right-aligned on digits.
+   A value cell is always the second cell of its row (`td + td`), so
+   labels and the colspan heading cells keep the default left alignment. */
 .stat-table { border-collapse: collapse; }
 
-.stat-table td:not(.stat-heading) {
+.stat-table td + td {
   padding: var(--sp-1) 0 var(--sp-1) var(--sp-7);
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
-/* Group heading spanning both columns: left-aligned and set apart. */
+/* Group heading spanning both columns: set apart and emphasized. */
 .stat-heading {
   padding-top: var(--sp-7);
-  padding-left: 0;
-  text-align: left;
   font-weight: 600;
 }
