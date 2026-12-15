@@ -355,3 +355,30 @@ html, body {
   background: var(--accent);
   color: var(--on-accent);
 }
+
+/* --- Statistics -------------------------------------------------------- */
+
+/* Label/value tables side by side; wraps on narrow windows. */
+.stat-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-7);
+  margin-top: var(--sp-6);
+}
+
+/* Two-column stats table: label left, value right-aligned on digits. */
+.stat-table { border-collapse: collapse; }
+
+.stat-table td:not(.stat-heading) {
+  padding: var(--sp-1) 0 var(--sp-1) var(--sp-7);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Group heading spanning both columns: left-aligned and set apart. */
+.stat-heading {
+  padding-top: var(--sp-7);
+  padding-left: 0;
+  text-align: left;
+  font-weight: 600;
+}

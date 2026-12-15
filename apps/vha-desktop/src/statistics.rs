@@ -360,48 +360,50 @@ pub fn StatisticsView(hub_object: Signal<Option<Value>>, hub_path: Signal<String
         };
 
     rsx! {
-        div { style: "width: 100%; text-align: left;",
+        div { class: "screen",
             h2 { "{hub_name}" }
-            p { "{path_now}" }
-            h3 { "動画フォルダの場所:" }
-            for (_index, path, watch) in source_folders {
-                div { style: "margin-bottom: 6px;",
-                    span { "{path}" }
-                    if watch {
-                        span { " (監視中)" }
+            p { class: "meta", "{path_now}" }
+            div { class: "section",
+                h3 { "動画フォルダの場所:" }
+                for (_index, path, watch) in source_folders {
+                    div {
+                        span { "{path}" }
+                        if watch {
+                            span { " (監視中)" }
+                        }
                     }
                 }
             }
-            div { style: "display: flex; gap: 48px; flex-wrap: wrap; margin-top: 16px;",
-                table {
-                    tr { td { colspan: "2", strong { "一般" } } }
+            div { class: "stat-grid",
+                table { class: "stat-table",
+                    tr { td { colspan: "2", class: "stat-heading", strong { "一般" } } }
                     for (label, value) in general_rows {
                         tr {
                             td { "{label}" }
-                            td { style: "text-align: right; padding-left: 24px;", "{value}" }
+                            td { "{value}" }
                         }
                     }
-                    tr { td { colspan: "2", style: "padding-top: 24px;", strong { "抽出設定" } } }
+                    tr { td { colspan: "2", class: "stat-heading", strong { "抽出設定" } } }
                     for (label, value) in extraction_rows {
                         tr {
                             td { "{label}" }
-                            td { style: "text-align: right; padding-left: 24px;", "{value}" }
+                            td { "{value}" }
                         }
                     }
                 }
-                table {
-                    tr { td { colspan: "2", strong { "動画の長さ" } } }
+                table { class: "stat-table",
+                    tr { td { colspan: "2", class: "stat-heading", strong { "動画の長さ" } } }
                     for (label, value) in length_rows {
                         tr {
                             td { "{label}" }
-                            td { style: "text-align: right; padding-left: 24px;", "{value}" }
+                            td { "{value}" }
                         }
                     }
-                    tr { td { colspan: "2", style: "padding-top: 24px;", strong { "ファイルサイズ" } } }
+                    tr { td { colspan: "2", class: "stat-heading", strong { "ファイルサイズ" } } }
                     for (label, value) in size_rows {
                         tr {
                             td { "{label}" }
-                            td { style: "text-align: right; padding-left: 24px;", "{value}" }
+                            td { "{value}" }
                         }
                     }
                 }
