@@ -983,12 +983,14 @@ pub fn PersonsView(
                 }
             },
             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;",
-                span { style: "font-size: 18px; font-weight: bold;", "Persons" }
+                span { class: "title-lg", "Persons" }
                 button {
+                    class: "btn",
                     onclick: move |_| on_navigate_home.call(()),
                     "Back to Home"
                 }
                 button {
+                    class: "btn",
                     disabled: scan_family_disabled,
                     onclick: {
                         let s = state_arc.clone();
@@ -1000,6 +1002,7 @@ pub fn PersonsView(
                 }
                 if attributes_enabled {
                     button {
+                        class: "btn",
                         disabled: scan_family_disabled,
                         onclick: {
                             let s = state_arc.clone();
@@ -1012,7 +1015,7 @@ pub fn PersonsView(
                 }
                 if total_persons > 1 {
                     button {
-                        style: if merge_mode_now { "font-weight: bold;" } else { "" },
+                        class: if merge_mode_now { "btn btn-primary" } else { "btn" },
                         onclick: move |_| {
                             merge_mode.set(!merge_mode_now);
                             merge_selection.set(Vec::new());
@@ -1023,17 +1026,17 @@ pub fn PersonsView(
                 }
             }
             if mismatch {
-                p { style: "color: #b00020; margin: 4px 0;",
+                p { class: "meta text-danger",
                     "Model mismatch: this face index was built with a different model. \
                      Scan and Recluster are disabled — scanning now would reset the face data."
                 }
             }
             if merge_mode_now {
-                div { style: "display: flex; align-items: center; gap: 8px; margin-bottom: 8px; border: 1px solid #999; padding: 8px;",
+                div { class: "merge-bar",
                     span { "Select at least 2 people, then merge." }
                     button {
+                        class: if merge_armed_now { "btn btn-danger is-armed" } else { "btn" },
                         disabled: merge_selection_now.len() < 2,
-                        style: if merge_armed_now { "font-weight: bold; color: #b00020;" } else { "" },
                         onclick: {
                             let s = state_arc.clone();
                             let k = sink_arc.clone();
@@ -1053,6 +1056,7 @@ pub fn PersonsView(
                         " ({merge_selection_now.len()})"
                     }
                     button {
+                        class: "btn",
                         onclick: move |_| {
                             merge_mode.set(false);
                             merge_selection.set(Vec::new());
@@ -1063,7 +1067,7 @@ pub fn PersonsView(
                 }
             }
             if ordered_persons.is_empty() {
-                div { style: "border: 1px solid #999; padding: 24px; text-align: center;",
+                div { class: "panel", style: "padding: var(--sp-7); text-align: center;",
                     if !hub_present {
                         p { "No hub loaded yet — use 「ハブを開く」 to open a .vha2 hub." }
                     } else if mismatch {
@@ -1072,6 +1076,7 @@ pub fn PersonsView(
                         p { "No persons found." }
                     }
                     button {
+                        class: "btn",
                         disabled: scan_family_disabled,
                         onclick: {
                             let s = state_arc.clone();
@@ -1082,7 +1087,7 @@ pub fn PersonsView(
                         "Scan now"
                     }
                     if mismatch {
-                        p { style: "color: #b00020;",
+                        p { class: "meta text-danger",
                             "Scan now is disabled while the model mismatches."
                         }
                     }
@@ -1119,15 +1124,13 @@ pub fn PersonsView(
                                     crop_kind_for(&person.representative_face_id, &display_crops),
                                 ))
                             };
-                            let card_style = format!(
-                                "border: {}; padding: 8px; box-sizing: border-box; cursor: pointer; {}",
-                                if is_merge_selected || is_filter_active {
-                                    "2px solid #06c"
-                                } else {
-                                    "1px solid #999"
-                                },
-                                if person.hidden { "opacity: 0.55;" } else { "" }
-                            );
+                            let mut card_classes = String::from("person-card");
+                            if is_merge_selected || is_filter_active {
+                                card_classes.push_str(" is-selected");
+                            }
+                            if person.hidden {
+                                card_classes.push_str(" is-hidden");
+                            }
                             let earliest_label = earliest
                                 .get(&person.person_id)
                                 .map(|t| format_time(*t));
@@ -1139,7 +1142,7 @@ pub fn PersonsView(
                                 div {
                                     key: "{person.person_id}",
                                     title: "Click: filter Home by this person. Ctrl/Meta+click: merge selection.",
-                                    style: "{card_style}",
+                                    class: "{card_classes}",
                                     onclick: move |e: MouseEvent| {
                                         if ctrl_or_meta(&e) {
                                             merge_mode.set(true);
@@ -1177,11 +1180,11 @@ pub fn PersonsView(
                                         Some(url) => rsx! {
                                             img {
                                                 src: "{url}",
-                                                style: "width: 100%; height: 140px; object-fit: cover; display: block; background: #888;",
+                                                class: "thumb-lg",
                                             }
                                         },
                                         None => rsx! {
-                                            div { style: "width: 100%; height: 140px; background: #888;" }
+                                            div { class: "thumb-lg" }
                                         },
                                     }
                                     if is_editing {
@@ -1189,7 +1192,8 @@ pub fn PersonsView(
                                             r#type: "text",
                                             value: "{editing_name_now}",
                                             placeholder: "{display_name}",
-                                            style: "width: 100%; box-sizing: border-box; margin-top: 6px; padding: 4px;",
+                                            class: "field",
+                                            style: "margin-top: 6px;",
                                             onclick: move |e: MouseEvent| e.stop_propagation(),
                                             oninput: move |e: FormEvent| editing_name.set(e.value()),
                                             onkeydown: {
@@ -1246,19 +1250,20 @@ pub fn PersonsView(
                                             "{display_name}"
                                         }
                                     }
-                                    div { style: "color: #666; font-size: 12px; margin-top: 2px;",
+                                    div { class: "meta", style: "margin-top: 2px;",
                                         "{videos_count} videos · {faces_count} faces"
                                     }
                                     if let Some(label) = earliest_label.as_ref() {
-                                        div { style: "color: #666; font-size: 12px;",
+                                        div { class: "meta",
                                             "first at {label}"
                                         }
                                     }
                                     if let Some(label) = attributes_text.as_ref() {
-                                        div { style: "font-size: 12px; margin-top: 2px;", "{label}" }
+                                        div { class: "meta", "{label}" }
                                     }
                                     div { style: "display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;",
                                         button {
+                                            class: "btn",
                                             onclick: {
                                                 let s = state_card.clone();
                                                 let k = sink_card.clone();
@@ -1271,6 +1276,7 @@ pub fn PersonsView(
                                             if hidden_now { "Unhide" } else { "Hide" }
                                         }
                                         button {
+                                            class: "btn",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 if expanded_person_id.read().clone() == pid_for_groups {
@@ -1287,6 +1293,7 @@ pub fn PersonsView(
                                             if is_expanded { "Hide groups" } else { "Groups" }
                                         }
                                         button {
+                                            class: "btn",
                                             onclick: {
                                                 let s = state_card.clone();
                                                 let k = sink_card.clone();
@@ -1314,7 +1321,7 @@ pub fn PersonsView(
                     }
                 }
                 if visible_now < total_persons {
-                    p { style: "text-align: center; color: #666;", "…" }
+                    p { class: "meta", style: "text-align: center;", "…" }
                 }
                 if let Some(expanded) = expanded_person.as_ref() {
                     {
@@ -1324,8 +1331,8 @@ pub fn PersonsView(
                         let state_panel = state_arc.clone();
                         let sink_panel = sink_arc.clone();
                         rsx! {
-                            div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
-                                div { style: "font-weight: bold; margin-bottom: 8px;",
+                            div { class: "panel",
+                                div { class: "panel-title",
                                     "Groups: {expanded_label}"
                                 }
                                 for group in visible_expanded_groups {
@@ -1353,7 +1360,7 @@ pub fn PersonsView(
                                         rsx! {
                                             div {
                                                 key: "{key}",
-                                                style: "display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #ddd; flex-wrap: wrap;",
+                                                class: "group-row",
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: checked,
@@ -1369,10 +1376,10 @@ pub fn PersonsView(
                                                 }
                                                 match thumb_url {
                                                     Some(url) => rsx! {
-                                                        img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                                        img { src: "{url}", class: "thumb-sm" }
                                                     },
                                                     None => rsx! {
-                                                        span { style: "display: inline-block; width: 36px; height: 36px; flex: none; background: #888;" }
+                                                        span { class: "thumb-sm" }
                                                     },
                                                 }
                                                 span {
@@ -1381,7 +1388,7 @@ pub fn PersonsView(
                                                         ", {t}"
                                                     }
                                                 }
-                                                span { style: "display: flex; gap: 4px; flex-wrap: wrap;",
+                                                span { class: "tray",
                                                     for t in chips {
                                                         {
                                                             let chip_t = t;
@@ -1392,6 +1399,7 @@ pub fn PersonsView(
                                                             let chip_sink = sink_arc.clone();
                                                             rsx! {
                                                                 button {
+                                                                    class: "btn",
                                                                     title: "Play from here",
                                                                     onclick: move |_| {
                                                                         if let Some(hub) = chip_hub.as_ref() {
@@ -1408,9 +1416,10 @@ pub fn PersonsView(
                                                     }
                                                 }
                                                 if is_rep {
-                                                    span { style: "font-weight: bold;", "Representative" }
+                                                    strong { "Representative" }
                                                 } else {
                                                     button {
+                                                        class: "btn",
                                                         disabled: group_rep.is_empty(),
                                                         onclick: {
                                                             let s = state_panel.clone();
@@ -1428,6 +1437,7 @@ pub fn PersonsView(
                                 }
                                 if expanded_groups_total > expanded_limit_now {
                                     button {
+                                        class: "btn",
                                         onclick: move |_| {
                                             let mut limit = expanded_group_limit.write();
                                             *limit += 100;
@@ -1440,6 +1450,8 @@ pub fn PersonsView(
                                         label {
                                             "Move to "
                                             select {
+                                                class: "field",
+                                                style: "width: auto;",
                                                 "aria-label": "move groups to",
                                                 onchange: move |e: FormEvent| {
                                                     move_target.set(e.value());
@@ -1458,8 +1470,8 @@ pub fn PersonsView(
                                             }
                                         }
                                         button {
+                                            class: if group_armed_now { "btn btn-danger is-armed" } else { "btn" },
                                             disabled: !group_action_possible,
-                                            style: if group_armed_now { "font-weight: bold; color: #b00020;" } else { "" },
                                             onclick: {
                                                 let s = state_panel.clone();
                                                 let k = sink_panel.clone();
@@ -1492,7 +1504,7 @@ pub fn PersonsView(
                                             }
                                         }
                                         if move_target_now == "__new__" && !can_split_selected {
-                                            span { style: "color: #666;",
+                                            span { class: "meta",
                                                 "Split needs a proper subset of this person's groups."
                                             }
                                         }
@@ -1503,14 +1515,16 @@ pub fn PersonsView(
                     }
                 }
                 if !unassigned.is_empty() {
-                    div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
-                        div { style: "font-weight: bold; margin-bottom: 8px;",
+                    div { class: "panel",
+                        div { class: "panel-title",
                             "Unassigned groups"
                         }
                         div { style: "margin-bottom: 8px;",
                             label {
                                 "Move to "
                                 select {
+                                    class: "field",
+                                    style: "width: auto;",
                                     "aria-label": "move unassigned groups to",
                                     onchange: move |e: FormEvent| unassigned_move_target.set(e.value()),
                                     option { value: "", selected: unassigned_target_now.is_empty(), "" }
@@ -1544,13 +1558,13 @@ pub fn PersonsView(
                                 rsx! {
                                     div {
                                         key: "unassigned-{key}",
-                                        style: "display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #ddd; flex-wrap: wrap;",
+                                        class: "group-row",
                                         match thumb_url {
                                             Some(url) => rsx! {
-                                                img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                                img { src: "{url}", class: "thumb-sm" }
                                             },
                                             None => rsx! {
-                                                span { style: "display: inline-block; width: 36px; height: 36px; flex: none; background: #888;" }
+                                                span { class: "thumb-sm" }
                                             },
                                         }
                                         span {
@@ -1559,7 +1573,7 @@ pub fn PersonsView(
                                                 ", {t}"
                                             }
                                         }
-                                        span { style: "display: flex; gap: 4px; flex-wrap: wrap;",
+                                        span { class: "tray",
                                             for t in chips {
                                                 {
                                                     let chip_t = t;
@@ -1570,6 +1584,7 @@ pub fn PersonsView(
                                                     let chip_sink = sink_arc.clone();
                                                     rsx! {
                                                         button {
+                                                            class: "btn",
                                                             title: "Play from here",
                                                             onclick: move |_| {
                                                                 if let Some(hub) = chip_hub.as_ref() {
@@ -1586,6 +1601,7 @@ pub fn PersonsView(
                                             }
                                         }
                                         button {
+                                            class: "btn",
                                             disabled: unassigned_target_now.is_empty(),
                                             onclick: {
                                                 let s = state_arc.clone();
@@ -1602,6 +1618,7 @@ pub fn PersonsView(
                         }
                         if unassigned_total > unassigned_limit_now {
                             button {
+                                class: "btn",
                                 onclick: move |_| {
                                     let mut limit = unassigned_group_limit.write();
                                     *limit += 100;
@@ -1621,13 +1638,14 @@ pub fn PersonsView(
                     let state_viewer = state_arc.clone();
                     let sink_viewer = sink_arc.clone();
                     rsx! {
-                        div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
+                        div { class: "panel",
                             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                                span { style: "font-weight: bold;", "Detected faces: {faces_person_name}" }
-                                span { style: "color: #666; font-size: 12px;",
+                                strong { "Detected faces: {faces_person_name}" }
+                                span { class: "meta",
                                     "Click a face to use it as the thumbnail; Ctrl+click to select multiple."
                                 }
                                 button {
+                                    class: "btn btn-icon",
                                     "aria-label": "Close detected faces",
                                     title: "Close",
                                     onclick: move |_| {
@@ -1638,15 +1656,16 @@ pub fn PersonsView(
                                 }
                             }
                             if mismatch {
-                                p { style: "color: #b00020; margin: 4px 0;",
+                                p { class: "meta text-danger",
                                     "Model mismatch: pinning and exclude/restore are disabled."
                                 }
                             }
                             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0;",
-                                span { style: "color: #666;",
+                                span { class: "meta",
                                     "Selected: {selected_viewer_faces.len()}"
                                 }
                                 button {
+                                    class: "btn",
                                     disabled: mismatch || excludable_count == 0,
                                     onclick: {
                                         let s = state_viewer.clone();
@@ -1669,6 +1688,7 @@ pub fn PersonsView(
                                     "Mark false detection ({excludable_count})"
                                 }
                                 button {
+                                    class: "btn",
                                     disabled: mismatch || restorable_count == 0,
                                     onclick: {
                                         let s = state_viewer.clone();
@@ -1688,6 +1708,7 @@ pub fn PersonsView(
                                     "Restore ({restorable_count})"
                                 }
                                 button {
+                                    class: "btn",
                                     disabled: mismatch || thumbnail_face_id.is_none(),
                                     onclick: {
                                         let s = state_viewer.clone();
@@ -1704,9 +1725,9 @@ pub fn PersonsView(
                                 }
                             }
                             if faces_now.is_null() {
-                                p { style: "color: #666;", "Loading detected faces…" }
+                                p { class: "meta", "Loading detected faces…" }
                             } else if viewer_faces.is_empty() {
-                                p { style: "color: #666;", "No detected faces for this person." }
+                                p { class: "meta", "No detected faces for this person." }
                             } else {
                                 div { style: "display: flex; flex-wrap: wrap; gap: 8px;",
                                     for face in viewer_faces {
@@ -1720,19 +1741,15 @@ pub fn PersonsView(
                                             let crop_url = crate::protocol::face_crop_url(&face.face_id, true);
                                             let time_label = format_time(face.t);
                                             let is_group_rep = face.is_group_representative;
-                                            let mut face_style = String::from(
-                                                "padding: 4px; cursor: pointer; background: transparent; color: inherit;",
-                                            );
+                                            let mut face_classes = String::from("face-tile");
                                             if face.is_person_representative {
-                                                face_style.push_str("border: 3px solid #06c; ");
-                                            } else {
-                                                face_style.push_str("border: 1px solid #999; ");
+                                                face_classes.push_str(" is-representative");
                                             }
                                             if is_selected {
-                                                face_style.push_str("box-shadow: inset 0 0 0 3px #e08a00; ");
+                                                face_classes.push_str(" is-selected");
                                             }
                                             if face.excluded {
-                                                face_style.push_str("opacity: 0.65;");
+                                                face_classes.push_str(" is-excluded");
                                             }
                                             let state_face = state_viewer.clone();
                                             let sink_face = sink_viewer.clone();
@@ -1740,7 +1757,7 @@ pub fn PersonsView(
                                                 button {
                                                     key: "{fid}",
                                                     title: "Use as thumbnail",
-                                                    style: "{face_style}",
+                                                    class: "{face_classes}",
                                                     onclick: {
                                                         let s = state_face.clone();
                                                         let k = sink_face.clone();
@@ -1766,14 +1783,14 @@ pub fn PersonsView(
                                                     },
                                                     img {
                                                         src: "{crop_url}",
-                                                        style: "width: 72px; height: 72px; object-fit: cover; display: block; background: #888;",
+                                                        class: "thumb-md",
                                                     }
                                                     if face.excluded {
-                                                        span { style: "display: block; color: #b00020; font-weight: bold; font-size: 11px;",
+                                                        span { class: "meta text-danger", style: "display: block;",
                                                             "False detection"
                                                         }
                                                     }
-                                                    span { style: "display: block; font-size: 12px;",
+                                                    span { class: "meta", style: "display: block;",
                                                         "{time_label}"
                                                         if is_group_rep {
                                                             " ★"
