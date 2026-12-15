@@ -749,12 +749,21 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
 
 /* Details pane beside the grid: clamped rail width (26vw between 240px
    and 320px), own left divider and inner padding. The grid column takes
-   the remaining width. The clamp stays literal (controller ruling). */
+   the remaining width. The clamp stays literal (controller ruling).
+   It scrolls itself (tall MetaEditor content must not stretch the page)
+   and collapses below a narrow window: sidebar 160 + grid 320 + details
+   240 + the 12px row gap + main/app padding add up to roughly 800 CSS
+   px, so 900 is the conservative width above which all three fit. */
 .details-pane {
   flex: none;
   width: clamp(240px, 26vw, 320px);
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--sp-4);
   border-left: 1px solid var(--border);
+}
+@media (max-width: 900px) {
+  .details-pane { display: none; }
 }
 
 /* Full-view title line under the strip rows: single-line ellipsis. The

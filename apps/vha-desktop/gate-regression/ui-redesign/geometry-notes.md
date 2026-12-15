@@ -9,9 +9,9 @@ a 45-item fixture. The full measurement log lives in the workspace notes
 | Constant | Value | Why |
 |---|---|---|
 | `TILE_W` | 240.0 | Tile track is 240; the 232px image fits inside the 1px border (eats 2px of the 4px padding, pre-existing). Unchanged. |
-| `GRID_COLUMNS` | 4 | 4*240 = 960 fits the grid column at the tested and minimum window widths. Unchanged. |
-| `GRID_ROW_H` | **168** (was 195) | Tile content is 165.6 CSS (135 image + 16.6 caption + 4 margin + 8 padding + 2 border). 168 is the smallest 8px step that contains it; the grid pins `grid-auto-rows: 168px` so the row pitch equals the virtualizer row exactly. |
-| `VISIBLE_ROWS` | 5 | Unchanged; viewport is now 5*168 = 840. |
+| `GRID_COLUMNS` | 4 (fallback) | Runtime now: `grid_columns_for` derives the column count from the ResizeObserver-measured scroller width; the constant is only the pre-measurement fallback. At the tested widths 4*240 = 960 fit the grid column. |
+| `GRID_ROW_H` | **168** (was 195) | Tile content is **168.2** CSS by the measured fs-sm caption metric (135 image + 19.2 caption + 4 margin + 8 padding + 2 border); the 0.2px is subpixel rounding of the line box, clipped at the padding box. The earlier 165.6 figure used a 16.6px caption metric and is superseded - see "12px minimum text (batch 3, Task 6)" below. 168 stays the smallest 8px step without visible clipping; the grid pins `grid-auto-rows: 168px` so the row pitch equals the virtualizer row exactly. |
+| `VISIBLE_ROWS` | 5 (fallback) | Runtime now: `visible_rows_for` derives the visible rows from the measured available height; the constant is only the pre-measurement fallback (nominal viewport 5*168 = 840). |
 | `FILM_ROW_H` | 185 | Row wrapper is exactly row_h; content is 170.6. Unchanged. |
 | `FILES_ROW_H` | 30 | Row wrapper is exactly row_h; one text line is 26.6. Unchanged. |
 | `FULL_GALLERY_W` / `FULL_IMG_H` / `FULL_ROW_PAD` / `FULL_NOMINAL_ROW_H` / `FULL_VIEWPORT_H` / `FULL_WRAPPER_PAD` | 1000 / 140 / 30 / 170 / 850 / 4 | UIA shows Full blocks of exactly rows*140+30 (450.4 CSS for screens=10, 310.4 for screens=5) and exact block pitch; the prefix-sum spacer does not drift. Unchanged. |

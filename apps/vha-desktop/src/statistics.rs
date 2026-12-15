@@ -276,6 +276,7 @@ pub fn StatisticsView(hub_object: Signal<Option<Value>>, hub_path: Signal<String
     let Some(hub) = hub_now.as_ref() else {
         return rsx! {
             div {
+                style: "text-align: center;",
                 p { "(ハブが開かれていません)" }
             }
         };
