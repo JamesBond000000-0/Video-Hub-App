@@ -373,7 +373,7 @@ pub fn WizardView(
             input {
                 r#type: "text",
                 "aria-label": "ハブ名",
-                placeholder: "例: 私のハブ",
+                placeholder: "例: My Hub 2026",
                 value: "{opts.future_hub_name}",
                 class: "field",
                 oninput: move |e: FormEvent| {
