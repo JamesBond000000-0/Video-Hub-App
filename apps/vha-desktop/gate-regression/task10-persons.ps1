@@ -217,6 +217,33 @@ function Find-TextsContaining($root, [string]$needle) {
     }
     return $out
 }
+function Find-PersonsTitle($root) {
+    # The Persons screen title (span.title-lg) carries the same name as
+    # the header nav button and any sidebar entry, so a plain exact-name
+    # search is ambiguous. Anchor on the back-to-home button, which sits
+    # right next to the title in the main content area, and return the
+    # nearest element whose name equals the persons nav label.
+    $anchor = $null
+    foreach ($el in (Get-AllElements $root)) {
+        try {
+            if ($el.Current.Name -eq $BackHome) { $anchor = $el; break }
+        } catch {}
+    }
+    if ($null -eq $anchor) { return @() }
+    $a = $anchor.Current.BoundingRectangle
+    $ax = $a.X + $a.Width / 2; $ay = $a.Y + $a.Height / 2
+    $best = $null; $bestD = [double]::MaxValue
+    foreach ($el in (Get-AllElements $root)) {
+        try {
+            if ($el.Current.Name -ne $BtnPersons) { continue }
+            $r = $el.Current.BoundingRectangle
+            $d = [Math]::Sqrt([Math]::Pow(($r.X + $r.Width / 2) - $ax, 2) + [Math]::Pow(($r.Y + $r.Height / 2) - $ay, 2))
+            if ($d -lt $bestD) { $bestD = $d; $best = $el }
+        } catch {}
+    }
+    if ($null -eq $best) { return @() }
+    return @($best)
+}
 function Element-Center($el) {
     $r = $el.Current.BoundingRectangle
     return @{ X = [int]($r.X + $r.Width / 2); Y = [int]($r.Y + $r.Height / 2); W = $r.Width; H = $r.Height }
@@ -803,7 +830,7 @@ try {
         # Retry 2: blur-commit path (click neutral title text).
         $editsNow2 = @(Get-ElementsByType (Get-Root) 'ControlType.Edit')
         if ($editsNow2.Count -ge 1) {
-            $titleEls2 = @(Find-TextsExact (Get-Root) $BtnPersons)
+            $titleEls2 = @(Find-PersonsTitle (Get-Root))
             if ($titleEls2.Count -ge 1) { $null = Click-ElementCenter $titleEls2[0] }
             Start-Sleep -Milliseconds 400
             $renRes = Poll-Index $Copy1Dir $hubFileName 10 $renamerPred
@@ -1329,7 +1356,7 @@ try {
             $fb = @(Find-ButtonsByName $r2 $BackHome)
             if ($fb.Count -ge 1) { $focusEl = $fb[0] }
         } else {
-            $ft = @(Find-TextsExact $r2 $BtnPersons)
+            $ft = @(Find-PersonsTitle $r2)
             if ($ft.Count -ge 1) { $focusEl = $ft[0] }
         }
         if ($null -ne $focusEl) {
