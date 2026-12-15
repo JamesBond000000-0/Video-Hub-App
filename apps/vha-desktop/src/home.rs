@@ -4523,10 +4523,11 @@ pub fn HomeView(
                                                                 } else {
                                                                     format!("-{strip_offset:.2}px")
                                                                 };
-                                                                let strip_style = format!("width:{full_computed_w:.2}px; height:{FULL_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FULL_IMG_H}px; background-position-x:{strip_offset_css}; background-color:#111; cursor:pointer;");
+                                                                let strip_style = format!("width:{full_computed_w:.2}px; height:{FULL_IMG_H}px; background-image:url('{film_url}'); background-size:auto {FULL_IMG_H}px; background-position-x:{strip_offset_css};");
                                                                 rsx! {
                                                                     div {
                                                                         key: "{strip_row_val}",
+                                                                        class: "full-strip",
                                                                         style: "{strip_style}",
                                                                         onclick: move |e: MouseEvent| {
                                                                             let modifiers = e.modifiers();
@@ -4555,7 +4556,8 @@ pub fn HomeView(
                                                         // the toggle never reflows
                                                         // the prefix-sum layout.
                                                         div {
-                                                            style: format!("height:{full_title_h}px; line-height:{full_title_h}px; font-size:12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;"),
+                                                            class: "full-view",
+                                                            style: format!("height:{full_title_h}px; line-height:{full_title_h}px;"),
                                                             if show_more_info_on {
                                                                 "{full_title}"
                                                             }
@@ -4612,7 +4614,7 @@ pub fn HomeView(
                                                                     if is_hovered {
                                                                         div {
                                                                             style: format!(
-                                                                                "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
+                                                                                "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
                                                                                 (item.screens + 1) * 100
                                                                             ),
                                                                         }
@@ -4725,7 +4727,7 @@ pub fn HomeView(
                     }
                 }
                 div {
-                    style: "width: 320px; flex: none; border: 1px solid #999; padding: 10px; box-sizing: border-box;",
+                    class: "details-pane",
                     h3 { style: "margin-top: 0;", "詳細" }
                     match selected.as_ref() {
                         Some(item) => rsx! {
@@ -4766,7 +4768,7 @@ pub fn HomeView(
                             }
                         },
                         None => rsx! {
-                            p { "アイテムをクリックすると詳細がここに表示されます" }
+                            p { class: "meta", "アイテムをクリックすると詳細がここに表示されます" }
                         },
                     }
                     if picker_now.is_some() {
@@ -4783,7 +4785,8 @@ pub fn HomeView(
                                     style: "position: fixed; inset: 0; z-index: 40;",
                                     onclick: move |_| overlay_close.set(None),
                                     div {
-                                        style: format!("position: fixed; left: min({}px, calc(100vw - 180px)); top: {}px; z-index: 50; background: #fff; border: 1px solid #999; padding: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.3);", picker_pos_now.0, picker_pos_now.1 + 6.0),
+                                        class: "popover",
+                                        style: format!("position: fixed; left: min({}px, calc(100vw - 180px)); top: {}px; z-index: 50;", picker_pos_now.0, picker_pos_now.1 + 6.0),
                                         tabindex: "0",
                                         autofocus: true,
                                         onclick: move |e: MouseEvent| e.stop_propagation(),
@@ -4793,7 +4796,7 @@ pub fn HomeView(
                                             }
                                         },
                                         div {
-                                            style: "display: grid; grid-template-columns: repeat(3, 26px); gap: 4px;",
+                                            style: "display: grid; grid-template-columns: repeat(3, 16px); gap: var(--sp-2);",
                                             for hex in TAG_PALETTE {
                                                 {
                                                     let pick_tag = open_tag.clone();
@@ -4803,7 +4806,8 @@ pub fn HomeView(
                                                         button {
                                                             key: "{hex}",
                                                             title: "{hex}",
-                                                            style: format!("width: 26px; height: 26px; background: {hex}; border: 1px solid #999; cursor: pointer; padding: 0; margin: 0;"),
+                                                            class: "swatch",
+                                                            style: format!("background: {hex};"),
                                                             onclick: move |e: MouseEvent| {
                                                                 e.stop_propagation();
                                                                 pick_mutate.call(TagMutation::SetColor {
@@ -4818,7 +4822,8 @@ pub fn HomeView(
                                             }
                                         }
                                         button {
-                                            style: "margin-top: 6px; width: 100%;",
+                                            class: "btn",
+                                            style: "margin-top: var(--sp-3); width: 100%;",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 reset_mutate.call(TagMutation::SetColor {

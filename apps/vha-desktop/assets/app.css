@@ -655,3 +655,52 @@ html, body {
 
 /* The ⌃ glyph on the up tile keeps its full 48px size. */
 .up-glyph { font-size: 48px; }
+
+/* Details pane beside the grid: fixed rail width, own left divider and
+   inner padding. The grid column takes the remaining width. */
+.details-pane {
+  flex: none;
+  width: 320px;
+  padding: var(--sp-4);
+  border-left: 1px solid var(--border);
+}
+
+/* Full-view title line under the strip rows: single-line ellipsis. The
+   block height and line height are virtualizer-budgeted and stay inline. */
+.full-view {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-sm);
+}
+
+/* Full-view strip row: the repeated filmstrip composite over the dark
+   media stage. Width, height and the per-row offset are virtualizer
+   geometry and stay inline. */
+.full-strip {
+  background-repeat: no-repeat;
+  background-color: var(--media-bg);
+  cursor: pointer;
+}
+
+/* Floating tag-color picker: chrome from tokens; its anchor position is
+   computed from the click point and stays inline. */
+.popover {
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+/* One tag color in the picker grid. The color itself is data-driven and
+   stays inline. */
+.swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
