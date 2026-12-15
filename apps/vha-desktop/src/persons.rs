@@ -683,8 +683,31 @@ fn request_person_faces(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSin
 
 /// Scan-family calls all pass `hub_object["images"]` verbatim
 /// (spec amendment; the caller supplies that cloned value).
-fn scan_now(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, images: &Value) {
-    let _ = vha_core::handlers::face_scan_request(state, sink, vec![images.clone()]);
+fn scan_now(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    images: &Value,
+) -> Result<(), String> {
+    vha_core::handlers::face_scan_request(state, sink, vec![images.clone()])
+}
+
+/// Note under the Scan now button while a scan runs. Cleared when the
+/// next `face-index-returning` bumps `face_index_version`.
+const SCAN_PENDING_NOTE: &str = "スキャン中…";
+
+/// Note after a scan settles with no persons: the most likely cause is
+/// missing model files, so point at the settings section.
+pub(crate) fn scan_settled_note(persons: usize) -> Option<&'static str> {
+    if persons == 0 {
+        Some("スキャンが完了しましたが、人物は見つかりませんでした。設定 → 顔認識でモデルファイルの配置を確認してください。")
+    } else {
+        None
+    }
+}
+
+/// Actionable note when the scan request itself fails.
+pub(crate) fn scan_start_error_note(error: &str) -> String {
+    format!("スキャンを開始できませんでした: {error}。ハブが開かれているか、設定 → 顔認識を確認してください。")
 }
 
 fn recluster(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, images: &Value) {
@@ -817,10 +840,18 @@ pub fn PersonsView(
     // Payload-change reset: a new face_index bumps the version in
     // app.rs; clear both arms and the merge selection so a stale
     // arm can never execute against a different selection.
+    // Scan feedback (persons Scan now): pending while the background
+    // pass runs, cleared by the next face_index version bump, which
+    // also carries the settled note when nothing was found.
+    let mut scan_pending = use_signal(|| false);
+    let mut scan_note = use_signal(String::new);
     let mut last_for_effect = last_seen_version;
     let mut merge_selection_for_effect = merge_selection;
     let mut merge_armed_for_effect = merge_armed;
     let mut group_armed_for_effect = group_armed;
+    let mut scan_pending_for_effect = scan_pending;
+    let mut scan_note_for_effect = scan_note;
+    let face_index_for_effect = face_index;
     use_effect(move || {
         let version = *face_index_version.read();
         if version != *last_for_effect.read() {
@@ -828,6 +859,12 @@ pub fn PersonsView(
             merge_selection_for_effect.set(Vec::new());
             merge_armed_for_effect.set(false);
             group_armed_for_effect.set(false);
+            if *scan_pending_for_effect.read() {
+                scan_pending_for_effect.set(false);
+                let persons = persons_from_payload(&face_index_for_effect.read()).len();
+                scan_note_for_effect
+                    .set(scan_settled_note(persons).unwrap_or_default().to_string());
+            }
         }
     });
 
@@ -1077,14 +1114,23 @@ pub fn PersonsView(
                     }
                     button {
                         class: "btn",
-                        disabled: scan_family_disabled,
+                        disabled: scan_family_disabled || *scan_pending.read(),
                         onclick: {
                             let s = state_arc.clone();
                             let k = sink_arc.clone();
                             let images = images_verbatim.clone();
-                            move |_| scan_now(&s, &k, &images)
+                            move |_| match scan_now(&s, &k, &images) {
+                                Ok(()) => {
+                                    scan_pending.set(true);
+                                    scan_note.set(SCAN_PENDING_NOTE.to_string());
+                                }
+                                Err(error) => scan_note.set(scan_start_error_note(&error)),
+                            }
                         },
-                        "Scan now"
+                        if *scan_pending.read() { "スキャン中…" } else { "Scan now" }
+                    }
+                    if !scan_note.read().is_empty() {
+                        p { class: "meta", "{scan_note}" }
                     }
                     if mismatch {
                         p { class: "meta text-danger",
@@ -1815,6 +1861,15 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashSet;
+
+    #[test]
+    fn scan_notes_guide_when_nothing_found_or_start_fails() {
+        assert_eq!(scan_settled_note(3), None);
+        assert!(scan_settled_note(0).unwrap().contains("モデル"));
+        let err = scan_start_error_note("no hub");
+        assert!(err.contains("no hub"));
+        assert!(err.contains("確認してください"));
+    }
 
     /// Slim-payload fixture mirroring core `face::payload()`:
     /// p000001 unnamed (1 video, 10 faces), p000004 named "Bob"
