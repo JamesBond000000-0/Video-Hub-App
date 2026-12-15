@@ -3474,29 +3474,27 @@ pub fn HomeView(
                 .is_some_and(file_row_is_favorite)
         });
     let context_count = context_targets.len().max(1);
-    // Tag section data (Task 4): the selection's per-item manual tags,
-    // paired with their hub indices (`items` is the whole hub list, so
-    // every selected index resolves), and the sorted union shown as
-    // tri-state chips. Recomputed per render, so a just-applied mutation
-    // updates the marks immediately.
-    let selection_tag_rows: Vec<(usize, Vec<String>)> = selection_indices
-        .iter()
-        .filter_map(|index| {
-            items
-                .iter()
-                .find(|item| item.index == *index)
-                .map(|item| (*index, item.tags.clone()))
-        })
-        .collect();
-    let selection_tag_indices: Vec<usize> =
-        selection_tag_rows.iter().map(|(index, _)| *index).collect();
-    let selection_tags: Vec<Vec<String>> = selection_tag_rows
-        .iter()
-        .map(|(_, tags)| tags.clone())
-        .collect();
-    let menu_tags: Vec<String> = {
+    // Tag section data (Task 4) is menu-only: computed while the
+    // context menu is open, never for a closed menu (a select-all on a
+    // large hub would otherwise rescan the whole hub every render).
+    // One pass over `items` keeps the selected rows in hub order,
+    // paired with their manual tags, and the sorted union feeds the
+    // tri-state chips. Recomputed per render while open, so a
+    // just-applied mutation updates the marks immediately.
+    let (selection_tag_indices, selection_tags, menu_tags) = if context_now.is_some() {
+        let selection_tag_rows: Vec<(usize, Vec<String>)> = items
+            .iter()
+            .filter(|item| selection_set.contains(&item.index))
+            .map(|item| (item.index, item.tags.clone()))
+            .collect();
+        let indices: Vec<usize> = selection_tag_rows.iter().map(|(index, _)| *index).collect();
+        // Move the tags out of the rows instead of cloning them again.
+        let per_item_tags: Vec<Vec<String>> = selection_tag_rows
+            .into_iter()
+            .map(|(_, tags)| tags)
+            .collect();
         let mut union: Vec<String> = Vec::new();
-        for tags in &selection_tags {
+        for tags in &per_item_tags {
             for tag in tags {
                 if !union.contains(tag) {
                     union.push(tag.clone());
@@ -3504,7 +3502,9 @@ pub fn HomeView(
             }
         }
         union.sort();
-        union
+        (indices, per_item_tags, union)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
     };
     // Draft for the menu's add-tag input; Enter submits to every
     // selected index and clears it.
@@ -4579,7 +4579,13 @@ pub fn HomeView(
                                                         // at the focused row.
                                                         Key::F10
                                                             if e.modifiers()
-                                                                .contains(Modifiers::SHIFT) =>
+                                                                .contains(Modifiers::SHIFT)
+                                                                && matches!(
+                                                                    mode,
+                                                                    ViewMode::Thumbnail
+                                                                        | ViewMode::Clips
+                                                                        | ViewMode::Files
+                                                                ) =>
                                                         {
                                                             e.prevent_default();
                                                             let hash_for_open = key_menu_hash.clone();
@@ -4599,7 +4605,14 @@ pub fn HomeView(
                                                                 );
                                                             });
                                                         }
-                                                        Key::ContextMenu => {
+                                                        Key::ContextMenu
+                                                            if matches!(
+                                                                mode,
+                                                                ViewMode::Thumbnail
+                                                                    | ViewMode::Clips
+                                                                    | ViewMode::Files
+                                                            ) =>
+                                                        {
                                                             e.prevent_default();
                                                             let hash_for_open = key_menu_hash.clone();
                                                             spawn(async move {
@@ -4635,6 +4648,20 @@ pub fn HomeView(
                                                     }
                                                 },
                                                 oncontextmenu: move |e: MouseEvent| {
+                                                    // The in-app menu belongs to the
+                                                    // grid views only. Full/Filmstrip
+                                                    // and the Details views keep the
+                                                    // native webview menu (the Details
+                                                    // rows embed text inputs whose edit
+                                                    // menu must survive).
+                                                    if !matches!(
+                                                        mode,
+                                                        ViewMode::Thumbnail
+                                                            | ViewMode::Clips
+                                                            | ViewMode::Files
+                                                    ) {
+                                                        return;
+                                                    }
                                                     // In-app menu owns the gesture: no
                                                     // native webview menu. The item joins
                                                     // the selection when it is not already
@@ -5773,6 +5800,17 @@ pub fn HomeView(
                                             button {
                                                 class: "btn btn-danger",
                                                 onclick: move |_| {
+                                                    // Core's `delete_media_file`
+                                                    // prints trash failures to
+                                                    // stderr and still returns
+                                                    // Ok(()), so the Err branch
+                                                    // alone can never report a
+                                                    // failed trash: the target
+                                                    // path's existence after the
+                                                    // call is the only reliable
+                                                    // success signal.
+                                                    let mut deleted_indices: Vec<usize> = Vec::new();
+                                                    let mut failed: Vec<String> = Vec::new();
                                                     {
                                                         let hub = &confirm_hub;
                                                         let grid_items = map_images(hub);
@@ -5794,15 +5832,20 @@ pub fn HomeView(
                                                             let Some(base_path) =
                                                                 source_root_for(hub, grid_item)
                                                             else {
-                                                                confirm_status.set(format!(
-                                                                    "delete failed: source folder not found ({})",
+                                                                failed.push(format!(
+                                                                    "{}: ソースフォルダが見つかりません",
                                                                     grid_item.file_name
                                                                 ));
                                                                 continue;
                                                             };
+                                                            let target = vha_core::hub::video_path(
+                                                                std::path::Path::new(base_path),
+                                                                &grid_item.partial_path,
+                                                                &grid_item.file_name,
+                                                            );
                                                             // One item per call: core trashes the
                                                             // file and emits `file-deleted` on
-                                                            // success; an Err keeps the item.
+                                                            // success.
                                                             if let Err(error) =
                                                                 vha_core::handlers::delete_media_file(
                                                                     &confirm_sink,
@@ -5813,15 +5856,48 @@ pub fn HomeView(
                                                                     ],
                                                                 )
                                                             {
-                                                                confirm_status.set(format!(
-                                                                    "delete failed: {} ({error})",
+                                                                failed.push(format!(
+                                                                    "{}: {error}",
                                                                     grid_item.file_name
                                                                 ));
+                                                                continue;
+                                                            }
+                                                            // The file still being there means
+                                                            // the trash did not happen (core
+                                                            // swallowed the error).
+                                                            if target.exists() {
+                                                                failed.push(format!(
+                                                                    "ファイルがゴミ箱へ移動されていません。詳細: {}",
+                                                                    target.display()
+                                                                ));
+                                                            } else {
+                                                                deleted_indices.push(index);
                                                             }
                                                         }
                                                     }
-                                                    confirm_selection
-                                                        .set(std::collections::HashSet::new());
+                                                    if !failed.is_empty() {
+                                                        let more = if failed.len() > 1 {
+                                                            format!("（ほか{}件）", failed.len() - 1)
+                                                        } else {
+                                                            String::new()
+                                                        };
+                                                        confirm_status.set(format!(
+                                                            "削除できませんでした: {}{more}",
+                                                            failed[0]
+                                                        ));
+                                                    }
+                                                    // Keep the failed items
+                                                    // selected (and in the hub)
+                                                    // so the user can retry;
+                                                    // only the items actually
+                                                    // trashed leave the
+                                                    // selection.
+                                                    {
+                                                        let mut selection = confirm_selection.write();
+                                                        for index in deleted_indices {
+                                                            selection.remove(&index);
+                                                        }
+                                                    }
                                                     confirm_menu.set(None);
                                                     confirm_close.set(None);
                                                 },

@@ -681,7 +681,14 @@ fn handle_event(
                             "delete: save failed (change visible but unsaved): {error}"
                         ));
                     } else {
-                        status_note.set(format!("deleted: {file_name}"));
+                        // A failed trash in the same confirmation may
+                        // already have set an actionable error note;
+                        // the success event for a sibling item must not
+                        // overwrite it before the user reads it.
+                        let keep_error = status_note.read().starts_with("削除できませんでした");
+                        if !keep_error {
+                            status_note.set(format!("deleted: {file_name}"));
+                        }
                     }
                 }
             }
