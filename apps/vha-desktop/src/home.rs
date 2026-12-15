@@ -1473,6 +1473,30 @@ const FULL_VIEWPORT_H: f64 = 850.0;
 /// padding and the wrapper border (see `full_title_height`).
 const FULL_WRAPPER_PAD: f64 = 4.0;
 
+/// Tile-grid column count for a measured viewport width: floor
+/// division by the tile width, at least one column. Degenerate
+/// inputs (no measurement yet, NaN, a non-positive tile width) fall
+/// back to one column; the caller substitutes the nominal
+/// `GRID_COLUMNS * TILE_W` width when nothing is measured yet.
+pub fn grid_columns_for(avail_w: f64, tile_w: f64) -> usize {
+    if !avail_w.is_finite() || !tile_w.is_finite() || tile_w <= 0.0 {
+        return 1;
+    }
+    ((avail_w / tile_w).floor() as usize).max(1)
+}
+
+/// Visible virtualizer rows for a measured viewport height: floor
+/// division by the row pitch, at least one row. Degenerate inputs
+/// (no measurement yet, NaN, a zero row height) fall back to one
+/// row; the caller substitutes the nominal `VISIBLE_ROWS * row_h`
+/// height when nothing is measured yet.
+pub fn visible_rows_for(avail_h: f64, row_h: usize) -> usize {
+    if !avail_h.is_finite() || avail_h <= 0.0 || row_h == 0 {
+        return 1;
+    }
+    ((avail_h / row_h as f64).floor() as usize).max(1)
+}
+
 /// Fixed-row virtualizer geometry per mode: `(columns, row_height)`.
 /// Thumbnail/Clips are the 4-column tile grid, Filmstrip and Files
 /// are single-column row lists (Files rows are short text rows).
@@ -3043,6 +3067,57 @@ pub fn HomeView(
     // (transient guard only; pushes and derivations are
     // traced under `VHA_FILM_TRACE`).
     let film_row_w = use_signal(|| 0.0f64);
+    // Measured grid scroll-container viewport (content width and
+    // available height, in CSS px), pushed by a JS ResizeObserver on the
+    // scroller (`id="grid-scroller"`). (0, 0) until the first push
+    // lands: the render then falls back to the nominal `GRID_COLUMNS` /
+    // `VISIBLE_ROWS` geometry. The SAME derived column count feeds the
+    // CSS tracks, the spacer height and the visible window, so they can
+    // never disagree.
+    let grid_viewport = use_signal(|| (0.0f64, 0.0f64));
+    {
+        let mut grid_viewport_observer = grid_viewport;
+        use_hook(move || {
+            spawn(async move {
+                // Observe the scroller by id and stay pending forever
+                // (the final await), so the channel stays open for
+                // every later resize push. The retry loop covers the
+                // eval running before the element exists.
+                let script = r#"
+                    const attach = () => {
+                        const el = document.getElementById('grid-scroller');
+                        if (!el) { setTimeout(attach, 250); return; }
+                        const push = () => {
+                            const rect = el.getBoundingClientRect();
+                            // Available height: the window below the scroller's
+                            // top offset, minus the 44px of page padding under it.
+                            dioxus.send([el.clientWidth, Math.max(0, window.innerHeight - rect.top - 44)]);
+                        };
+                        const ro = new ResizeObserver(push);
+                        ro.observe(el);
+                        window.addEventListener('resize', push);
+                        push();
+                    };
+                    attach();
+                    await new Promise(() => {});
+                "#;
+                let mut eval = document::eval(script);
+                while let Ok(value) = eval.recv::<Value>().await {
+                    if let Some((w, h)) = eval_pair(&value) {
+                        let current = *grid_viewport_observer.read();
+                        if w.is_finite()
+                            && h.is_finite()
+                            && w > 0.0
+                            && h >= 0.0
+                            && ((current.0 - w).abs() > 0.5 || (current.1 - h).abs() > 0.5)
+                        {
+                            grid_viewport_observer.set((w, h));
+                        }
+                    }
+                }
+            });
+        });
+    }
     let mut first_row = use_signal(|| 0usize);
     // Full-view pixel scroll (Slice 10, Task 1): variable row
     // heights have no fixed row_h to invert `scroll_top` through,
@@ -3686,7 +3761,50 @@ pub fn HomeView(
         ),
     ];
 
-    let (columns, row_h) = grid_geometry(mode);
+    let (geometry_columns, row_h) = grid_geometry(mode);
+    let is_thumb_grid = matches!(mode, ViewMode::Thumbnail | ViewMode::Clips);
+    // Measured grid viewport (content width and available height of
+    // the scroll container). Before the first ResizeObserver push both
+    // values are 0 and the nominal constants stand in; afterwards the
+    // SAME derived values feed the CSS tracks, the spacer height and the
+    // visible window. A measured width with a 0 height (window smaller
+    // than the chrome above the grid) is a real 0 measurement, not
+    // "unmeasured": the scroller collapses instead of re-inflating.
+    let (grid_view_w, grid_view_h) = *grid_viewport.read();
+    let grid_measured = grid_view_w > 0.0;
+    let columns = if is_thumb_grid {
+        grid_columns_for(
+            if grid_measured {
+                grid_view_w
+            } else {
+                GRID_COLUMNS as f64 * TILE_W
+            },
+            TILE_W,
+        )
+    } else {
+        geometry_columns
+    };
+    let visible_rows = if is_thumb_grid {
+        visible_rows_for(
+            if grid_measured {
+                grid_view_h
+            } else {
+                VISIBLE_ROWS as f64 * GRID_ROW_H as f64
+            },
+            GRID_ROW_H,
+        )
+    } else {
+        VISIBLE_ROWS
+    };
+    // The window starts at a partial row (scroll_top is not a row
+    // multiple), so one overscan row covers the viewport bottom. The
+    // old fixed 840px viewport was exactly 5 × GRID_ROW_H, which hid
+    // this; a measured viewport always has a remainder.
+    let window_rows = if is_thumb_grid {
+        visible_rows + 1
+    } else {
+        VISIBLE_ROWS
+    };
     let total = rows.len();
     // Full-view variable virtualization (Slice 10, Task 1): only
     // Full derives its window and spacer height from prefix sums
@@ -3716,7 +3834,7 @@ pub fn HomeView(
     let (start, end) = if is_full {
         full_visible_window(&full_prefix, full_scroll_top_now, FULL_VIEWPORT_H)
     } else {
-        visible_range(total, first, VISIBLE_ROWS, columns)
+        visible_range(total, first, window_rows, columns)
     };
     // In Full the status line reads the window start item (the
     // fixed-row `first` index has no meaning for variable rows).
@@ -3739,6 +3857,19 @@ pub fn HomeView(
         FULL_VIEWPORT_H as usize
     } else {
         VISIBLE_ROWS * row_h
+    };
+    // Scroll container height: the Thumbnail/Clips tile grid is sized to
+    // the measured available height (the same number the visible rows
+    // derive from, so the page never scrolls and the window always covers
+    // the box); the row-list modes keep the fixed nominal viewport.
+    let scroller_height_style = if is_thumb_grid {
+        if grid_measured {
+            format!("height:{grid_view_h}px;")
+        } else {
+            format!("height:{}px;", VISIBLE_ROWS * GRID_ROW_H)
+        }
+    } else {
+        format!("height:{view_height}px;")
     };
     // Full spacer/top geometry (prefix-sum total and the window's
     // top offset); zero/unused in the fixed-row modes.
@@ -4295,6 +4426,7 @@ pub fn HomeView(
                 div { style: "flex: 1; min-width: 320px;",
                     p { "rendering {start}..{end} of {total} (first row {first})" }
                     div {
+                        id: "grid-scroller",
                         onscroll: move |e: ScrollEvent| {
                             if full_mode_scroll {
                                 // Full: keep the raw pixel scroll
@@ -4315,7 +4447,10 @@ pub fn HomeView(
                                 first_row.set((e.scroll_top() / row_h as f64) as usize);
                             }
                         },
-                        style: format!("height:{view_height}px; overflow-y: scroll; overflow-x: hidden; border: 1px solid var(--border);"),
+                        style: format!(
+                            "{scroller_height_style} overflow-y: scroll; overflow-x: {}; border: 1px solid var(--border);",
+                            if is_thumb_grid { "auto" } else { "hidden" }
+                        ),
                         div {
                             style: if is_full {
                                 format!("position:relative; height:{full_total_height}px;")
@@ -4325,7 +4460,7 @@ pub fn HomeView(
                             div {
                                 style: match mode {
                                     ViewMode::Thumbnail | ViewMode::Clips => format!(
-                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px); grid-auto-rows: {GRID_ROW_H}px;",
+                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({columns}, {TILE_W}px); grid-auto-rows: {GRID_ROW_H}px;",
                                         first * row_h
                                     ),
                                     // Details (Slice 11, Task 2): the
@@ -6342,6 +6477,94 @@ mod tests {
         assert_eq!(visible_range(0, 0, 5, 4), (0, 0));
         assert_eq!(visible_range(3, 9, 5, 4), (3, 3));
         assert_eq!(visible_range(10, 0, 5, 0), (0, 5)); // columns clamp to 1
+    }
+
+    #[test]
+    fn grid_columns_follow_the_available_width() {
+        assert_eq!(grid_columns_for(960.0, 240.0), 4);
+        assert_eq!(grid_columns_for(480.0, 240.0), 2);
+        assert_eq!(grid_columns_for(100.0, 240.0), 1);
+        // Floor division: one pixel short loses a column, exactly
+        // one full tile keeps it.
+        assert_eq!(grid_columns_for(959.0, 240.0), 3);
+        assert_eq!(grid_columns_for(1200.0, 240.0), 5);
+        // No measurement yet / degenerate inputs: one column.
+        assert_eq!(grid_columns_for(0.0, 240.0), 1);
+        assert_eq!(grid_columns_for(f64::NAN, 240.0), 1);
+        assert_eq!(grid_columns_for(960.0, 0.0), 1);
+    }
+
+    #[test]
+    fn visible_rows_follow_the_available_height() {
+        assert_eq!(visible_rows_for(840.0, 168), 5);
+        assert_eq!(visible_rows_for(100.0, 168), 1);
+        // Partial rows do not count.
+        assert_eq!(visible_rows_for(167.0, 168), 1);
+        assert_eq!(visible_rows_for(335.0, 168), 1);
+        assert_eq!(visible_rows_for(336.0, 168), 2);
+        // No measurement yet / degenerate inputs: one row.
+        assert_eq!(visible_rows_for(0.0, 168), 1);
+        assert_eq!(visible_rows_for(f64::NAN, 168), 1);
+        assert_eq!(visible_rows_for(840.0, 0), 1);
+    }
+
+    #[test]
+    fn grid_window_geometry_is_exact_for_every_column_count() {
+        // The tile grid, spacer and window all read ONE column count
+        // derived from the measured width. Walk widths covering every
+        // column count 1..=8 and pin the invariants the virtualizer
+        // relies on.
+        let row_h = GRID_ROW_H;
+        let total = 53usize;
+        let widths = [
+            240.0, 480.0, 720.0, 960.0, 1200.0, 1440.0, 1680.0, 1920.0,
+        ];
+        let mut seen = Vec::new();
+        for avail_w in widths {
+            let columns = grid_columns_for(avail_w, TILE_W);
+            seen.push(columns);
+            let total_rows = total.div_ceil(columns);
+            let spacer_h = total_rows * row_h;
+            for first in 0..total_rows {
+                // Window top is a row offset inside the spacer, and
+                // the window starts at exactly that row's first item.
+                let top = first * row_h;
+                assert!(top < spacer_h);
+                let (start, end) = visible_range(total, first, VISIBLE_ROWS, columns);
+                assert_eq!(start, (first * columns).min(total));
+                assert!(start <= end && end <= total);
+                // Scroll division inverts the window top.
+                let scroll_top = top + row_h / 2;
+                assert_eq!(scroll_top / row_h, first);
+            }
+            // At the scroll end the spacer bottom is exactly the last
+            // row's bottom and the window reaches the last item.
+            let last = total_rows - 1;
+            assert_eq!(last * row_h + row_h, spacer_h);
+            let (_, end) = visible_range(total, last, VISIBLE_ROWS, columns);
+            assert_eq!(end, total);
+        }
+        // 240..=1920 in 240px steps covers every column count.
+        assert_eq!(seen, (1..=8).collect::<Vec<_>>());
+
+        // A measured viewport is rarely a multiple of row_h. With a
+        // remainder, floor(viewport / row_h) rows starting at the
+        // scroll-end row stop one row short of the last item; the
+        // caller renders one overscan row to close that gap.
+        let viewport_h = 5.0 * row_h as f64 + 40.0;
+        let rows = visible_rows_for(viewport_h, row_h);
+        assert_eq!(rows, 5);
+        for avail_w in [240.0, 960.0, 1920.0] {
+            let columns = grid_columns_for(avail_w, TILE_W);
+            let total_rows = total.div_ceil(columns);
+            let spacer_h = total_rows * row_h;
+            let scroll_top = spacer_h as f64 - viewport_h;
+            let first = ((scroll_top / row_h as f64) as usize).min(total_rows - 1);
+            let (_, end) = visible_range(total, first, rows, columns);
+            assert!(end < total, "columns={columns} first={first}");
+            let (_, end) = visible_range(total, first, rows + 1, columns);
+            assert_eq!(end, total, "columns={columns} first={first}");
+        }
     }
 
     #[test]
