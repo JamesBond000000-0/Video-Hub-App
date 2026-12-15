@@ -609,9 +609,12 @@ body { line-height: 1.6; }
   font-size: var(--fs-sm);
 }
 
-/* Compact button inside a chip: shared .btn shrunk to the chip height. */
+/* Compact button inside a chip: shared .btn shrunk to the chip height.
+   Like .chip-tag .btn it is not a standalone control, so it opts out of
+   the 28px minimum. */
 .filter-chip .btn {
   padding: 0 var(--sp-1);
+  min-height: 0;
   border: 0;
   background: transparent;
   color: inherit;
