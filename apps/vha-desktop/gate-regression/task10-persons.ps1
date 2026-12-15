@@ -1,4 +1,4 @@
-﻿# Task 10 (Phase 3 slice 2): GUI verification of the persons/face UI
+# Task 10 (Phase 3 slice 2): GUI verification of the persons/face UI
 # on a throwaway COPY of the visual-check2 fixture.
 #
 # Journey (core): open fixture copy (inputDirs rewritten in the COPY
@@ -1406,7 +1406,7 @@ try {
     $root = Get-Root
     if (-not (Invoke-ButtonByName $root $BtnSettings)) { throw "Settings nav not invoked" }
     Start-Sleep -Milliseconds 1500
-    $faceHdr = Wait-Text (Get-Root) 'Face recognition' 15
+    $faceHdr = Wait-Text (Get-Root) (JP @(0x9854,0x8A8D,0x8B58)) 15
     $note += "settingsFaceHeader=[$faceHdr]"
     if ($null -eq $faceHdr) { throw "Face recognition section not shown in Settings" }
     # Face enabled: read copy .vha2 state while running, toggle, poll.
@@ -1543,18 +1543,18 @@ try {
             $dlOk = $true
             $optNotes += 'lightFilesAlreadyPresent=true downloadSkipped=already-downloaded'
         } else {
-            $dlPresent = @(Find-ButtonsByName (Get-Root) 'Download models').Count
+            $dlPresent = @(Find-ButtonsByName (Get-Root) (JP @(0x30E2,0x30C7,0x30EB,0x3092,0x30C0,0x30A6,0x30F3,0x30ED,0x30FC,0x30C9))).Count
             $optNotes += "downloadButtonPresent=$dlPresent"
             if ($dlPresent -lt 1) { throw "optional: Download models button not present (status known?)" }
             $root = Get-Root
-            if (-not (Invoke-ButtonByName $root 'Download models')) { throw "optional: Download button not invoked" }
+            if (-not (Invoke-ButtonByName $root (JP @(0x30E2,0x30C7,0x30EB,0x3092,0x30C0,0x30A6,0x30F3,0x30ED,0x30FC,0x30C9)))) { throw "optional: Download button not invoked" }
             $dlOk = Poll-FileCond $dlDeadlineSec {
                 (Test-Path (Join-Path $ModelsRoot 'light\det_500m.onnx')) -and
                 (Test-Path (Join-Path $ModelsRoot 'light\w600k_mbf.onnx'))
             }
         }
         $completeTxt = $null
-        try { $completeTxt = Test-TextPresent (Get-Root) 'Download complete.' } catch {}
+        try { $completeTxt = Test-TextPresent (Get-Root) (JP @(0x30C0,0x30A6,0x30F3,0x30ED,0x30FC,0x30C9,0x5B8C,0x4E86,0x3002)) } catch {}
         $errTxt = $null
         try { $errTxt = Test-TextPresent (Get-Root) ([char]0x2717) } catch {}
         $optNotes += "downloadFilesPresent=$dlOk completeText=[$completeTxt] errMark=[$errTxt]"
@@ -1570,18 +1570,18 @@ try {
         $optNotes += "scanCopyOpenDialogs=$dlg3"
         $null = Invoke-ButtonByName (Get-Root) $BtnSettings
         Start-Sleep -Milliseconds 1500
-        $readyTxt = Wait-Text (Get-Root) 'Model files found:' 20
+        $readyTxt = Wait-Text (Get-Root) (JP @(0x30E2,0x30C7,0x30EB,0x30D5,0x30A1,0x30A4,0x30EB,0x304C,0x898B,0x3064,0x304B,0x308A,0x307E,0x3057,0x305F,0x3A)) 20
         $optNotes += "scanCopyModelReadyText=[$readyTxt]"
         $scanEnabled = $false
         $scanDeadline = (Get-Date).AddSeconds(20)
         while ((Get-Date) -lt $scanDeadline) {
-            if (Test-ButtonEnabled (Get-Root) 'Scan faces now') { $scanEnabled = $true; break }
+            if (Test-ButtonEnabled (Get-Root) (JP @(0x4ECA,0x3059,0x3050,0x9854,0x3092,0x30B9,0x30AD,0x30E3,0x30F3))) { $scanEnabled = $true; break }
             Start-Sleep -Milliseconds 600
         }
         $optNotes += "scanNowEnabled=$scanEnabled"
         if (-not $scanEnabled) { throw "optional: Scan faces now not enabled on scan copy" }
         $root = Get-Root
-        if (-not (Invoke-ButtonByName $root 'Scan faces now')) { throw "optional: Scan faces now not invoked" }
+        if (-not (Invoke-ButtonByName $root (JP @(0x4ECA,0x3059,0x3050,0x9854,0x3092,0x30B9,0x30AD,0x30E3,0x30F3)))) { throw "optional: Scan faces now not invoked" }
         $scanIdx = Join-Path $ScanCopyDir 'vha-gerrardon\faces\index.json'
         $scanOk = Poll-FileCond 600 {
             if (-not (Test-Path $scanIdx)) { return $false }

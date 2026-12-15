@@ -519,7 +519,7 @@ pub fn normalize_face_pack(pack: &str) -> &str {
 pub fn face_download_size_label(pack: &str) -> &'static str {
     match normalize_face_pack(pack) {
         "light" => "~15 MB",
-        "lvface" => "~77 MB + detector",
+        "lvface" => "~77 MB + 検出器",
         _ => "~289 MB",
     }
 }
@@ -2050,11 +2050,11 @@ pub fn SettingsView(
             // `settings_load_failed` disables ONLY the
             // showPersonsSidebar checkbox here (it writes
             // settings.json; the face section writes the hub file).
-            h3 { "Face recognition" }
+            h3 { "顔認識" }
             if face_visible {
                 div { class: "section",
                     if !hub_present {
-                        p { "No hub open: face settings cannot be changed until a hub is opened (they are stored per hub)." }
+                        p { "ハブが開かれていません: 顔認識の設定はハブを開くまで変更できません（ハブごとに保存されます）。" }
                     }
                     label { class: "toggle-row",
                         input {
@@ -2073,7 +2073,7 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " Enable face recognition"
+                        " 顔認識を有効にする"
                     }
                     label { class: "toggle-row",
                         input {
@@ -2092,10 +2092,10 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " Scan faces of new videos automatically"
+                        " 新しい動画の顔を自動でスキャンする"
                     }
                     div { class: "section",
-                        label { "Model pack: " }
+                        label { "モデルパック: " }
                         select {
                             "aria-label": "face model pack",
                             disabled: face_inputs_disabled,
@@ -2116,7 +2116,7 @@ pub fn SettingsView(
                         }
                     }
                     div { class: "section",
-                        label { "Execution provider: " }
+                        label { "実行プロバイダ: " }
                         select {
                             "aria-label": "face provider",
                             disabled: face_inputs_disabled,
@@ -2153,10 +2153,10 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " Estimate age & gender (optional)"
+                        " 年齢・性別を推定する（任意）"
                     }
                     div { class: "section",
-                        label { "Clustering threshold: " }
+                        label { "クラスタリングしきい値: " }
                         input {
                             r#type: "number",
                             "aria-label": "face clusterThreshold",
@@ -2194,15 +2194,15 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " Show people in the sidebar"
+                        " サイドバーに人物を表示"
                     }
                     if status_known {
                         div { class: "section",
                             div {
                                 if model_ready {
-                                    "Model files found:"
+                                    "モデルファイルが見つかりました:"
                                 } else {
-                                    "Model files not found. Place the model files in this folder:"
+                                    "モデルファイルが見つかりません。このフォルダに配置してください:"
                                 }
                             }
                             div { style: "word-break: break-all;", "{models_dir}" }
@@ -2217,9 +2217,9 @@ pub fn SettingsView(
                             if provider_info.is_some() {
                                 div {
                                     if provider_effective.is_empty() {
-                                        div { "Active provider: not started yet (requested: {provider_requested}). It is resolved when the next scan starts." }
+                                        div { "使用中のプロバイダ: まだ未実行（要求: {provider_requested}）。次のスキャン開始時に決定されます。" }
                                     } else {
-                                        div { "Active provider: {provider_effective} (requested: {provider_requested})" }
+                                        div { "使用中のプロバイダ: {provider_effective}（要求: {provider_requested}）" }
                                     }
                                     for (attempt_provider, attempt_error) in failed_provider_attempts {
                                         {
@@ -2229,9 +2229,9 @@ pub fn SettingsView(
                                         }
                                     }
                                     if provider_cuda_present {
-                                        div { "CUDA provider libraries: placed ✓" }
+                                        div { "CUDA プロバイダライブラリ: 配置済み ✓" }
                                     } else {
-                                        div { "CUDA provider libraries: not placed. Place onnxruntime_providers_cuda and onnxruntime_providers_shared in this folder:" }
+                                        div { "CUDA プロバイダライブラリ: 未配置。onnxruntime_providers_cuda と onnxruntime_providers_shared をこのフォルダに置いてください:" }
                                         if !provider_ort_bin_dir.is_empty() {
                                             div { style: "word-break: break-all;", "{provider_ort_bin_dir}" }
                                         }
@@ -2244,7 +2244,7 @@ pub fn SettingsView(
                                         div { class: "toolbar-row",
                                             if download_stage == "extracting" {
                                                 progress {}
-                                                span { " Extracting…" }
+                                                span { " 展開中…" }
                                             } else if download_total > 0 {
                                                 progress { value: "{download_percent}", max: "100" }
                                                 span { " {download_text}" }
@@ -2259,14 +2259,14 @@ pub fn SettingsView(
                                                         &state_download_cancel.0,
                                                     );
                                                 },
-                                                "Cancel"
+                                                "キャンセル"
                                             }
                                         }
                                     } else if download_terminal {
                                         if download_stage == "done" {
-                                            p { "Download complete." }
+                                            p { "ダウンロード完了。" }
                                         } else if download_stage == "cancelled" {
-                                            p { "Download cancelled." }
+                                            p { "ダウンロードをキャンセルしました。" }
                                         } else {
                                             p { "✗ {download_message}" }
                                         }
@@ -2298,30 +2298,30 @@ pub fn SettingsView(
                                                     ));
                                                 }
                                             },
-                                            "Download models ({download_size_label})"
+                                            "モデルをダウンロード（{download_size_label}）"
                                         }
                                     }
-                                    p { "Downloads the selected pack into the folder above." }
+                                    p { "選択中のパックを上のフォルダにダウンロードします。" }
                                 }
                             }
                         }
                     }
                     if face_mismatch {
                         div { class: "text-danger",
-                            "The existing face data was created with a different model pack. It will be rebuilt on the next scan. Scan now and Re-run classification are disabled while it mismatches."
+                            "既存の顔データは別のモデルパックで作成されています。次回スキャン時に再構築されます。不一致の間は「今すぐ顔をスキャン」と「再分類を実行」は無効です。"
                         }
                     }
                     if let Some((scanned_videos, total_faces, total_persons)) = face_stats_now {
                         div { class: "meta",
-                            "Scanned videos: {scanned_videos} · Faces found: {total_faces} · People: {total_persons}"
+                            "スキャン済み動画: {scanned_videos} · 検出した顔: {total_faces} · 人物: {total_persons}"
                         }
                     }
                     if face_attributes && status_known {
                         div { class: "meta",
                             if genderage_present {
-                                "genderage.onnx found: attribute estimation is available."
+                                "genderage.onnx が見つかりました: 属性推定を利用できます。"
                             } else {
-                                "genderage.onnx not found: place it in the model folder of the quality pack (it ships only with buffalo_l). Attributes are unavailable."
+                                "genderage.onnx が見つかりません: quality パックのモデルフォルダに配置してください（buffalo_l にのみ含まれます）。属性推定は利用できません。"
                             }
                         }
                     }
@@ -2339,7 +2339,7 @@ pub fn SettingsView(
                                     );
                                 }
                             },
-                            "Scan faces now"
+                            "今すぐ顔をスキャン"
                         }
                         button {
                             disabled: recluster_disabled,
@@ -2354,7 +2354,7 @@ pub fn SettingsView(
                                     );
                                 }
                             },
-                            "Re-run classification"
+                            "再分類を実行"
                         }
                     }
                 }
@@ -3343,7 +3343,7 @@ mod tests {
     fn face_download_helpers_match_angular_labels_and_math() {
         assert_eq!(face_download_size_label("quality"), "~289 MB");
         assert_eq!(face_download_size_label("light"), "~15 MB");
-        assert_eq!(face_download_size_label("lvface"), "~77 MB + detector");
+        assert_eq!(face_download_size_label("lvface"), "~77 MB + 検出器");
         // Unknown packs normalize to quality (core `pack_name`).
         assert_eq!(face_download_size_label("bogus"), "~289 MB");
         assert_eq!(normalize_face_pack("light"), "light");

@@ -756,14 +756,14 @@ try {
     $root = Get-Root
     if (-not (Invoke-ButtonByName $root $BtnSettings)) { throw "settings button not invoked for face check (leg a)" }
     Start-Sleep -Milliseconds 1500
-    $providerText = Wait-Text 'Active provider' 60
-    $providerEl = Find-ElementByTextContains 'Active provider'
+    $providerText = Wait-Text (JP @(0x4F7F,0x7528,0x4E2D,0x306E,0x30D7,0x30ED,0x30D0,0x30A4,0x30C0)) 60
+    $providerEl = Find-ElementByTextContains (JP @(0x4F7F,0x7528,0x4E2D,0x306E,0x30D7,0x30ED,0x30D0,0x30A4,0x30C0))
     $scrollHow = if ($null -ne $providerEl) { Scroll-IntoView $providerEl.El } else { 'notfound' }
     Start-Sleep -Milliseconds 800
     try { Save-FullScreenshot (Shot 'task21-a4-face-settings.png') } catch {}
     try { $null = Dump-UIA 'a-face-settings' } catch {}
     $allNames = Get-AllNames
-    $providerLines = @($allNames | Where-Object { $_ -match 'provider' })
+    $providerLines = @($allNames | Where-Object { ($_ -match 'provider') -or $_.Contains((JP @(0x30D7,0x30ED,0x30D0,0x30A4,0x30C0))) })
     $crossChar = [char]0x2717
     $attemptPat = '^' + $crossChar + '\s*(cpu|cuda|directml|coreml|auto)\s*:'
     $attemptFails = @($allNames | Where-Object { $_.TrimStart() -match $attemptPat })
