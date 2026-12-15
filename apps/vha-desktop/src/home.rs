@@ -1618,7 +1618,7 @@ fn FolderTile(
             match mode {
                 ViewMode::Thumbnail => rsx! {
                     p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{folder.name}" }
-                    p { class: "meta", style: "margin: 2px 0 0 0;", "{duration_badge} · {size_badge}" }
+                    p { class: "meta", style: "margin: 2px 0 0 0; font-size: var(--fs-xs);", "{duration_badge} · {size_badge}" }
                 },
                 ViewMode::Clips => rsx! {
                     p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{clips_title}" }
