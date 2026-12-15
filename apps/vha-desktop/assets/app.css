@@ -517,3 +517,67 @@ html, body {
   display: block;
   background: var(--surface-2);
 }
+
+/* --- Home -------------------------------------------------------------- */
+
+/* Person filter rail beside the grid: fixed width, scrolls on its own. */
+.sidebar {
+  flex: none;
+  width: 220px;
+  overflow-y: auto;
+  padding: var(--sp-4);
+  border-right: 1px solid var(--border);
+}
+
+/* One selectable person row; the active filter is the accent surface +
+   border pair instead of the old one-off light blue. */
+.person-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-2);
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.person-row.is-active {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+}
+
+/* Bordered block holding the sort / search / range filter rows. */
+.filter-panel {
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+/* Active filter token inside a filter row (its × button removes it). */
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+
+/* Compact button inside a chip: shared .btn shrunk to the chip height. */
+.filter-chip .btn {
+  padding: 0 var(--sp-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1;
+}
+
+/* Search field: fills its row up to a readable width (used with .field,
+   which supplies the padding, border and focus ring). */
+.search-input {
+  flex: 1;
+  max-width: 420px;
+}

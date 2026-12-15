@@ -1421,12 +1421,12 @@ fn TagFilterRow(
                         rsx! {
                             span {
                                 key: "{token_name}",
-                                style: "display: inline-flex; align-items: center; gap: 2px; background: #e8e8e8; border: 1px solid #999; border-radius: 10px; padding: 2px 8px; font-size: 12px;",
+                                class: "filter-chip",
                                 "{token_name}"
                                 button {
                                     title: "フィルターを削除",
                                     "aria-label": "{remove_aria}",
-                                    style: "background: transparent; border: none; cursor: pointer; padding: 0 2px; font-size: 12px;",
+                                    class: "btn",
                                     onclick: move |_| {
                                         remove_set.write().retain(|existing| existing != &token_name);
                                     },
@@ -1442,7 +1442,7 @@ fn TagFilterRow(
                         button {
                             title: "このフィルターをすべてクリア",
                             "aria-label": "{clear_aria}",
-                            style: "padding: 2px 8px; font-size: 12px;",
+                            class: "btn",
                             onclick: move |_| clear_set.set(Vec::new()),
                             "クリア"
                         }
@@ -1482,7 +1482,7 @@ fn TagFilterRow(
                                     _ => {}
                                 }
                             },
-                            style: "flex: 1; max-width: 240px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -3332,13 +3332,13 @@ pub fn HomeView(
 
     rsx! {
         div { style: "width: 100%;",
-            div { style: "display: flex; gap: 8px; align-items: center; margin-bottom: 8px;",
+            div { class: "toolbar-row", style: "margin-bottom: 8px;",
                 input {
                     r#type: "text",
                     placeholder: "検索 (名前・ファイル名・パス)",
                     value: "{query_now}",
                     oninput: move |e: FormEvent| query.set(e.value()),
-                    style: "flex: 1; max-width: 420px; padding: 6px;",
+                    class: "field search-input",
                 }
                 if !person_filter_now.is_empty() {
                     // Clear affordance in the toolbar, shown whenever
@@ -3348,13 +3348,14 @@ pub fn HomeView(
                     button {
                         title: "人物フィルターをクリア",
                         onclick: move |_| person_filter.set(String::new()),
+                        class: "btn",
                         "人物フィルターをクリア: {person_filter_label} ✕"
                     }
                 }
                 // Filtered count (pre-sort; Angular countPipe).
                 // The regex compile-error note renders at the
                 // regex input in the filters panel below.
-                span { style: "font-size: 12px;", "{filtered_count} items" }
+                span { class: "meta", "{filtered_count} items" }
                 // Inactive branches spell out `font-weight: normal`
                 // (never ""): the interpreter's style setter
                 // restores omitted inline properties, so an empty
@@ -3362,26 +3363,31 @@ pub fn HomeView(
                 // forever (fix wave, P2 bold evidence).
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Thumbnail),
+                    class: "btn",
                     style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "font-weight: normal;" },
                     "サムネイル"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Filmstrip),
+                    class: "btn",
                     style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "font-weight: normal;" },
                     "フィルムストリップ"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Clips),
+                    class: "btn",
                     style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "font-weight: normal;" },
                     "クリップ"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Files),
+                    class: "btn",
                     style: if mode == ViewMode::Files { "font-weight: bold;" } else { "font-weight: normal;" },
                     "テキスト表示"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Full),
+                    class: "btn",
                     style: if mode == ViewMode::Full { "font-weight: bold;" } else { "font-weight: normal;" },
                     "全画面"
                 }
@@ -3392,17 +3398,20 @@ pub fn HomeView(
                 // every other mode button above (slice-6 lesson).
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details),
+                    class: "btn",
                     style: if mode == ViewMode::Details { "font-weight: bold;" } else { "font-weight: normal;" },
                     "詳細表示"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details2),
+                    class: "btn",
                     style: if mode == ViewMode::Details2 { "font-weight: bold;" } else { "font-weight: normal;" },
                     "詳細表示（2列）"
                 }
                 button {
                     "aria-label": "batchModeButton",
                     title: "バッチモード: ONの間はグリッドクリックで選択し、チップ/入力が選択中のアイテムに適用されます",
+                    class: "btn",
                     style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !batch_button_on;
@@ -3416,6 +3425,7 @@ pub fn HomeView(
                 button {
                     "aria-label": "showFolders",
                     title: "フォルダ表示の切り替え (サムネイル・テキスト・クリップ表示でのみ適用)",
+                    class: "btn",
                     style: if show_folders_button_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !show_folders_button_on;
@@ -3441,7 +3451,7 @@ pub fn HomeView(
                 || exclusion_on
                 || batch_on
             {
-                div { style: "margin-bottom: 8px;",
+                div { class: "toolbar",
                     TagFilterRow {
                         key: "tagUnion",
                         label: "タグ検索(OR)",
@@ -3480,7 +3490,7 @@ pub fn HomeView(
                                     button {
                                         "aria-label": "select all visible",
                                         title: "表示中のフィルターに一致するすべてのアイテムを選択",
-                                        style: "padding: 4px 12px;",
+                                        class: "btn",
                                         onclick: move |_| {
                                             select_all_selection.set(
                                                 select_all_indices.iter().copied().collect(),
@@ -3491,7 +3501,7 @@ pub fn HomeView(
                                     button {
                                         "aria-label": "clear batch selection",
                                         title: "選択をクリア (バッチモードは継続)",
-                                        style: "padding: 4px 12px;",
+                                        class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
                                         "Clear"
                                     }
@@ -3508,7 +3518,7 @@ pub fn HomeView(
             // duplicate / hide-offline checkboxes always render
             // (controlled by their settings toggles via
             // `on_query_toggle`).
-            div { style: "margin-bottom: 8px; border: 1px solid #999; padding: 8px; box-sizing: border-box; text-align: left;",
+            div { class: "filter-panel",
                 if sort_order_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 6px;",
                         label {
@@ -3543,7 +3553,7 @@ pub fn HomeView(
                             placeholder: "Magic検索 (パス・ファイル名・タグ・人物名)",
                             value: "{magic_now_text}",
                             oninput: move |e: FormEvent| magic_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -3556,10 +3566,10 @@ pub fn HomeView(
                             placeholder: "正規表現 (ファイル名)",
                             value: "{regex_now_text}",
                             oninput: move |e: FormEvent| regex_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                         if regex_is_error {
-                            span { style: "font-size: 12px; color: #b00020;", "regex error: invalid pattern" }
+                            span { class: "meta text-danger", "regex error: invalid pattern" }
                         }
                     }
                 }
@@ -3572,7 +3582,7 @@ pub fn HomeView(
                             placeholder: "あいまい検索 (3文字以上)",
                             value: "{fuzzy_now_text}",
                             oninput: move |e: FormEvent| fuzzy_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -3585,7 +3595,7 @@ pub fn HomeView(
                             placeholder: "前方一致 (名前の単語)",
                             value: "{starts_with_now_text}",
                             oninput: move |e: FormEvent| starts_with_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -3701,7 +3711,7 @@ pub fn HomeView(
                                                 min_sig.set(RangeState { left: value, right: current.right });
                                             }
                                         },
-                                        style: "width: 110px; padding: 4px;",
+                                        class: "field", style: "width: 110px;",
                                     }
                                     span { style: "font-size: 12px;", "〜" }
                                     input {
@@ -3716,7 +3726,7 @@ pub fn HomeView(
                                                 max_sig.set(RangeState { left: current.left, right: value });
                                             }
                                         },
-                                        style: "width: 110px; padding: 4px;",
+                                        class: "field", style: "width: 110px;",
                                     }
                                 }
                             }
@@ -3768,22 +3778,22 @@ pub fn HomeView(
             }
             div { style: "display: flex; gap: 12px; align-items: flex-start;",
                 if show_sidebar {
-                    div {
-                        style: "width: 220px; flex: none; border: 1px solid #999; padding: 10px; box-sizing: border-box; text-align: left;",
+                    div { class: "sidebar",
                         div { style: "display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;",
                             span { style: "font-weight: bold;", "人物" }
                             button {
                                 onclick: move |_| on_view_persons.call(()),
+                                class: "btn btn-ghost",
                                 "すべて表示"
                             }
                         }
                         for person in sidebar_persons {
                             {
                                 let is_active = person_filter_now == person.person_id;
-                                let row_style = if is_active {
-                                    "display: flex; align-items: center; gap: 8px; padding: 4px; cursor: pointer; background: #cfe3f5; border: 1px solid #06c;"
+                                let row_classes = if is_active {
+                                    "person-row is-active"
                                 } else {
-                                    "display: flex; align-items: center; gap: 8px; padding: 4px; cursor: pointer; border: 1px solid transparent;"
+                                    "person-row"
                                 };
                                 let thumb_url = if person.representative_face_id.is_empty() {
                                     None
@@ -3827,13 +3837,13 @@ pub fn HomeView(
                                                 }
                                             }
                                         },
-                                        style: "{row_style}",
+                                        class: "{row_classes}",
                                         match thumb_url {
                                             Some(url) => rsx! {
-                                                img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                                img { src: "{url}", class: "thumb-sm" }
                                             },
                                             None => rsx! {
-                                                span { style: "display: inline-block; width: 36px; height: 36px; flex: none;" }
+                                                span { class: "thumb-sm" }
                                             },
                                         }
                                         span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{person.display_name}" }
@@ -3856,7 +3866,7 @@ pub fn HomeView(
                                         person_filter.set(String::new());
                                     }
                                 },
-                                style: "margin-top: 8px; cursor: pointer; color: #06c;",
+                                class: "btn btn-ghost", style: "margin-top: 8px;",
                                 "人物フィルターをクリア"
                             }
                         }
