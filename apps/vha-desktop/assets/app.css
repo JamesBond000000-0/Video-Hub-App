@@ -214,6 +214,9 @@ html, body {
   line-height: 1.2;
 }
 
+/* Utility: warning/destructive text. */
+.text-danger { color: var(--danger); }
+
 /* ==========================================================================
    Screens
    Screen-specific rules only: each screen composes the primitives above
@@ -248,6 +251,9 @@ html, body {
   width: 64px;
   margin: 0 var(--sp-2);
 }
+
+/* Wide text field (player path, arguments, extension list). */
+.field--md { width: 320px; }
 
 /* Folder button + chosen path on one line; long paths wrap anywhere. */
 .folder-row {
@@ -307,4 +313,45 @@ html, body {
   flex: 1;
   min-height: 0;
   background: var(--media-bg);
+}
+
+/* --- Settings ---------------------------------------------------------- */
+
+/* The settings form reads left and stays a comfortable column width. */
+.screen {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  text-align: left;
+}
+
+/* One block of related settings controls. */
+.section { margin-bottom: var(--sp-5); }
+
+/* One checkbox/radio with its label text. */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  cursor: pointer;
+}
+
+/* Shortcut key chip; the capturing state flips to the accent colors. */
+.chip {
+  min-width: 28px;
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  text-align: center;
+  cursor: pointer;
+}
+
+.chip.is-capturing {
+  background: var(--accent);
+  color: var(--on-accent);
 }

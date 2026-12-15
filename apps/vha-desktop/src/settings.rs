@@ -1652,18 +1652,17 @@ pub fn SettingsView(
     let sink_recluster_btn = sink.clone();
 
     rsx! {
-        div { style: "width: 100%; max-width: 640px; margin: 0 auto; text-align: left;",
+        div { class: "screen",
             h2 { "設定" }
             if load_failed {
-                div {
-                    style: "border: 1px solid #b00020; padding: 12px; margin-bottom: 12px;",
+                div { class: "error-box",
                     p { "設定の読み込みに失敗したため、この画面から保存できません。" }
                     p { "{load_error}" }
                     p { "元の settings.json は上書きされません。設定ファイルを修復してからアプリを再起動してください。" }
                 }
             }
             // Language (persisted only; translations land in Phase 3)
-            div { style: "margin-bottom: 12px;",
+            div { class: "section",
                 label { "言語 (language): " }
                 select {
                     "aria-label": "language",
@@ -1686,30 +1685,28 @@ pub fn SettingsView(
                 }
             }
             // Dark mode toggle (applied immediately via the shell theme)
-            div { style: "margin-bottom: 12px;",
-                label {
-                    input {
-                        r#type: "checkbox",
-                        "aria-label": "dark mode",
-                        checked: dark,
-                        disabled: load_failed,
-                        onclick: {
-                            let next = !dark;
-                            move |_| {
-                                commit_edit(
-                                    &snap_dark, &state_dark, &mut settings,
-                                    &mut error_dialog, &mut status_note,
-                                    |s| set_dark_mode(s, next),
-                                );
-                            }
-                        },
-                    }
-                    " ダークモード"
+            label { class: "toggle-row",
+                input {
+                    r#type: "checkbox",
+                    "aria-label": "dark mode",
+                    checked: dark,
+                    disabled: load_failed,
+                    onclick: {
+                        let next = !dark;
+                        move |_| {
+                            commit_edit(
+                                &snap_dark, &state_dark, &mut settings,
+                                &mut error_dialog, &mut status_note,
+                                |s| set_dark_mode(s, next),
+                            );
+                        }
+                    },
                 }
+                " ダークモード"
             }
             // Wizard-default screenshot fields (same source the wizard seeds from)
             h3 { "新規ハブのデフォルト (撮影設定)" }
-            div { style: "margin-bottom: 8px;",
+            div { class: "section",
                 "スクリーンショットサイズ: "
                 select {
                     "aria-label": "screenshot size",
@@ -1733,7 +1730,7 @@ pub fn SettingsView(
                     }
                 }
             }
-            div { style: "margin-bottom: 8px;",
+            div { class: "section",
                 label {
                     input {
                         r#type: "radio",
@@ -1758,7 +1755,7 @@ pub fn SettingsView(
                     max: "30",
                     value: "{wizard_now.ss_constant}",
                     disabled: load_failed || !wizard_now.is_fixed_number_of_screenshots,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     onchange: move |e: FormEvent| {
                         let n = parse_count(&e.value(), wizard_now.ss_constant);
                         commit_wizard_edit(
@@ -1771,7 +1768,7 @@ pub fn SettingsView(
                 }
                 " 枚"
             }
-            div { style: "margin-bottom: 8px;",
+            div { class: "section",
                 label {
                     input {
                         r#type: "radio",
@@ -1796,7 +1793,7 @@ pub fn SettingsView(
                     max: "20",
                     value: "{wizard_now.ss_variable}",
                     disabled: load_failed || wizard_now.is_fixed_number_of_screenshots,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     onchange: move |e: FormEvent| {
                         let n = parse_count(&e.value(), wizard_now.ss_variable);
                         commit_wizard_edit(
@@ -1809,27 +1806,25 @@ pub fn SettingsView(
                 }
                 " 分ごと"
             }
-            div { style: "margin-bottom: 8px;",
-                label {
-                    input {
-                        r#type: "checkbox",
-                        "aria-label": "extract clips",
-                        checked: wizard_now.extract_clips,
-                        disabled: load_failed,
-                        onclick: move |_| {
-                            let next = !wizard_now.extract_clips;
-                            commit_wizard_edit(
-                                &snap_extract, &state_extract, &mut settings, &mut wizard,
-                                &mut error_dialog, &mut status_note,
-                                |s| set_wizard_extract_clips(s, next),
-                                |w| w.extract_clips = next,
-                            );
-                        },
-                    }
-                    " クリップを抽出する"
+            label { class: "toggle-row",
+                input {
+                    r#type: "checkbox",
+                    "aria-label": "extract clips",
+                    checked: wizard_now.extract_clips,
+                    disabled: load_failed,
+                    onclick: move |_| {
+                        let next = !wizard_now.extract_clips;
+                        commit_wizard_edit(
+                            &snap_extract, &state_extract, &mut settings, &mut wizard,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_wizard_extract_clips(s, next),
+                            |w| w.extract_clips = next,
+                        );
+                    },
                 }
+                " クリップを抽出する"
             }
-            div { style: "margin-bottom: 12px;",
+            div { class: "section",
                 input {
                     r#type: "number",
                     "aria-label": "clipSnippets",
@@ -1837,7 +1832,7 @@ pub fn SettingsView(
                     max: "15",
                     value: "{wizard_now.clip_snippets}",
                     disabled: load_failed || !wizard_now.extract_clips,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     onchange: move |e: FormEvent| {
                         let n = parse_count(&e.value(), wizard_now.clip_snippets);
                         commit_wizard_edit(
@@ -1856,7 +1851,7 @@ pub fn SettingsView(
                     max: "5",
                     value: "{wizard_now.clip_snippet_length}",
                     disabled: load_failed || !wizard_now.extract_clips,
-                    style: "width: 64px; margin: 0 4px;",
+                    class: "field field--sm",
                     onchange: move |e: FormEvent| {
                         let n = parse_count(&e.value(), wizard_now.clip_snippet_length);
                         commit_wizard_edit(
@@ -1892,14 +1887,14 @@ pub fn SettingsView(
             }
             // Preferred player (appState strings)
             h3 { "動画プレーヤー" }
-            div { style: "margin-bottom: 8px;",
+            div { class: "section",
                 label { "優先プレーヤー: " }
                 input {
                     r#type: "text",
                     "aria-label": "preferredVideoPlayer",
                     value: "{player_draft.read()}",
                     disabled: load_failed,
-                    style: "width: 320px; padding: 4px;",
+                    class: "field field--md",
                     oninput: move |e: FormEvent| player_draft.set(e.value()),
                     onchange: move |e: FormEvent| {
                         let value = e.value();
@@ -1911,14 +1906,14 @@ pub fn SettingsView(
                     },
                 }
             }
-            div { style: "margin-bottom: 12px;",
+            div { class: "section",
                 label { "プレーヤー引数: " }
                 input {
                     r#type: "text",
                     "aria-label": "videoPlayerArgs",
                     value: "{args_draft.read()}",
                     disabled: load_failed,
-                    style: "width: 320px; padding: 4px;",
+                    class: "field field--md",
                     oninput: move |e: FormEvent| args_draft.set(e.value()),
                     onchange: move |e: FormEvent| {
                         let value = e.value();
@@ -1932,19 +1927,19 @@ pub fn SettingsView(
             }
             // Additional extensions (sic: on-disk key misspelled in Angular)
             h3 { "追加の拡張子" }
-            div { style: "margin-bottom: 12px;",
+            div { class: "section toolbar-row",
                 input {
                     r#type: "text",
                     "aria-label": "addtionalExtensions",
                     placeholder: "mp4,mkv (カンマ区切り、英数字のみ)",
                     value: "{extensions_draft.read()}",
                     disabled: load_failed,
-                    style: "width: 320px; padding: 4px;",
+                    class: "field field--md",
                     oninput: move |e: FormEvent| extensions_draft.set(e.value()),
                 }
                 button {
                     disabled: load_failed,
-                    style: "padding: 4px 12px; margin-left: 8px;",
+                    class: "btn",
                     onclick: move |_| {
                         let value = extensions_draft.read().clone();
                         if !validate_additional_extensions(&value) {
@@ -1993,11 +1988,11 @@ pub fn SettingsView(
                         let sink_watch = sink.clone();
                         let snap_watch = snapshot.clone();
                         rsx! {
-                            div { style: "margin-bottom: 6px;",
+                            div { class: "section",
                                 span { "{index}: {path} " }
                                 span { if watch_now { "(監視中)" } else { "(監視なし)" } }
                                 button {
-                                    style: "padding: 4px 12px; margin-left: 8px;",
+                                    class: "btn",
                                     onclick: move |_| {
                                         let core_result = if watch_now {
                                             vha_core::handlers::stop_watching_folder(
@@ -2057,53 +2052,49 @@ pub fn SettingsView(
             // settings.json; the face section writes the hub file).
             h3 { "Face recognition" }
             if face_visible {
-                div { style: "margin-bottom: 12px;",
+                div { class: "section",
                     if !hub_present {
                         p { "No hub open: face settings cannot be changed until a hub is opened (they are stored per hub)." }
                     }
-                    div { style: "margin-bottom: 6px;",
-                        label {
-                            input {
-                                r#type: "checkbox",
-                                "aria-label": "face enabled",
-                                checked: face_enabled,
-                                disabled: face_inputs_disabled,
-                                onclick: {
-                                    let next = !face_enabled;
-                                    move |_| {
-                                        commit_face_edit(
-                                            &state_face_enabled, &snap_face_enabled, &sink_face_enabled,
-                                            &mut hub_object, &mut status_note, &mut face_previous,
-                                            "enabled", Value::Bool(next), face_mismatch,
-                                        );
-                                    }
-                                },
-                            }
-                            " Enable face recognition"
+                    label { class: "toggle-row",
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "face enabled",
+                            checked: face_enabled,
+                            disabled: face_inputs_disabled,
+                            onclick: {
+                                let next = !face_enabled;
+                                move |_| {
+                                    commit_face_edit(
+                                        &state_face_enabled, &snap_face_enabled, &sink_face_enabled,
+                                        &mut hub_object, &mut status_note, &mut face_previous,
+                                        "enabled", Value::Bool(next), face_mismatch,
+                                    );
+                                }
+                            },
                         }
+                        " Enable face recognition"
                     }
-                    div { style: "margin-bottom: 6px;",
-                        label {
-                            input {
-                                r#type: "checkbox",
-                                "aria-label": "face autoScanNew",
-                                checked: face_auto_scan,
-                                disabled: face_inputs_disabled,
-                                onclick: {
-                                    let next = !face_auto_scan;
-                                    move |_| {
-                                        commit_face_edit(
-                                            &state_face_autoscan, &snap_face_autoscan, &sink_face_autoscan,
-                                            &mut hub_object, &mut status_note, &mut face_previous,
-                                            "autoScanNew", Value::Bool(next), face_mismatch,
-                                        );
-                                    }
-                                },
-                            }
-                            " Scan faces of new videos automatically"
+                    label { class: "toggle-row",
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "face autoScanNew",
+                            checked: face_auto_scan,
+                            disabled: face_inputs_disabled,
+                            onclick: {
+                                let next = !face_auto_scan;
+                                move |_| {
+                                    commit_face_edit(
+                                        &state_face_autoscan, &snap_face_autoscan, &sink_face_autoscan,
+                                        &mut hub_object, &mut status_note, &mut face_previous,
+                                        "autoScanNew", Value::Bool(next), face_mismatch,
+                                    );
+                                }
+                            },
                         }
+                        " Scan faces of new videos automatically"
                     }
-                    div { style: "margin-bottom: 6px;",
+                    div { class: "section",
                         label { "Model pack: " }
                         select {
                             "aria-label": "face model pack",
@@ -2124,7 +2115,7 @@ pub fn SettingsView(
                             }
                         }
                     }
-                    div { style: "margin-bottom: 6px;",
+                    div { class: "section",
                         label { "Execution provider: " }
                         select {
                             "aria-label": "face provider",
@@ -2145,28 +2136,26 @@ pub fn SettingsView(
                             }
                         }
                     }
-                    div { style: "margin-bottom: 6px;",
-                        label {
-                            input {
-                                r#type: "checkbox",
-                                "aria-label": "face attributesEnabled",
-                                checked: face_attributes,
-                                disabled: face_inputs_disabled,
-                                onclick: {
-                                    let next = !face_attributes;
-                                    move |_| {
-                                        commit_face_edit(
-                                            &state_face_attrs, &snap_face_attrs, &sink_face_attrs,
-                                            &mut hub_object, &mut status_note, &mut face_previous,
-                                            "attributesEnabled", Value::Bool(next), face_mismatch,
-                                        );
-                                    }
-                                },
-                            }
-                            " Estimate age & gender (optional)"
+                    label { class: "toggle-row",
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "face attributesEnabled",
+                            checked: face_attributes,
+                            disabled: face_inputs_disabled,
+                            onclick: {
+                                let next = !face_attributes;
+                                move |_| {
+                                    commit_face_edit(
+                                        &state_face_attrs, &snap_face_attrs, &sink_face_attrs,
+                                        &mut hub_object, &mut status_note, &mut face_previous,
+                                        "attributesEnabled", Value::Bool(next), face_mismatch,
+                                    );
+                                }
+                            },
                         }
+                        " Estimate age & gender (optional)"
                     }
-                    div { style: "margin-bottom: 6px;",
+                    div { class: "section",
                         label { "Clustering threshold: " }
                         input {
                             r#type: "number",
@@ -2176,7 +2165,7 @@ pub fn SettingsView(
                             step: "0.05",
                             value: "{face_threshold}",
                             disabled: face_inputs_disabled,
-                            style: "width: 72px; margin: 0 4px;",
+                            class: "field field--sm",
                             onchange: move |e: FormEvent| {
                                 if let Some(value) = parse_cluster_threshold(&e.value()) {
                                     commit_face_edit(
@@ -2188,29 +2177,27 @@ pub fn SettingsView(
                             },
                         }
                     }
-                    div { style: "margin-bottom: 6px;",
-                        label {
-                            input {
-                                r#type: "checkbox",
-                                "aria-label": "showPersonsSidebar",
-                                checked: show_persons_sidebar_now,
-                                disabled: load_failed,
-                                onclick: {
-                                    let next = !show_persons_sidebar_now;
-                                    move |_| {
-                                        commit_show_persons_sidebar(
-                                            &snap_sidebar, &state_sidebar, &mut settings,
-                                            &mut error_dialog, &mut status_note,
-                                            &mut face_person_filter, next,
-                                        );
-                                    }
-                                },
-                            }
-                            " Show people in the sidebar"
+                    label { class: "toggle-row",
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "showPersonsSidebar",
+                            checked: show_persons_sidebar_now,
+                            disabled: load_failed,
+                            onclick: {
+                                let next = !show_persons_sidebar_now;
+                                move |_| {
+                                    commit_show_persons_sidebar(
+                                        &snap_sidebar, &state_sidebar, &mut settings,
+                                        &mut error_dialog, &mut status_note,
+                                        &mut face_person_filter, next,
+                                    );
+                                }
+                            },
                         }
+                        " Show people in the sidebar"
                     }
                     if status_known {
-                        div { style: "margin-bottom: 8px;",
+                        div { class: "section",
                             div {
                                 if model_ready {
                                     "Model files found:"
@@ -2252,9 +2239,9 @@ pub fn SettingsView(
                                 }
                             }
                             if !model_ready {
-                                div { style: "margin-top: 6px;",
+                                div { class: "section",
                                     if download_in_progress {
-                                        div {
+                                        div { class: "toolbar-row",
                                             if download_stage == "extracting" {
                                                 progress {}
                                                 span { " Extracting…" }
@@ -2266,7 +2253,7 @@ pub fn SettingsView(
                                                 span { " {download_text}" }
                                             }
                                             button {
-                                                style: "padding: 4px 12px; margin-left: 8px;",
+                                                class: "btn",
                                                 onclick: move |_| {
                                                     let _ = vha_core::handlers::face_download_cancel(
                                                         &state_download_cancel.0,
@@ -2286,7 +2273,7 @@ pub fn SettingsView(
                                     } else {
                                         button {
                                             disabled: face_inputs_disabled,
-                                            style: "padding: 4px 12px;",
+                                            class: "btn",
                                             onclick: move |_| {
                                                 let pack = face_pack.to_string();
                                                 // Optimistic in-progress
@@ -2320,17 +2307,17 @@ pub fn SettingsView(
                         }
                     }
                     if face_mismatch {
-                        div { style: "color: #b00020; margin-bottom: 6px;",
+                        div { class: "text-danger",
                             "The existing face data was created with a different model pack. It will be rebuilt on the next scan. Scan now and Re-run classification are disabled while it mismatches."
                         }
                     }
                     if let Some((scanned_videos, total_faces, total_persons)) = face_stats_now {
-                        div { style: "margin-bottom: 6px;",
+                        div { class: "meta",
                             "Scanned videos: {scanned_videos} · Faces found: {total_faces} · People: {total_persons}"
                         }
                     }
                     if face_attributes && status_known {
-                        div { style: "margin-bottom: 6px;",
+                        div { class: "meta",
                             if genderage_present {
                                 "genderage.onnx found: attribute estimation is available."
                             } else {
@@ -2338,10 +2325,10 @@ pub fn SettingsView(
                             }
                         }
                     }
-                    div {
+                    div { class: "toolbar-row",
                         button {
                             disabled: scan_now_disabled,
-                            style: "padding: 4px 12px; margin-right: 8px;",
+                            class: "btn",
                             onclick: {
                                 let images = images_verbatim.clone();
                                 move |_| {
@@ -2356,7 +2343,7 @@ pub fn SettingsView(
                         }
                         button {
                             disabled: recluster_disabled,
-                            style: "padding: 4px 12px;",
+                            class: "btn",
                             onclick: {
                                 let images = images_verbatim.clone();
                                 move |_| {
@@ -2379,29 +2366,27 @@ pub fn SettingsView(
             // failed startup load does not gate it. Toggling does
             // not rescan — it applies from the next import.
             h3 { "写真 (Photos)" }
-            div { style: "margin-bottom: 12px;",
+            div { class: "section",
                 if !hub_present {
                     p { "No hub open: photo settings cannot be changed until a hub is opened (they are stored per hub)." }
                 }
-                div { style: "margin-bottom: 6px;",
-                    label {
-                        input {
-                            r#type: "checkbox",
-                            "aria-label": "photo enabled",
-                            checked: photo_enabled_now,
-                            disabled: !hub_present,
-                            onclick: {
-                                let next = !photo_enabled_now;
-                                move |_| {
-                                    commit_photo_edit(
-                                        &state_photo, &snap_photo,
-                                        &mut hub_object, &mut status_note, next,
-                                    );
-                                }
-                            },
-                        }
-                        " 写真を取り込む"
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "photo enabled",
+                        checked: photo_enabled_now,
+                        disabled: !hub_present,
+                        onclick: {
+                            let next = !photo_enabled_now;
+                            move |_| {
+                                commit_photo_edit(
+                                    &state_photo, &snap_photo,
+                                    &mut hub_object, &mut status_note, next,
+                                );
+                            }
+                        },
                     }
+                    " 写真を取り込む"
                 }
                 p { "Note: applies from the next import; enabling this does not rescan the current hub." }
             }
@@ -2416,132 +2401,120 @@ pub fn SettingsView(
             // govern the typed-input rows on Home and clear their
             // App set Signal when turned off.
             h3 { "タグ" }
-            div { style: "margin-bottom: 12px;",
-                div { style: "margin-bottom: 6px;",
-                    label {
-                        input {
-                            r#type: "checkbox",
-                            "aria-label": "manualTags",
-                            checked: manual_tags_now,
-                            disabled: load_failed,
-                            onclick: {
-                                let next = !manual_tags_now;
-                                move |_| {
-                                    commit_tag_toggle(
-                                        &snap_tag_manual, &state_tag_manual, &mut settings,
-                                        &mut error_dialog, &mut status_note,
-                                        "manualTags", next, None,
-                                    );
-                                }
-                            },
-                        }
-                        " 手動タグを表示"
+            div { class: "section",
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "manualTags",
+                        checked: manual_tags_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !manual_tags_now;
+                            move |_| {
+                                commit_tag_toggle(
+                                    &snap_tag_manual, &state_tag_manual, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    "manualTags", next, None,
+                                );
+                            }
+                        },
                     }
+                    " 手動タグを表示"
                 }
-                div { style: "margin-bottom: 6px;",
-                    label {
-                        input {
-                            r#type: "checkbox",
-                            "aria-label": "autoFileTags",
-                            checked: auto_file_tags_now,
-                            disabled: load_failed,
-                            onclick: {
-                                let next = !auto_file_tags_now;
-                                move |_| {
-                                    commit_tag_toggle(
-                                        &snap_tag_auto_file, &state_tag_auto_file, &mut settings,
-                                        &mut error_dialog, &mut status_note,
-                                        "autoFileTags", next, None,
-                                    );
-                                }
-                            },
-                        }
-                        " 自動タグを表示 (ファイル名)"
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "autoFileTags",
+                        checked: auto_file_tags_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !auto_file_tags_now;
+                            move |_| {
+                                commit_tag_toggle(
+                                    &snap_tag_auto_file, &state_tag_auto_file, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    "autoFileTags", next, None,
+                                );
+                            }
+                        },
                     }
+                    " 自動タグを表示 (ファイル名)"
                 }
-                div { style: "margin-bottom: 6px;",
-                    label {
-                        input {
-                            r#type: "checkbox",
-                            "aria-label": "autoFolderTags",
-                            checked: auto_folder_tags_now,
-                            disabled: load_failed,
-                            onclick: {
-                                let next = !auto_folder_tags_now;
-                                move |_| {
-                                    commit_tag_toggle(
-                                        &snap_tag_auto_folder, &state_tag_auto_folder, &mut settings,
-                                        &mut error_dialog, &mut status_note,
-                                        "autoFolderTags", next, None,
-                                    );
-                                }
-                            },
-                        }
-                        " 自動フォルダタグを表示"
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "autoFolderTags",
+                        checked: auto_folder_tags_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !auto_folder_tags_now;
+                            move |_| {
+                                commit_tag_toggle(
+                                    &snap_tag_auto_folder, &state_tag_auto_folder, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    "autoFolderTags", next, None,
+                                );
+                            }
+                        },
                     }
+                    " 自動フォルダタグを表示"
                 }
-                div { style: "margin-bottom: 6px;",
-                    label {
-                        input {
-                            r#type: "checkbox",
-                            "aria-label": "tagUnion",
-                            checked: tag_union_now,
-                            disabled: load_failed,
-                            onclick: {
-                                let next = !tag_union_now;
-                                move |_| {
-                                    commit_tag_toggle(
-                                        &snap_tag_union, &state_tag_union, &mut settings,
-                                        &mut error_dialog, &mut status_note,
-                                        "tagUnion", next, Some(&mut tag_union),
-                                    );
-                                }
-                            },
-                        }
-                        " タグ検索(OR) — いずれか一致"
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "tagUnion",
+                        checked: tag_union_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !tag_union_now;
+                            move |_| {
+                                commit_tag_toggle(
+                                    &snap_tag_union, &state_tag_union, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    "tagUnion", next, Some(&mut tag_union),
+                                );
+                            }
+                        },
                     }
+                    " タグ検索(OR) — いずれか一致"
                 }
-                div { style: "margin-bottom: 6px;",
-                    label {
-                        input {
-                            r#type: "checkbox",
-                            "aria-label": "tagIntersection",
-                            checked: tag_intersection_now,
-                            disabled: load_failed,
-                            onclick: {
-                                let next = !tag_intersection_now;
-                                move |_| {
-                                    commit_tag_toggle(
-                                        &snap_tag_intersection, &state_tag_intersection, &mut settings,
-                                        &mut error_dialog, &mut status_note,
-                                        "tagIntersection", next, Some(&mut tag_intersection),
-                                    );
-                                }
-                            },
-                        }
-                        " タグ検索(AND) — すべて一致"
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "tagIntersection",
+                        checked: tag_intersection_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !tag_intersection_now;
+                            move |_| {
+                                commit_tag_toggle(
+                                    &snap_tag_intersection, &state_tag_intersection, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    "tagIntersection", next, Some(&mut tag_intersection),
+                                );
+                            }
+                        },
                     }
+                    " タグ検索(AND) — すべて一致"
                 }
-                div { style: "margin-bottom: 6px;",
-                    label {
-                        input {
-                            r#type: "checkbox",
-                            "aria-label": "tagExclusion",
-                            checked: tag_exclusion_now,
-                            disabled: load_failed,
-                            onclick: {
-                                let next = !tag_exclusion_now;
-                                move |_| {
-                                    commit_tag_toggle(
-                                        &snap_tag_exclusion, &state_tag_exclusion, &mut settings,
-                                        &mut error_dialog, &mut status_note,
-                                        "tagExclusion", next, Some(&mut tag_exclusion),
-                                    );
-                                }
-                            },
-                        }
-                        " 除外するタグ"
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "tagExclusion",
+                        checked: tag_exclusion_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !tag_exclusion_now;
+                            move |_| {
+                                commit_tag_toggle(
+                                    &snap_tag_exclusion, &state_tag_exclusion, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    "tagExclusion", next, Some(&mut tag_exclusion),
+                                );
+                            }
+                        },
                     }
+                    " 除外するタグ"
                 }
             }
             // Query/sort toggles (Phase 3 Slice 7, Task 3): one
@@ -2550,7 +2523,7 @@ pub fn SettingsView(
             // token set / search string on success only). Disabled
             // while the startup load failed, like the tag toggles.
             h3 { "フィルターと並び替え" }
-            div { style: "margin-bottom: 12px;",
+            div { class: "section",
                 for (key, label, checked_now, clear) in query_toggle_rows {
                     {
                         let snap_q = snapshot.clone();
@@ -2560,23 +2533,21 @@ pub fn SettingsView(
                         let mut status_q = status_note;
                         let next = !checked_now;
                         rsx! {
-                            div { style: "margin-bottom: 6px;",
-                                label {
-                                    input {
-                                        r#type: "checkbox",
-                                        "aria-label": "{key}",
-                                        checked: checked_now,
-                                        disabled: load_failed,
-                                        onclick: move |_| {
-                                            commit_query_toggle(
-                                                &snap_q, &state_q, &mut settings_q,
-                                                &mut error_q, &mut status_q,
-                                                key, next, clear,
-                                            );
-                                        },
-                                    }
-                                    " {label}"
+                            label { class: "toggle-row",
+                                input {
+                                    r#type: "checkbox",
+                                    "aria-label": "{key}",
+                                    checked: checked_now,
+                                    disabled: load_failed,
+                                    onclick: move |_| {
+                                        commit_query_toggle(
+                                            &snap_q, &state_q, &mut settings_q,
+                                            &mut error_q, &mut status_q,
+                                            key, next, clear,
+                                        );
+                                    },
                                 }
+                                " {label}"
                             }
                         }
                     }
@@ -2588,26 +2559,24 @@ pub fn SettingsView(
             // generic `buttonSettings.<key>.toggled` save path,
             // with no App-owned set to clear on toggle-off.
             // Label is Angular's Japanese `randFolderScreen`.
-            div { style: "margin-bottom: 12px;",
-                label {
-                    input {
-                        r#type: "checkbox",
-                        "aria-label": "randomizeFoldersScreenshots",
-                        checked: randomize_folders_screenshots_now,
-                        disabled: load_failed,
-                        onclick: {
-                            let next = !randomize_folders_screenshots_now;
-                            move |_| {
-                                commit_tag_toggle(
-                                    &snap_rand_folders, &state_rand_folders, &mut settings,
-                                    &mut error_dialog, &mut status_note,
-                                    "randomizeFoldersScreenshots", next, None,
-                                );
-                            }
-                        },
-                    }
-                    " フォルダにランダムなプレビュー画像を表示"
+            label { class: "toggle-row",
+                input {
+                    r#type: "checkbox",
+                    "aria-label": "randomizeFoldersScreenshots",
+                    checked: randomize_folders_screenshots_now,
+                    disabled: load_failed,
+                    onclick: {
+                        let next = !randomize_folders_screenshots_now;
+                        move |_| {
+                            commit_tag_toggle(
+                                &snap_rand_folders, &state_rand_folders, &mut settings,
+                                &mut error_dialog, &mut status_note,
+                                "randomizeFoldersScreenshots", next, None,
+                            );
+                        }
+                    },
                 }
+                " フォルダにランダムなプレビュー画像を表示"
             }
             // Metadata visibility toggles (Phase 3 Slice 9,
             // Task 3): one row per `META_TOGGLE_SPECS` entry,
@@ -2620,7 +2589,7 @@ pub fn SettingsView(
             // the details-pane rows (Task 2), so toggling here
             // takes effect in HomeView with no extra wiring.
             h3 { "Metadata" }
-            div { style: "margin-bottom: 12px;",
+            div { class: "section",
                 for (key, label, checked_now) in meta_toggle_rows {
                     {
                         let snap_meta = snapshot.clone();
@@ -2630,23 +2599,21 @@ pub fn SettingsView(
                         let mut status_meta = status_note;
                         let next = !checked_now;
                         rsx! {
-                            div { style: "margin-bottom: 6px;",
-                                label {
-                                    input {
-                                        r#type: "checkbox",
-                                        "aria-label": "{key}",
-                                        checked: checked_now,
-                                        disabled: load_failed,
-                                        onclick: move |_| {
-                                            commit_tag_toggle(
-                                                &snap_meta, &state_meta, &mut settings_meta,
-                                                &mut error_meta, &mut status_meta,
-                                                key, next, None,
-                                            );
-                                        },
-                                    }
-                                    " {label}"
+                            label { class: "toggle-row",
+                                input {
+                                    r#type: "checkbox",
+                                    "aria-label": "{key}",
+                                    checked: checked_now,
+                                    disabled: load_failed,
+                                    onclick: move |_| {
+                                        commit_tag_toggle(
+                                            &snap_meta, &state_meta, &mut settings_meta,
+                                            &mut error_meta, &mut status_meta,
+                                            key, next, None,
+                                        );
+                                    },
                                 }
+                                " {label}"
                             }
                         }
                     }
@@ -2663,7 +2630,7 @@ pub fn SettingsView(
             // on toggle-off). Disabled while the startup load
             // failed, like every other settings.json control.
             h3 { "プレビューと再生" }
-            div { style: "margin-bottom: 12px;",
+            div { class: "section",
                 for (key, label, checked_now) in seek_toggle_rows {
                     {
                         let snap_seek = snapshot.clone();
@@ -2673,23 +2640,21 @@ pub fn SettingsView(
                         let mut status_seek = status_note;
                         let next = !checked_now;
                         rsx! {
-                            div { style: "margin-bottom: 6px;",
-                                label {
-                                    input {
-                                        r#type: "checkbox",
-                                        "aria-label": "{key}",
-                                        checked: checked_now,
-                                        disabled: load_failed,
-                                        onclick: move |_| {
-                                            commit_tag_toggle(
-                                                &snap_seek, &state_seek, &mut settings_seek,
-                                                &mut error_seek, &mut status_seek,
-                                                key, next, None,
-                                            );
-                                        },
-                                    }
-                                    " {label}"
+                            label { class: "toggle-row",
+                                input {
+                                    r#type: "checkbox",
+                                    "aria-label": "{key}",
+                                    checked: checked_now,
+                                    disabled: load_failed,
+                                    onclick: move |_| {
+                                        commit_tag_toggle(
+                                            &snap_seek, &state_seek, &mut settings_seek,
+                                            &mut error_seek, &mut status_seek,
+                                            key, next, None,
+                                        );
+                                    },
                                 }
+                                " {label}"
                             }
                         }
                     }
@@ -2714,8 +2679,7 @@ pub fn SettingsView(
             // failed (chips disabled; the dispatcher also refuses
             // to commit in that state).
             h3 { "キーボードショートカット" }
-            div {
-                style: "margin-bottom: 12px;",
+            div { class: "section",
                 p { "Ctrl キーを押しながら以下のキーを押すと:" }
                 for (action, bound_key) in shortcut_rows_now {
                     {
@@ -2725,36 +2689,17 @@ pub fn SettingsView(
                         let label = shortcut_action_label(action_static);
                         let key_text =
                             bound_key.unwrap_or_else(|| "-".to_string());
-                        // Both branches spell out background+color:
-                        // the interpreter's style setter restores
-                        // omitted inline properties from the old
-                        // value, so dropping them never un-blues a
-                        // chip (fix wave, P4 highlight evidence).
-                        let chip_style = if is_capturing {
-                            "min-width: 28px; padding: 2px 6px; font-family: monospace; background: #005a9c; color: #ffffff;"
+                        let chip_class = if is_capturing {
+                            "chip is-capturing"
                         } else {
-                            "min-width: 28px; padding: 2px 6px; font-family: monospace; background: #efefef; color: #111111;"
-                        };
-                        // Angular `space-after` grouping.
-                        let row_style = if matches!(
-                            action_static,
-                            "showClips"
-                                | "fuzzySearch"
-                                | "shuffleGalleryNow"
-                                | "showAutoTags"
-                                | "darkMode"
-                                | "startWizard"
-                        ) {
-                            "margin-bottom: 14px;"
-                        } else {
-                            "margin-bottom: 4px;"
+                            "chip"
                         };
                         rsx! {
-                            div { style: "{row_style}",
+                            div { class: "toggle-row",
                                 button {
                                     "aria-label": "shortcut {action_static}",
                                     disabled: load_failed,
-                                    style: "{chip_style}",
+                                    class: chip_class,
                                     onclick: move |_| chip_capture.set(Some(action_static)),
                                     "{key_text}"
                                 }
@@ -2763,20 +2708,20 @@ pub fn SettingsView(
                         }
                     }
                 }
-                div { style: "margin-bottom: 4px;",
+                div { class: "toggle-row",
                     button {
                         "aria-label": "shortcut quit (w)",
                         disabled: true,
-                        style: "min-width: 28px; padding: 2px 6px; font-family: monospace;",
+                        class: "chip",
                         "w"
                     }
                     " - {quit_label}"
                 }
-                div { style: "margin-bottom: 14px;",
+                div { class: "toggle-row",
                     button {
                         "aria-label": "shortcut quit (q)",
                         disabled: true,
-                        style: "min-width: 28px; padding: 2px 6px; font-family: monospace;",
+                        class: "chip",
                         "q"
                     }
                     " - {quit_label}"
