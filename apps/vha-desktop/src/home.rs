@@ -527,6 +527,18 @@ pub(crate) fn heart_toggle_stars(current: f64) -> f64 {
     }
 }
 
+/// Bulk favorite toggle (spec Bulk semantics): when every target is
+/// already favorite, turn the whole group off (0.5); otherwise turn
+/// it all on (5.5). One shared value for every target so a mixed
+/// selection always converges instead of flipping per item.
+fn favorite_next(all_favorite: bool) -> f64 {
+    if all_favorite {
+        0.5
+    } else {
+        5.5
+    }
+}
+
 /// Year-input key blocklist (Angular meta
 /// `preventUnwantedKeypress`): `.`, `e`, `-`, `+` are prevented
 /// (the caller applies `prevent_default`).
@@ -940,6 +952,20 @@ fn range_indices(anchor: usize, target: usize, visible: &[usize]) -> Vec<usize> 
         (target, anchor)
     };
     visible[start..=end].to_vec()
+}
+
+/// Hub indices a context-menu action applies to: the whole selection
+/// when the clicked item is part of it, otherwise the clicked item
+/// alone (the menu always opens on a selected item, so the fallback is
+/// a guard, not the normal path). Sorted so per-index mutations run in
+/// a stable hub order regardless of the selection set's iteration.
+fn menu_targets(target: usize, selection: &std::collections::HashSet<usize>) -> Vec<usize> {
+    if !selection.contains(&target) {
+        return vec![target];
+    }
+    let mut targets: Vec<usize> = selection.iter().copied().collect();
+    targets.sort_unstable();
+    targets
 }
 
 /// Conservative context-menu box, matching `.context-menu`'s
@@ -3354,8 +3380,9 @@ pub fn HomeView(
         .collect();
     let tag_suggestion = manual_tag_suggestion(&all_manual_tags, tag_input_now.trim());
     let batch_on = *batch_mode.read();
+    let selection_set: std::collections::HashSet<usize> = tag_selection.read().clone();
     let selection_indices: Vec<usize> = {
-        let mut indices: Vec<usize> = tag_selection.read().iter().copied().collect();
+        let mut indices: Vec<usize> = selection_set.iter().copied().collect();
         indices.sort_unstable();
         indices
     };
@@ -3367,6 +3394,12 @@ pub fn HomeView(
     // (the right-clicked item is always in the selection, so 1 is the
     // floor).
     let context_now = *context_menu.read();
+    // Hub indices the menu acts on (Task 5): the whole selection when
+    // the opened item is part of it, otherwise just that item. The
+    // header count and every bulk action resolve through this list.
+    let context_targets: Vec<usize> = context_now
+        .map(|target| menu_targets(target.index, &selection_set))
+        .unwrap_or_default();
     // The menu's target item, re-derived from the current hub object
     // every render so its star/heart state reflects a just-applied
     // mutation immediately.
@@ -3376,7 +3409,16 @@ pub fn HomeView(
             .find(|item| item.index == target.index)
             .cloned()
     });
-    let context_count = selected_count.max(1);
+    // A group is "favorite" only when every target is (mixed ⇒ the
+    // toggle turns all on); the check mark and the next value share it.
+    let menu_all_favorite = !context_targets.is_empty()
+        && context_targets.iter().all(|index| {
+            items
+                .iter()
+                .find(|item| item.index == *index)
+                .is_some_and(file_row_is_favorite)
+        });
+    let context_count = context_targets.len().max(1);
     // Tag section data (Task 4): the selection's per-item manual tags,
     // paired with their hub indices (`items` is the whole hub list, so
     // every selected index resolves), and the sorted union shown as
@@ -5335,7 +5377,11 @@ pub fn HomeView(
                                             let menu_index = item.index;
                                             let menu_hash = item.hash.clone();
                                             let menu_stars = item.stars;
-                                            let menu_is_favorite = file_row_is_favorite(&item);
+                                            // Bulk (Task 5): one target list for
+                                            // every group action; rename stays
+                                            // per-item and is disabled for a group.
+                                            let favorite_targets = context_targets.clone();
+                                            let rename_disabled = context_targets.len() > 1;
                                             // The rename editor works on clean names
                                             // (the extension is preserved by the
                                             // submit path), so seed it exactly like
@@ -5408,12 +5454,18 @@ pub fn HomeView(
                                                     class: "context-menu-item",
                                                     onclick: move |_| {
                                                         close_favorite.set(None);
-                                                        favorite_meta.call(MetaMutation::SetStars {
-                                                            index: menu_index,
-                                                            stars: heart_toggle_stars(menu_stars),
-                                                        });
+                                                        // All favorite ⇒ clear the
+                                                        // group; otherwise favorite
+                                                        // every target.
+                                                        let next = favorite_next(menu_all_favorite);
+                                                        for index in favorite_targets.iter().copied() {
+                                                            favorite_meta.call(MetaMutation::SetStars {
+                                                                index,
+                                                                stars: next,
+                                                            });
+                                                        }
                                                     },
-                                                    if menu_is_favorite {
+                                                    if menu_all_favorite {
                                                         span { "✓" }
                                                     }
                                                     "お気に入り切替"
@@ -5427,6 +5479,7 @@ pub fn HomeView(
                                                             let click_value = button_value;
                                                             let click_current = menu_stars;
                                                             let star_meta = on_meta_mutate;
+                                                            let star_targets = context_targets.clone();
                                                             rsx! {
                                                                 button {
                                                                     key: "menu-star-{click_value}",
@@ -5434,13 +5487,23 @@ pub fn HomeView(
                                                                     "aria-label": "スター {click_value}",
                                                                     class: "{star_class}",
                                                                     // Same click rule as the details
-                                                                    // pane's stars (clicking the current
-                                                                    // rating resets to 0.5).
+                                                                    // pane's stars for a single item
+                                                                    // (clicking the current rating
+                                                                    // resets to 0.5); a group click
+                                                                    // sets every target to the chosen
+                                                                    // star.
                                                                     onclick: move |_| {
-                                                                        star_meta.call(MetaMutation::SetStars {
-                                                                            index: menu_index,
-                                                                            stars: star_rating_for_click(click_current, click_value),
-                                                                        });
+                                                                        let next = if star_targets.len() == 1 {
+                                                                            star_rating_for_click(click_current, click_value)
+                                                                        } else {
+                                                                            click_value
+                                                                        };
+                                                                        for index in star_targets.iter().copied() {
+                                                                            star_meta.call(MetaMutation::SetStars {
+                                                                                index,
+                                                                                stars: next,
+                                                                            });
+                                                                        }
                                                                     },
                                                                     "{glyph}"
                                                                 }
@@ -5540,6 +5603,7 @@ pub fn HomeView(
                                                 }
                                                 button {
                                                     class: "context-menu-item",
+                                                    disabled: rename_disabled,
                                                     onclick: move |_| {
                                                         close_rename.set(None);
                                                         rename_action_hash.set(Some(rename_hash_value.clone()));
@@ -5925,6 +5989,15 @@ mod tests {
         assert_eq!(clamp_menu_pos(10.0, 10.0, 1000.0, 800.0), (10.0, 10.0));
         assert_eq!(clamp_menu_pos(990.0, 790.0, 1000.0, 800.0), (700.0, 380.0)); // 300x420 menu
         assert_eq!(clamp_menu_pos(-5.0, -5.0, 1000.0, 800.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn menu_targets_uses_the_selection_when_target_is_inside() {
+        let sel: std::collections::HashSet<usize> = [2, 0, 5].into();
+        assert_eq!(menu_targets(2, &sel), vec![0, 2, 5]);
+        assert_eq!(menu_targets(7, &sel), vec![7]);
+        assert_eq!(favorite_next(true), 0.5);
+        assert_eq!(favorite_next(false), 5.5);
     }
 
     #[test]
