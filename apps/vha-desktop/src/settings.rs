@@ -1663,7 +1663,7 @@ pub fn SettingsView(
             }
             // Language (persisted only; translations land in Phase 3)
             div { class: "section",
-                label { "言語 (language): " }
+                label { "言語: " }
                 select {
                     "aria-label": "language",
                     disabled: load_failed,

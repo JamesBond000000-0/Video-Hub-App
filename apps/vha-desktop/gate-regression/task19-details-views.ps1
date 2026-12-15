@@ -85,6 +85,7 @@ $BtnPersons  = JP @(0x4EBA,0x7269)
 $BtnStats    = JP @(0x7D71,0x8A08)
 $BtnBackHome = JP @(0x30DB,0x30FC,0x30E0,0x306B,0x623B,0x308B)
 $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
+$SelSuffix   = JP @(0x4EF6,0x9078,0x629E,0x4E2D)                                    # 件選択中
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
@@ -287,7 +288,7 @@ function Get-BatchSelectedCount {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = "$($el.Current.Name)"
-            if ($n -match '^(\d+) selected$') { return [int]$Matches[1] }
+            if ($n -match ('^(\d+) ' + [regex]::Escape($SelSuffix) + '$')) { return [int]$Matches[1] }
         } catch {}
     }
     return -1
@@ -1980,7 +1981,7 @@ try {
         Start-Sleep -Milliseconds 1200
         $bar0E2 = Get-BatchSelectedCount
         $note += "fixwave2-E2 batchEnter invoke=$invBatch1 barCount0=$bar0E2"
-        if ($bar0E2 -lt 0) { throw "E2 batch bar ('N selected') not found after entering batch mode" }
+        if ($bar0E2 -lt 0) { throw "E2 batch bar ('N $SelSuffix') not found after entering batch mode" }
         # Select A only via its row thumbnail (batch toggle).
         $visE2 = Ensure-AnchorVisible $fileAE2
         Move-MouseNeutral

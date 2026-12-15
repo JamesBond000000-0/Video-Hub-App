@@ -58,7 +58,7 @@ const TAG_PALETTE: [&str; 9] = [
 /// typed tag, Tab submits the typeahead suggestion): trims, rejects
 /// empty input silently, and — outside batch mode — rejects an
 /// exact-case duplicate of the displayed item's manual tags with the
-/// inline `already exists` note and NO callback. In batch mode the
+/// inline `既に存在します` note and NO callback. In batch mode the
 /// mutation targets every selected index and per-item duplicates are
 /// skipped silently by the App callback (`add_manual_tag` no-ops per
 /// item). A fired callback clears the input and the note.
@@ -88,7 +88,7 @@ fn submit_tag_input(
             return;
         }
     } else if displayed_manual_tags.iter().any(|existing| existing == tag) {
-        tag_note.set(Some((displayed_index, "already exists".to_string())));
+        tag_note.set(Some((displayed_index, "既に存在します".to_string())));
         return;
     }
     let indices = if batch_on {
@@ -3896,7 +3896,7 @@ pub fn HomeView(
                             let mut clear_selection = tag_selection;
                             rsx! {
                                 div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
-                                    span { style: "font-weight: bold;", "{selected_count} selected" }
+                                    span { style: "font-weight: bold;", "{selected_count} 件選択中" }
                                     button {
                                         "aria-label": "select all visible",
                                         title: "表示中のフィルターに一致するすべてのアイテムを選択",
@@ -3906,14 +3906,14 @@ pub fn HomeView(
                                                 select_all_indices.iter().copied().collect(),
                                             );
                                         },
-                                        "Select all visible"
+                                        "表示中をすべて選択"
                                     }
                                     button {
                                         "aria-label": "clear batch selection",
                                         title: "選択をクリア (バッチモードは継続)",
                                         class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
-                                        "Clear"
+                                        "クリア"
                                     }
                                 }
                             }
@@ -4163,7 +4163,7 @@ pub fn HomeView(
                                     home_path_click.set(String::new());
                                     home_first_click.set(0);
                                 },
-                                "Home"
+                                "ホーム"
                             }
                             for (crumb_label, crumb_prefix) in breadcrumb_now {
                                 {
@@ -7162,7 +7162,7 @@ mod tests {
         assert_eq!(editor_display(&Some((3, "music".into())), 4, ""), "");
         assert_eq!(editor_display(&None, 3, ""), "");
         assert_eq!(
-            editor_display(&Some((4, "already exists".into())), 3, ""),
+            editor_display(&Some((4, "既に存在します".into())), 3, ""),
             ""
         );
     }

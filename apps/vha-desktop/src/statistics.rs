@@ -235,23 +235,23 @@ fn js_num(value: f64) -> String {
     }
 }
 
-/// Thumbnails value cell: `"{n} per video"` when fixed, else
-/// `"one every {n} minutes"` (statistics template, English fragments).
+/// Thumbnails value cell: `"1本あたり {n}"` when fixed, else
+/// `"{n} 分ごとに1枚"` (statistics template, Japanese fragments).
 fn thumbs_value(settings: &ScreenshotSettingsView) -> String {
     if settings.fixed {
-        format!("{} per video", js_num(settings.n_per_video))
+        format!("1本あたり {}", js_num(settings.n_per_video))
     } else {
-        format!("one every {} minutes", js_num(settings.n_per_video))
+        format!("{} 分ごとに1枚", js_num(settings.n_per_video))
     }
 }
 
-/// Clip-count value cell: `"{clipSnippets} per video"` when clips
-/// are extracted, else `"do not extract"`.
+/// Clip-count value cell: `"1本あたり {clipSnippets}"` when clips
+/// are extracted, else `"抽出しない"`.
 fn clips_value(settings: &ScreenshotSettingsView) -> String {
     if settings.clip_snippets > 0.0 {
-        format!("{} per video", js_num(settings.clip_snippets))
+        format!("1本あたり {}", js_num(settings.clip_snippets))
     } else {
-        "do not extract".to_string()
+        "抽出しない".to_string()
     }
 }
 
@@ -264,9 +264,9 @@ fn clips_value(settings: &ScreenshotSettingsView) -> String {
 /// `home.rs` (`動画の長さ`, `ファイルサイズ`) — with two documented
 /// exceptions: the extraction heading uses `抽出設定` (the ja
 /// `settings` string `プレビュー` would mislabel clip extraction),
-/// and the value fragments stay in the brief-pinned English forms
-/// (`per video`, `one every ... minutes`, `do not extract`,
-/// `... seconds`). The watch marker reuses `settings.rs`'s
+/// and the value fragments follow the brief-pinned Japanese forms
+/// (`1本あたり ...`, `... 分ごとに1枚`, `抽出しない`, `... 秒`). The
+/// watch marker reuses `settings.rs`'s
 /// `(監視中)` text, shown only when `watch` is true. With no hub
 /// open, an empty-state line (settings.rs's wording) renders.
 #[component]
@@ -313,7 +313,7 @@ pub fn StatisticsView(hub_object: Signal<Option<Value>>, hub_path: Signal<String
     if settings_view.clip_snippets > 0.0 {
         extraction_rows.push((
             "1つの動画プレビューの長さ",
-            format!("{} seconds", js_num(settings_view.clip_snippet_length)),
+            format!("{} 秒", js_num(settings_view.clip_snippet_length)),
         ));
     }
 
@@ -651,19 +651,19 @@ mod tests {
             clip_height: 144.0,
             clip_snippet_length: 1.0,
         };
-        assert_eq!(thumbs_value(&base), "5 per video");
+        assert_eq!(thumbs_value(&base), "1本あたり 5");
         let variable = ScreenshotSettingsView {
             fixed: false,
             n_per_video: 2.5,
             ..base.clone()
         };
-        assert_eq!(thumbs_value(&variable), "one every 2.5 minutes");
-        assert_eq!(clips_value(&base), "do not extract");
+        assert_eq!(thumbs_value(&variable), "2.5 分ごとに1枚");
+        assert_eq!(clips_value(&base), "抽出しない");
         let clips = ScreenshotSettingsView {
             clip_snippets: 3.0,
             ..base.clone()
         };
-        assert_eq!(clips_value(&clips), "3 per video");
+        assert_eq!(clips_value(&clips), "1本あたり 3");
     }
 
     #[test]
