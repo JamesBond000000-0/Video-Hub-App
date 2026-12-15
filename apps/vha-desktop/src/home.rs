@@ -1388,11 +1388,16 @@ const GRID_COLUMNS: usize = 4;
 /// Tile-grid virtualizer row (px). Whole pixels only: the spacer is
 /// `rows * GRID_ROW_H` and the window top is `first * GRID_ROW_H`, so
 /// this must equal the rendered row pitch exactly. The tile content
-/// is 135 (image) + ~16.6 (caption line at fs-sm) + 4 (caption
-/// margin) + 2*4 (tile padding, sp-2) + 2*1 (border) = 165.6 CSS at
-/// 125% DPI; 168 is the smallest multiple of 8 that contains it, and
-/// the grid style pins `grid-auto-rows` to this constant so the row
-/// pitch never follows the fractional text metric (Task 11 rescale).
+/// is 135 (image) + 19.2 (caption line at fs-sm: 12px * line-height
+/// 1.6) + 4 (caption margin) + 2*4 (tile padding, sp-2) + 2*1
+/// (border) = 168.2 CSS at 125% DPI, against this 168px row. The
+/// 0.2px line-box overflow is subpixel rounding (the glyph ink of the
+/// 12px caption sits inside its em box with half-leading, and the
+/// tile clips at the padding box 4px lower), so 168 stays the
+/// smallest multiple of 8 without visible clipping. The grid style
+/// pins `grid-auto-rows` to this constant so the row pitch never
+/// follows the fractional text metric (Task 11 rescale; caption
+/// metric re-measured in batch 3 Task 6).
 const GRID_ROW_H: usize = 168;
 const VISIBLE_ROWS: usize = 5;
 const FILM_ROW_H: usize = 185;
@@ -6725,12 +6730,16 @@ mod tests {
         // 30px text rows (Angular 20px content + 5px×2 padding).
         assert_eq!(grid_geometry(ViewMode::Thumbnail), (GRID_COLUMNS, GRID_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Clips), (GRID_COLUMNS, GRID_ROW_H));
-        // Task 11 rescale (measured, 125% DPI): the tile is the 135px
-        // image plus caption line (~16.6 at fs-sm), its 4px margin,
-        // 4px tile padding per side and the 1px border = 165.6 CSS.
-        // The row is locked to the next whole 8px step and the grid
-        // pins it with `grid-auto-rows`, so spacer/offset math is
-        // exact at every row count (no fractional text metric).
+        // Task 11 rescale (measured, 125% DPI; caption metric
+        // re-measured in batch 3 Task 6): the tile is the 135px image
+        // plus the 19.2px caption line (fs-sm 12px * line-height 1.6),
+        // its 4px margin, 4px tile padding per side and the 1px border
+        // = 168.2 CSS against the 168px row. The 0.2px line-box
+        // overflow is subpixel rounding, not visible clipping (glyph
+        // ink is inside; the tile clips at the padding box). The row is
+        // locked to the next whole 8px step and the grid pins it with
+        // `grid-auto-rows`, so spacer/offset math is exact at every row
+        // count (no fractional text metric).
         assert_eq!(GRID_ROW_H, 168);
         assert_eq!(GRID_ROW_H % 8, 0);
         assert_eq!(grid_geometry(ViewMode::Filmstrip), (1, FILM_ROW_H));
