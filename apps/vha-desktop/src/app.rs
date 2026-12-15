@@ -28,6 +28,9 @@ use crate::close_state::{
 use crate::sink::EventReceiverSlot;
 use crate::tags::{TagMutation, TagSort};
 
+/// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
+const APP_CSS: &str = include_str!("../assets/app.css");
+
 /// Quiet period after the last scan accumulation before its
 /// debounced save to the .vha2 runs. Close/flush paths remain
 /// authoritative; this only bounds the loss window.
@@ -2010,7 +2013,7 @@ pub fn App() -> Element {
     let mut root_mounted_for_dispatch = root_mounted;
 
     rsx! {
-        document::Stylesheet { href: asset!("/assets/app.css") }
+        document::Style { "{APP_CSS}" }
         div {
             class: "app",
             "data-theme": if dark_now { "dark" } else { "light" },
