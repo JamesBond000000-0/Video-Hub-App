@@ -883,6 +883,47 @@ fn toggle_index_selection(
     }
 }
 
+/// Tri-state of one tag across a multi-selection's per-item manual
+/// tags (parallel slices): present in every item -> Checked, in some
+/// -> Mixed, in none -> Unchecked. An empty selection reads
+/// Unchecked (nothing is tagged). Drives the context menu's tag
+/// chips and their click semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TagState {
+    Checked,
+    Mixed,
+    Unchecked,
+}
+
+fn tag_state(per_item_tags: &[Vec<String>], tag: &str) -> TagState {
+    if per_item_tags.is_empty() {
+        return TagState::Unchecked;
+    }
+    let tagged = per_item_tags
+        .iter()
+        .filter(|tags| tags.iter().any(|existing| existing == tag))
+        .count();
+    if tagged == per_item_tags.len() {
+        TagState::Checked
+    } else if tagged > 0 {
+        TagState::Mixed
+    } else {
+        TagState::Unchecked
+    }
+}
+
+/// Selected hub indices (parallel to `per_item_tags`) that already
+/// carry `tag`: a Checked chip removes the tag from exactly these
+/// items, never from the ones that lack it.
+fn indices_with_tag(indices: &[usize], per_item_tags: &[Vec<String>], tag: &str) -> Vec<usize> {
+    indices
+        .iter()
+        .zip(per_item_tags)
+        .filter(|(_, tags)| tags.iter().any(|existing| existing == tag))
+        .map(|(index, _)| *index)
+        .collect()
+}
+
 /// Hub indices of an inclusive Shift+click range, in display order:
 /// `visible` is the grid's current display order (hub indices) and
 /// `anchor`/`target` are positions in that list. Both ends are
@@ -2911,6 +2952,9 @@ pub fn HomeView(
     // grid tile or row): the target item index, the clamped viewport
     // origin and the keyboard-open flag; None = closed.
     let context_menu = use_signal(|| None::<ContextTarget>);
+    // Draft for the context menu's add-tag input (Task 4): Enter
+    // submits it to the whole selection and clears it.
+    let menu_tag_draft = use_signal(String::new);
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from
     // element-relative mouse coordinates over the fixed-width tile.
@@ -3333,6 +3377,42 @@ pub fn HomeView(
             .cloned()
     });
     let context_count = selected_count.max(1);
+    // Tag section data (Task 4): the selection's per-item manual tags,
+    // paired with their hub indices (`items` is the whole hub list, so
+    // every selected index resolves), and the sorted union shown as
+    // tri-state chips. Recomputed per render, so a just-applied mutation
+    // updates the marks immediately.
+    let selection_tag_rows: Vec<(usize, Vec<String>)> = selection_indices
+        .iter()
+        .filter_map(|index| {
+            items
+                .iter()
+                .find(|item| item.index == *index)
+                .map(|item| (*index, item.tags.clone()))
+        })
+        .collect();
+    let selection_tag_indices: Vec<usize> =
+        selection_tag_rows.iter().map(|(index, _)| *index).collect();
+    let selection_tags: Vec<Vec<String>> = selection_tag_rows
+        .iter()
+        .map(|(_, tags)| tags.clone())
+        .collect();
+    let menu_tags: Vec<String> = {
+        let mut union: Vec<String> = Vec::new();
+        for tags in &selection_tags {
+            for tag in tags {
+                if !union.contains(tag) {
+                    union.push(tag.clone());
+                }
+            }
+        }
+        union.sort();
+        union
+    };
+    // Draft for the menu's add-tag input; Enter submits to every
+    // selected index and clears it.
+    let mut menu_tag_draft_signal = menu_tag_draft;
+    let menu_tag_draft_now = menu_tag_draft.read().clone();
     // Handler-specific copies for the toolbar batch toggle (exit
     // clears mode + selection in that one gesture).
     let mut batch_mode_button = batch_mode;
@@ -5368,6 +5448,96 @@ pub fn HomeView(
                                                         }
                                                     }
                                                 }
+                                                // Tag section (Task 4): tri-state chips for
+                                                // the selection's manual-tag union plus an
+                                                // add-tag field. Unlike the other entries it
+                                                // never closes the menu (controller ruling),
+                                                // so repeated edits stay in place.
+                                                div { class: "context-menu-tags",
+                                                    for tag in menu_tags {
+                                                        {
+                                                            let tag_name = tag.clone();
+                                                            let state = tag_state(&selection_tags, &tag);
+                                                            let mark = match state {
+                                                                TagState::Checked => "✓ ",
+                                                                TagState::Mixed => "− ",
+                                                                TagState::Unchecked => "",
+                                                            };
+                                                            let chip_class = match state {
+                                                                TagState::Checked => "chip-tag is-checked",
+                                                                TagState::Mixed => "chip-tag is-mixed",
+                                                                TagState::Unchecked => "chip-tag",
+                                                            };
+                                                            let chip_title = match state {
+                                                                TagState::Checked => "クリック: 選択中から削除",
+                                                                TagState::Mixed => "クリック: 選択中すべてに追加",
+                                                                TagState::Unchecked => "クリック: 選択中すべてに追加",
+                                                            };
+                                                            let chip_all_indices = selection_indices.clone();
+                                                            let chip_tag_indices = selection_tag_indices.clone();
+                                                            let chip_item_tags = selection_tags.clone();
+                                                            let chip_tag = tag.clone();
+                                                            let chip_mutate = on_tag_mutate;
+                                                            rsx! {
+                                                                button {
+                                                                    key: "menu-tag-{tag_name}",
+                                                                    class: "{chip_class}",
+                                                                    title: "{chip_title}",
+                                                                    onclick: move |_| {
+                                                                        // Checked removes from the items that have
+                                                                        // it; Mixed/Unchecked adds to all. No close.
+                                                                        let indices = if state == TagState::Checked {
+                                                                            indices_with_tag(&chip_tag_indices, &chip_item_tags, &chip_tag)
+                                                                        } else {
+                                                                            chip_all_indices.clone()
+                                                                        };
+                                                                        if indices.is_empty() {
+                                                                            return;
+                                                                        }
+                                                                        let tag = chip_tag.clone();
+                                                                        let mutation = if state == TagState::Checked {
+                                                                            TagMutation::RemoveTag { indices, tag }
+                                                                        } else {
+                                                                            TagMutation::AddTag { indices, tag }
+                                                                        };
+                                                                        chip_mutate.call(mutation);
+                                                                    },
+                                                                    "{mark}{tag_name}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                {
+                                                    let menu_add_indices = selection_indices.clone();
+                                                    let menu_add_mutate = on_tag_mutate;
+                                                    let menu_tag_value = menu_tag_draft_now.clone();
+                                                    rsx! {
+                                                        div { class: "context-menu-tag-input",
+                                                            input {
+                                                                r#type: "text",
+                                                                class: "field",
+                                                                placeholder: "タグを追加",
+                                                                value: "{menu_tag_value}",
+                                                                oninput: move |e: FormEvent| {
+                                                                    menu_tag_draft_signal.set(e.value());
+                                                                },
+                                                                onkeydown: move |e: KeyboardEvent| {
+                                                                    if e.key() == Key::Enter {
+                                                                        let tag = menu_tag_draft_signal.read().trim().to_string();
+                                                                        menu_tag_draft_signal.set(String::new());
+                                                                        if !tag.is_empty() {
+                                                                            menu_add_mutate.call(TagMutation::AddTag {
+                                                                                indices: menu_add_indices.clone(),
+                                                                                tag,
+                                                                            });
+                                                                        }
+                                                                    }
+                                                                },
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 button {
                                                     class: "context-menu-item",
                                                     onclick: move |_| {
@@ -5755,6 +5925,30 @@ mod tests {
         assert_eq!(clamp_menu_pos(10.0, 10.0, 1000.0, 800.0), (10.0, 10.0));
         assert_eq!(clamp_menu_pos(990.0, 790.0, 1000.0, 800.0), (700.0, 380.0)); // 300x420 menu
         assert_eq!(clamp_menu_pos(-5.0, -5.0, 1000.0, 800.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn tag_state_checked_mixed_unchecked() {
+        let a = vec![vec!["x".to_string(), "y".to_string()]];
+        let b = vec![vec!["x".to_string()], vec!["x".to_string(), "z".to_string()]];
+        assert_eq!(tag_state(&a, "x"), TagState::Checked);
+        assert_eq!(tag_state(&a, "q"), TagState::Unchecked);
+        assert_eq!(tag_state(&b, "z"), TagState::Mixed);
+        assert_eq!(tag_state(&b, "x"), TagState::Checked);
+    }
+
+    #[test]
+    fn indices_with_tag_keeps_only_tagged_selected_items() {
+        let tags = vec![
+            vec!["x".to_string(), "y".to_string()],
+            vec!["y".to_string()],
+            vec!["z".to_string()],
+        ];
+        assert_eq!(indices_with_tag(&[5, 6, 7], &tags, "y"), vec![5, 6]);
+        assert_eq!(indices_with_tag(&[5, 6, 7], &tags, "z"), vec![7]);
+        assert!(indices_with_tag(&[5, 6, 7], &tags, "q").is_empty());
+        // Rows shorter than the index list are skipped, never mismatched.
+        assert_eq!(indices_with_tag(&[5, 6, 7], &tags[..1], "x"), vec![5]);
     }
 
     #[test]

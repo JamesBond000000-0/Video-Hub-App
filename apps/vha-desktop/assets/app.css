@@ -786,3 +786,28 @@ html, body {
   gap: var(--sp-1);
   padding: var(--sp-1) var(--sp-3);
 }
+
+/* Tri-state tag toggles in the menu: pill buttons with a state mark.
+   Checked = accent ring, mixed = dashed muted ring. */
+.context-menu-tags .chip-tag {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.context-menu-tags .chip-tag:hover { background: var(--surface); }
+.context-menu-tags .chip-tag.is-checked { border-color: var(--accent); }
+.context-menu-tags .chip-tag.is-mixed {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+/* Add-tag field under the tag chips (Enter adds to the whole selection). */
+.context-menu-tag-input {
+  padding: var(--sp-1) var(--sp-3) var(--sp-2);
+}
+.context-menu-tag-input .field {
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm);
+}
