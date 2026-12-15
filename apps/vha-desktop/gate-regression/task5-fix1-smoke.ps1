@@ -321,7 +321,7 @@ try {
     [void][Win32F1]::SetForegroundWindow($hwnd)
     Save-FullScreenshot $Shot04
     $note += "shot04=$Shot04"
-    [void](Invoke-ButtonByName $root 'OK')
+    [void](Invoke-ButtonByName $root (JP @(0x9589,0x3058,0x308B)))
     Start-Sleep -Milliseconds 1000
     $createAfterDup = Test-ButtonEnabled $root $BtnCreate
     $note += "createEnabledAfterDuplicate=$createAfterDup"

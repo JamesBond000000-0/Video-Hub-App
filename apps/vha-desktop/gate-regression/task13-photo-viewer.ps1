@@ -1226,7 +1226,7 @@ try {
     $null = Dump-UIA 'clips-hover-photo'
     $photoDiff = Region-DiffPct $preHoverPath $hoverPhotoPath $photoRect
     $mp4NameHits = Count-TextContaining '.mp4'
-    $errorHits = Count-TextContaining 'Error'
+    $errorHits = Count-TextContaining (JP @(0x30A8,0x30E9,0x30FC))
     $note += "clipsHoverPhoto titleCenter=$($photoTitleC.X),$($photoTitleC.Y) preCounts=$($preCounts -join ',') hoverCounts=$($photoCounts -join ',') photoRegionDiffPct=$photoDiff mp4NameHits=$mp4NameHits errorHits=$errorHits rect=$($photoRect.X),$($photoRect.Y),$($photoRect.W)x$($photoRect.H)"
 
     Mouse-Move $neutralX $neutralY

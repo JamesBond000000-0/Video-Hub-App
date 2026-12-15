@@ -789,7 +789,7 @@ fn report_save_failure(
     error: &str,
 ) {
     error_dialog.set(Some(ErrorDialog {
-        title: "Error".to_string(),
+        title: "エラー".to_string(),
         content: "設定を保存できませんでした".to_string(),
         details: error.to_string(),
     }));
@@ -1944,7 +1944,7 @@ pub fn SettingsView(
                         let value = extensions_draft.read().clone();
                         if !validate_additional_extensions(&value) {
                             error_dialog.set(Some(ErrorDialog {
-                                title: "Error".to_string(),
+                                title: "エラー".to_string(),
                                 content: "拡張子が不正です".to_string(),
                                 details: "カンマ区切りで、英数字のみを使えます。".to_string(),
                             }));

@@ -173,7 +173,7 @@ function Open-HubViaDialog($root, $proc, [IntPtr]$hwnd, [string]$hubPath) {
 
 function Dismiss-ErrorDialog($root) {
     Start-Sleep -Milliseconds 600
-    try { return Invoke-ButtonByName $root 'OK' } catch { return $false }
+    try { return Invoke-ButtonByName $root (JP @(0x9589,0x3058,0x308B)) } catch { return $false }
 }
 
 function Read-TimesPlayed([string]$hubFile) {

@@ -459,7 +459,7 @@ fn handle_event(
         // preferred player) cannot be started.
         "file-not-found" => {
             error_dialog.set(Some(ErrorDialog {
-                title: "Error".to_string(),
+                title: "エラー".to_string(),
                 content: "ファイルが見つかりませんでした".to_string(),
                 details: "The media file could not be found or opened.".to_string(),
             }));
@@ -608,7 +608,7 @@ fn handle_event(
                         } else if let Err(error) = save_hub_object(snapshot, &updated)
                         {
                             error_dialog.set(Some(ErrorDialog {
-                                title: "Error".to_string(),
+                                title: "エラー".to_string(),
                                 content: "ハブへの変更を保存できませんでした".to_string(),
                                 details: error.clone(),
                             }));
@@ -673,7 +673,7 @@ fn handle_event(
                             .set("delete: no hub path recorded; change not saved".to_string());
                     } else if let Err(error) = save_hub_object(snapshot, &updated) {
                         error_dialog.set(Some(ErrorDialog {
-                            title: "Error".to_string(),
+                            title: "エラー".to_string(),
                             content: "ハブへの変更を保存できませんでした".to_string(),
                             details: error.clone(),
                         }));
@@ -884,7 +884,7 @@ fn open_hub_item(
         // snapshot with dirty=true, so the visible-but-unsaved
         // increment stays retryable at close (Task 7).
         error_dialog.set(Some(ErrorDialog {
-            title: "Error".to_string(),
+            title: "エラー".to_string(),
             content: "ハブへの変更を保存できませんでした".to_string(),
             details: error.clone(),
         }));
@@ -896,7 +896,7 @@ fn open_hub_item(
     // Launch.
     let Some(full_path) = full_path else {
         error_dialog.set(Some(ErrorDialog {
-            title: "Error".to_string(),
+            title: "エラー".to_string(),
             content: "再生できませんでした".to_string(),
             details: "inputDirs にこのアイテムのソースが見つかりませんでした。".to_string(),
         }));
@@ -1631,7 +1631,7 @@ pub fn App() -> Element {
                 .set("tag: no hub path recorded; change not saved".to_string());
         } else if let Err(error) = save_hub_object(&snapshot_for_tag_mutate, &updated) {
             error_dialog_for_tag_mutate.set(Some(ErrorDialog {
-                title: "Error".to_string(),
+                title: "エラー".to_string(),
                 content: "ハブへの変更を保存できませんでした".to_string(),
                 details: error.clone(),
             }));
@@ -1802,7 +1802,7 @@ pub fn App() -> Element {
                 .set("meta: no hub path recorded; change not saved".to_string());
         } else if let Err(error) = save_hub_object(&snapshot_for_meta_mutate, &updated) {
             error_dialog_for_meta_mutate.set(Some(ErrorDialog {
-                title: "Error".to_string(),
+                title: "エラー".to_string(),
                 content: "ハブへの変更を保存できませんでした".to_string(),
                 details: error.clone(),
             }));
@@ -2438,7 +2438,7 @@ pub fn App() -> Element {
                     p { "{err.details}" }
                     button {
                         onclick: move |_| error_dialog.set(None),
-                        "OK"
+                        "閉じる"
                     }
                 }
             }

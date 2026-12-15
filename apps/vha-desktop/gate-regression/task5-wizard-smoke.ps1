@@ -352,7 +352,7 @@ try {
     Scroll-ToTop $hwnd
     Save-FullScreenshot $Shot08
     $note += "shot08=$Shot08"
-    if (-not (Invoke-ButtonByName $root 'OK')) { $note += "okButtonInvoke=0" } else { $note += "okButtonInvoke=1" }
+    if (-not (Invoke-ButtonByName $root (JP @(0x9589,0x3058,0x308B)))) { $note += "okButtonInvoke=0" } else { $note += "okButtonInvoke=1" }
     Start-Sleep -Milliseconds 1000
     $createEnabled3 = Test-ButtonEnabled $root $BtnCreate
     $note += "createEnabledAfterDuplicate=$createEnabled3"

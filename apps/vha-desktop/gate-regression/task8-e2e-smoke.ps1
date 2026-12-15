@@ -452,7 +452,7 @@ try {
     $note += "dirtyConfirmed=$dirtyConfirmed playFailDialog=[$dirtyDlg] unsavedStatus=[$unsavedText]"
     Save-FullScreenshot (Shot 'task8-09-play-failed.png')
     if (-not $dirtyConfirmed) { throw "Play under broken save produced neither save-failed dialog nor unsaved status" }
-    $null = Invoke-ButtonByName $root 'OK'
+    $null = Invoke-ButtonByName $root (JP @(0x9589,0x3058,0x308B))
     Start-Sleep -Milliseconds 500
 
     $clickInfo2 = Click-CloseX $hwnd
@@ -469,7 +469,7 @@ try {
     }
 
     Fix-Hub $NewHub
-    $null = Invoke-ButtonByName $root 'OK'
+    $null = Invoke-ButtonByName $root (JP @(0x9589,0x3058,0x308B))
     Start-Sleep -Milliseconds 400
     $clickInfo3 = Click-CloseX $hwnd
     $note += "closeAfterFix: $clickInfo3"
