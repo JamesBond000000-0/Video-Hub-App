@@ -5154,6 +5154,13 @@ pub fn HomeView(
                                 div {
                                     style: "position: fixed; inset: 0; z-index: 59;",
                                     onclick: move |_| backdrop_close.set(None),
+                                    oncontextmenu: move |e: MouseEvent| {
+                                        // The backdrop owns the secondary button
+                                        // too: a second right-click closes the menu
+                                        // (no native webview menu, no retarget).
+                                        e.prevent_default();
+                                        backdrop_close.set(None);
+                                    },
                                 }
                                 div {
                                     class: "context-menu",
