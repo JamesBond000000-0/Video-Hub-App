@@ -1026,11 +1026,11 @@ pub fn PersonsView(
                 }
             },
             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;",
-                span { class: "title-lg", "Persons" }
+                span { class: "title-lg", "人物" }
                 button {
                     class: "btn",
                     onclick: move |_| on_navigate_home.call(()),
-                    "Back to Home"
+                    "ホームに戻る"
                 }
                 button {
                     class: "btn",
@@ -1041,7 +1041,7 @@ pub fn PersonsView(
                         let images = images_verbatim.clone();
                         move |_| recluster(&s, &k, &images)
                     },
-                    "Recluster"
+                    "再クラスタリング"
                 }
                 if attributes_enabled {
                     button {
@@ -1053,7 +1053,7 @@ pub fn PersonsView(
                             let images = images_verbatim.clone();
                             move |_| recalculate_attributes(&s, &k, &images)
                         },
-                        "Recalculate attributes"
+                        "属性を再計算"
                     }
                 }
                 if total_persons > 1 {
@@ -1064,19 +1064,18 @@ pub fn PersonsView(
                             merge_selection.set(Vec::new());
                             merge_armed.set(false);
                         },
-                        "Merge people"
+                        "人物を統合"
                     }
                 }
             }
             if mismatch {
                 p { class: "meta text-danger",
-                    "Model mismatch: this face index was built with a different model. \
-                     Scan and Recluster are disabled — scanning now would reset the face data."
+                    "モデル不一致: この顔インデックスは別のモデルで作成されています。スキャンと再クラスタリングは無効です。今スキャンすると顔データがリセットされます。"
                 }
             }
             if merge_mode_now {
                 div { class: "merge-bar",
-                    span { "Select at least 2 people, then merge." }
+                    span { "統合する人物を2人以上選択してください。" }
                     button {
                         class: if merge_armed_now { "btn btn-danger is-armed" } else { "btn" },
                         disabled: merge_selection_now.len() < 2,
@@ -1095,7 +1094,7 @@ pub fn PersonsView(
                                 merge_armed.set(false);
                             }
                         },
-                        if merge_armed_now { "Confirm merge" } else { "Merge" }
+                        if merge_armed_now { "統合を確定" } else { "統合" }
                         " ({merge_selection_now.len()})"
                     }
                     button {
@@ -1105,7 +1104,7 @@ pub fn PersonsView(
                             merge_selection.set(Vec::new());
                             merge_armed.set(false);
                         },
-                        "Cancel"
+                        "キャンセル"
                     }
                 }
             }
@@ -1114,9 +1113,9 @@ pub fn PersonsView(
                     if !hub_present {
                         p { "No hub loaded yet — use 「ハブを開く」 to open a .vha2 hub." }
                     } else if mismatch {
-                        p { "No persons found (model mismatch — see the note above)." }
+                        p { "人物が見つかりません（モデル不一致。上の注意を参照してください）。" }
                     } else {
-                        p { "No persons found." }
+                        p { "人物が見つかりません。" }
                     }
                     button {
                         class: "btn",
@@ -1154,14 +1153,14 @@ pub fn PersonsView(
                                 }
                             }
                         },
-                        if *scan_pending.read() { "スキャン中…" } else { "Scan now" }
+                        if *scan_pending.read() { "スキャン中…" } else { "今すぐ顔をスキャン" }
                     }
                     if !scan_note.read().is_empty() {
                         p { class: "meta", "{scan_note}" }
                     }
                     if mismatch {
                         p { class: "meta text-danger",
-                            "Scan now is disabled while the model mismatches."
+                            "モデル不一致の間は「今すぐ顔をスキャン」を実行できません。"
                         }
                     }
                 }
@@ -1214,7 +1213,7 @@ pub fn PersonsView(
                             rsx! {
                                 div {
                                     key: "{person.person_id}",
-                                    title: "Click: filter Home by this person. Ctrl/Meta+click: merge selection.",
+                                    title: "クリック: この人物でホームを絞り込む。Ctrl/Meta+クリック: 統合する人物を選択。",
                                     class: "{card_classes}",
                                     onclick: move |e: MouseEvent| {
                                         if ctrl_or_meta(&e) {
@@ -1246,7 +1245,7 @@ pub fn PersonsView(
                                                     merge_armed.set(false);
                                                 },
                                             }
-                                            " Merge select"
+                                            " 統合する人物を選択"
                                         }
                                     }
                                     match thumb_url {
@@ -1314,7 +1313,7 @@ pub fn PersonsView(
                                     } else {
                                         div {
                                             style: "font-weight: bold; margin-top: 6px; word-break: break-all;",
-                                            title: "Click to rename",
+                                            title: "クリックで名前を変更",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 editing_person_id.set(pid_for_name.clone());
@@ -1324,11 +1323,11 @@ pub fn PersonsView(
                                         }
                                     }
                                     div { class: "meta", style: "margin-top: 2px;",
-                                        "{videos_count} videos · {faces_count} faces"
+                                        "動画 {videos_count} 本 · 顔 {faces_count} 個"
                                     }
                                     if let Some(label) = earliest_label.as_ref() {
                                         div { class: "meta",
-                                            "first at {label}"
+                                            "初出 {label}"
                                         }
                                     }
                                     if let Some(label) = attributes_text.as_ref() {
@@ -1346,7 +1345,7 @@ pub fn PersonsView(
                                                     set_person_hidden(&s, &k, &pid_hide, !hidden_now);
                                                 }
                                             },
-                                            if hidden_now { "Unhide" } else { "Hide" }
+                                            if hidden_now { "非表示を解除" } else { "非表示" }
                                         }
                                         button {
                                             class: "btn",
@@ -1363,7 +1362,7 @@ pub fn PersonsView(
                                                 group_armed.set(false);
                                                 expanded_group_limit.set(100);
                                             },
-                                            if is_expanded { "Hide groups" } else { "Groups" }
+                                            if is_expanded { "グループを閉じる" } else { "グループ" }
                                         }
                                         button {
                                             class: "btn",
@@ -1385,7 +1384,7 @@ pub fn PersonsView(
                                                     request_person_faces(&s, &k, &pid_faces);
                                                 }
                                             },
-                                            "Detected faces"
+                                            "検出した顔"
                                         }
                                     }
                                 }
@@ -1406,7 +1405,7 @@ pub fn PersonsView(
                         rsx! {
                             div { class: "panel",
                                 div { class: "panel-title",
-                                    "Groups: {expanded_label}"
+                                    "グループ: {expanded_label}"
                                 }
                                 for group in visible_expanded_groups {
                                     {
@@ -1456,7 +1455,7 @@ pub fn PersonsView(
                                                     },
                                                 }
                                                 span {
-                                                    "{hash8}… · faces {faces_n}"
+                                                    "{hash8}… · 顔 {faces_n} 個"
                                                     if let Some(t) = first_time.as_ref() {
                                                         ", {t}"
                                                     }
@@ -1473,7 +1472,7 @@ pub fn PersonsView(
                                                             rsx! {
                                                                 button {
                                                                     class: "btn",
-                                                                    title: "Play from here",
+                                                                    title: "ここから再生",
                                                                     onclick: move |_| {
                                                                         if let Some(hub) = chip_hub.as_ref() {
                                                                             play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
@@ -1489,7 +1488,7 @@ pub fn PersonsView(
                                                     }
                                                 }
                                                 if is_rep {
-                                                    strong { "Representative" }
+                                                    strong { "代表" }
                                                 } else {
                                                     button {
                                                         class: "btn",
@@ -1501,7 +1500,7 @@ pub fn PersonsView(
                                                             let rep = group_rep.clone();
                                                             move |_| set_person_representative(&s, &k, &eid, &rep)
                                                         },
-                                                        "Set representative"
+                                                        "代表に設定"
                                                     }
                                                 }
                                             }
@@ -1515,24 +1514,24 @@ pub fn PersonsView(
                                             let mut limit = expanded_group_limit.write();
                                             *limit += 100;
                                         },
-                                        "Show more groups"
+                                        "さらにグループを表示"
                                     }
                                 }
                                 if !group_selection_now.is_empty() {
                                     div { style: "display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap;",
                                         label {
-                                            "Move to "
+                                            "移動先 "
                                             select {
                                                 class: "field",
                                                 style: "width: auto;",
-                                                "aria-label": "move groups to",
+                                                "aria-label": "グループの移動先",
                                                 onchange: move |e: FormEvent| {
                                                     move_target.set(e.value());
                                                     group_armed.set(false);
                                                 },
                                                 option { value: "", selected: move_target_now.is_empty(), "" }
-                                                option { value: "__new__", selected: move_target_now == "__new__", "New person (split)" }
-                                                option { value: "__none__", selected: move_target_now == "__none__", "Unassigned" }
+                                                option { value: "__new__", selected: move_target_now == "__new__", "新しい人物（分割）" }
+                                                option { value: "__none__", selected: move_target_now == "__none__", "未割り当て" }
                                                 for target in persons_all.iter().filter(|p| p.person_id != expanded_id) {
                                                     option {
                                                         value: "{target.person_id}",
@@ -1569,16 +1568,16 @@ pub fn PersonsView(
                                                 }
                                             },
                                             if group_armed_now {
-                                                "Confirm"
+                                                "移動を確定"
                                             } else if move_target_now == "__new__" {
-                                                "Split"
+                                                "分割"
                                             } else {
-                                                "Move"
+                                                "移動"
                                             }
                                         }
                                         if move_target_now == "__new__" && !can_split_selected {
                                             span { class: "meta",
-                                                "Split needs a proper subset of this person's groups."
+                                                "分割には、この人物のグループの真部分集合を選択してください。"
                                             }
                                         }
                                     }
@@ -1590,15 +1589,15 @@ pub fn PersonsView(
                 if !unassigned.is_empty() {
                     div { class: "panel",
                         div { class: "panel-title",
-                            "Unassigned groups"
+                            "未割り当てグループ"
                         }
                         div { style: "margin-bottom: 8px;",
                             label {
-                                "Move to "
+                                "移動先 "
                                 select {
                                     class: "field",
                                     style: "width: auto;",
-                                    "aria-label": "move unassigned groups to",
+                                    "aria-label": "未割り当てグループの移動先",
                                     onchange: move |e: FormEvent| unassigned_move_target.set(e.value()),
                                     option { value: "", selected: unassigned_target_now.is_empty(), "" }
                                     for target in persons_all.iter() {
@@ -1641,7 +1640,7 @@ pub fn PersonsView(
                                             },
                                         }
                                         span {
-                                            "{hash8}… · faces {faces_n}"
+                                            "{hash8}… · 顔 {faces_n} 個"
                                             if let Some(t) = first_time.as_ref() {
                                                 ", {t}"
                                             }
@@ -1658,7 +1657,7 @@ pub fn PersonsView(
                                                     rsx! {
                                                         button {
                                                             class: "btn",
-                                                            title: "Play from here",
+                                                            title: "ここから再生",
                                                             onclick: move |_| {
                                                                 if let Some(hub) = chip_hub.as_ref() {
                                                                     play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
@@ -1683,7 +1682,7 @@ pub fn PersonsView(
                                                 let target = unassigned_target_now.clone();
                                                 move |_| move_groups(&s, &k, std::slice::from_ref(&gkey), Some(&target))
                                             },
-                                            "Move"
+                                            "移動"
                                         }
                                     }
                                 }
@@ -1696,7 +1695,7 @@ pub fn PersonsView(
                                     let mut limit = unassigned_group_limit.write();
                                     *limit += 100;
                                 },
-                                "Show more groups"
+                                "さらにグループを表示"
                             }
                         }
                     }
@@ -1713,14 +1712,14 @@ pub fn PersonsView(
                     rsx! {
                         div { class: "panel",
                             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                                strong { "Detected faces: {faces_person_name}" }
+                                strong { "検出した顔: {faces_person_name}" }
                                 span { class: "meta",
-                                    "Click a face to use it as the thumbnail; Ctrl+click to select multiple."
+                                    "顔をクリックするとサムネイルに設定します。Ctrl+クリックで複数選択できます。"
                                 }
                                 button {
                                     class: "btn btn-icon",
-                                    "aria-label": "Close detected faces",
-                                    title: "Close",
+                                    "aria-label": "検出した顔を閉じる",
+                                    title: "閉じる",
                                     onclick: move |_| {
                                         face_faces_person.set(String::new());
                                         viewer_selection.set(Vec::new());
@@ -1730,12 +1729,12 @@ pub fn PersonsView(
                             }
                             if mismatch {
                                 p { class: "meta text-danger",
-                                    "Model mismatch: pinning and exclude/restore are disabled."
+                                    "モデル不一致: 代表の固定と除外／復元は無効です。"
                                 }
                             }
                             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0;",
                                 span { class: "meta",
-                                    "Selected: {selected_viewer_faces.len()}"
+                                    "選択中: {selected_viewer_faces.len()}"
                                 }
                                 button {
                                     class: "btn",
@@ -1758,7 +1757,7 @@ pub fn PersonsView(
                                             viewer_selection.set(Vec::new());
                                         }
                                     },
-                                    "Mark false detection ({excludable_count})"
+                                    "誤検出として除外 ({excludable_count})"
                                 }
                                 button {
                                     class: "btn",
@@ -1778,7 +1777,7 @@ pub fn PersonsView(
                                             viewer_selection.set(Vec::new());
                                         }
                                     },
-                                    "Restore ({restorable_count})"
+                                    "復元 ({restorable_count})"
                                 }
                                 button {
                                     class: "btn",
@@ -1794,13 +1793,13 @@ pub fn PersonsView(
                                             }
                                         }
                                     },
-                                    "Use as thumbnail"
+                                    "サムネイルに設定"
                                 }
                             }
                             if faces_now.is_null() {
-                                p { class: "meta", "Loading detected faces…" }
+                                p { class: "meta", "検出した顔を読み込み中…" }
                             } else if viewer_faces.is_empty() {
-                                p { class: "meta", "No detected faces for this person." }
+                                p { class: "meta", "この人物に検出した顔はありません。" }
                             } else {
                                 div { style: "display: flex; flex-wrap: wrap; gap: 8px;",
                                     for face in viewer_faces {
@@ -1829,7 +1828,7 @@ pub fn PersonsView(
                                             rsx! {
                                                 button {
                                                     key: "{fid}",
-                                                    title: "Use as thumbnail",
+                                                    title: "サムネイルに設定",
                                                     class: "{face_classes}",
                                                     onclick: {
                                                         let s = state_face.clone();
@@ -1860,7 +1859,7 @@ pub fn PersonsView(
                                                     }
                                                     if face.excluded {
                                                         span { class: "meta text-danger", style: "display: block;",
-                                                            "False detection"
+                                                            "誤検出"
                                                         }
                                                     }
                                                     span { class: "meta", style: "display: block;",

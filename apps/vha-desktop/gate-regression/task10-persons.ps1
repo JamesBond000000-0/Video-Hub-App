@@ -53,6 +53,34 @@ $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPersons  = JP @(0x4EBA,0x7269)
 $BtnViewAll  = JP @(0x3059,0x3079,0x3066,0x8868,0x793A)
 $ChipPrefix  = JP @(0x4EBA,0x7269,0x30D5,0x30A3,0x30EB,0x30BF,0x30FC,0x3092,0x30AF,0x30EA,0x30A2)
+# Persons screen copy (Task 2, all Japanese). The script stays ASCII:
+# every term is encoded as JP @(0x...). Keep these in sync with
+# apps/vha-desktop/src/persons.rs.
+$BackHome        = JP @(0x30DB,0x30FC,0x30E0,0x306B,0x623B,0x308B)                                       # Home -> back
+$VideosWord      = JP @(0x52D5,0x753B)                                                                    # videos
+$FacesWord       = JP @(0x9854)                                                                           # faces
+$CountWord       = JP @(0x500B)                                                                           # counter unit
+$DetectedFaces   = JP @(0x691C,0x51FA,0x3057,0x305F,0x9854)                                               # detected faces
+$GroupsWord      = JP @(0x30B0,0x30EB,0x30FC,0x30D7)                                                      # groups
+$HideWord        = JP @(0x975E,0x8868,0x793A)                                                             # hide
+$UnhideWord      = JP @(0x975E,0x8868,0x793A,0x3092,0x89E3,0x9664)                                          # unhide (clear hidden)
+$MoveWord        = JP @(0x79FB,0x52D5)                                                                    # move
+$MoveConfirm     = JP @(0x79FB,0x52D5,0x3092,0x78BA,0x5B9A)                                                # confirm move
+$SplitWord       = JP @(0x5206,0x5272)                                                                    # split
+$UnassignedWord  = JP @(0x672A,0x5272,0x308A,0x5F53,0x3066)                                               # unassigned
+$NewPersonSplit  = JP @(0x65B0,0x3057,0x3044,0x4EBA,0x7269,0xFF08,0x5206,0x5272,0xFF09)                   # new person (split)
+$MoveGroupsTo    = JP @(0x30B0,0x30EB,0x30FC,0x30D7,0x306E,0x79FB,0x52D5,0x5148)                           # move groups to
+$MoveUnassignedTo = JP @(0x672A,0x5272,0x308A,0x5F53,0x3066,0x30B0,0x30EB,0x30FC,0x30D7,0x306E,0x79FB,0x52D5,0x5148) # move unassigned groups to
+$SelectAtLeast2  = JP @(0x7D71,0x5408,0x3059,0x308B,0x4EBA,0x7269,0x3092,0x32,0x4EBA,0x4EE5,0x4E0A,0x9078,0x629E) # select at least 2 people
+$MergeWord       = JP @(0x7D71,0x5408)                                                                   # merge
+$MergePeople     = JP @(0x4EBA,0x7269,0x3092,0x7D71,0x5408)                                               # merge people
+$ConfirmMerge    = JP @(0x7D71,0x5408,0x3092,0x78BA,0x5B9A)                                               # confirm merge
+$CancelWord      = JP @(0x30AD,0x30E3,0x30F3,0x30BB,0x30EB)                                               # cancel
+$SelectedWord    = JP @(0x9078,0x629E,0x4E2D)                                                            # selected
+$RestoreWord     = JP @(0x5FA9,0x5143)                                                                    # restore
+$MarkFalseWord   = JP @(0x8AA4,0x691C,0x51FA,0x3068,0x3057,0x3066,0x9664,0x5916)                          # mark false detection
+$FalseDetWord    = JP @(0x8AA4,0x691C,0x51FA)                                                             # false detection
+$CloseDetected   = JP @(0x691C,0x51FA,0x3057,0x305F,0x9854,0x3092,0x9589,0x3058,0x308B)                   # close detected faces
 $NeedleGrid1 = 'rendering 0..1 of 1'
 $NeedleGrid0 = 'rendering 0..0 of 0'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
@@ -601,7 +629,7 @@ function Get-WatcherFaceButtons($root) {
     $out = @()
     foreach ($b in (Get-Buttons $root)) {
         try {
-            if ($b.Current.Name -match '^\d+:\d{2}' -or $b.Current.Name -match '^False detection \d+:\d{2}') { $out += $b }
+            if ($b.Current.Name -match "^\d+:\d{2}" -or $b.Current.Name -match "^$FalseDetWord \d+:\d{2}") { $out += $b }
         } catch {}
     }
     $sorted = @($out | Sort-Object { $_.Current.BoundingRectangle.Y }, { $_.Current.BoundingRectangle.X })
@@ -728,9 +756,9 @@ try {
         if (-not (Invoke-ButtonByName $root $BtnPersons)) { throw "view-all/persons nav not invoked" }
         $note += "personsNav=header-persons-button"
     } else { $note += "personsNav=sidebar-view-all" }
-    $backBtn = Wait-Button (Get-Root) 'Back to Home' 15
-    $c11 = Wait-Text (Get-Root) '11 faces' 15
-    $c10 = Wait-Text (Get-Root) '10 faces' 15
+    $backBtn = Wait-Button (Get-Root) $BackHome 15
+    $c11 = Wait-Text (Get-Root) "$FacesWord 11 $CountWord" 15
+    $c10 = Wait-Text (Get-Root) "$FacesWord 10 $CountWord" 15
     $note += "personsScreen back=$backBtn card11=[$c11] card10=[$c10]"
     if (-not $backBtn -or $null -eq $c11 -or $null -eq $c10) { throw "Persons screen cards (11/10 faces) not rendered" }
     [void][Win32T10]::SetForegroundWindow($script:Hwnd)
@@ -775,7 +803,7 @@ try {
         # Retry 2: blur-commit path (click neutral title text).
         $editsNow2 = @(Get-ElementsByType (Get-Root) 'ControlType.Edit')
         if ($editsNow2.Count -ge 1) {
-            $titleEls2 = @(Find-TextsExact (Get-Root) 'Persons')
+            $titleEls2 = @(Find-TextsExact (Get-Root) $BtnPersons)
             if ($titleEls2.Count -ge 1) { $null = Click-ElementCenter $titleEls2[0] }
             Start-Sleep -Milliseconds 400
             $renRes = Poll-Index $Copy1Dir $hubFileName 10 $renamerPred
@@ -789,7 +817,7 @@ try {
 
     # ---------- Hide + unhide p000001 (persisted) ----------
     $root = Get-Root
-    $hideBtn = Find-ButtonNearText $root $RenamedName 'Hide'
+    $hideBtn = Find-ButtonNearText $root $RenamedName $HideWord
     if ($null -eq $hideBtn) { throw "Hide button near renamed card not found" }
     Invoke-Element $hideBtn
     $hideRes = Poll-Index $Copy1Dir $hubFileName 20 {
@@ -801,8 +829,8 @@ try {
     if (-not $hideRes.Ok) { throw "hide of p000001 did not persist" }
     Save-FullScreenshot (Shot 'task10-05-hidden.png')
     $root = Get-Root
-    $unhideBtn = Find-ButtonNearText $root $RenamedName 'Unhide'
-    if ($null -eq $unhideBtn) { $unhideBtn = @(Find-ButtonsByName $root 'Unhide')[0] }
+    $unhideBtn = Find-ButtonNearText $root $RenamedName $UnhideWord
+    if ($null -eq $unhideBtn) { $unhideBtn = @(Find-ButtonsByName $root $UnhideWord)[0] }
     if ($null -eq $unhideBtn) { throw "Unhide button not found after hide" }
     Invoke-Element $unhideBtn
     $unhideRes = Poll-Index $Copy1Dir $hubFileName 20 {
@@ -819,10 +847,10 @@ try {
     foreach ($pair in @(@('p000001', $RenamedName), @('p000004', 'Person 4'))) {
         $pid_ = $pair[0]; $anchor = $pair[1]
         $root = Get-Root
-        $vbtn = Find-ButtonNearText $root $anchor 'Detected faces'
+        $vbtn = Find-ButtonNearText $root $anchor $DetectedFaces
         if ($null -eq $vbtn) { throw "Detected faces button near $anchor not found" }
         Invoke-Element $vbtn
-        $hdr = Wait-Text (Get-Root) "Detected faces: $anchor" 20
+        $hdr = Wait-Text (Get-Root) "${DetectedFaces}: $anchor" 20
         $note += "viewerOpen pid=$pid_ header=[$hdr]"
         if ($null -eq $hdr) { throw "viewer header for $pid_ not shown" }
         Start-Sleep -Milliseconds 1500
@@ -836,7 +864,7 @@ try {
             Save-FullScreenshot (Shot 'task10-06-viewer-p000004.png')
         } else {
             $closeBtn = $null
-            foreach ($b in (Find-ButtonsByName (Get-Root) 'Close detected faces')) { $closeBtn = $b; break }
+            foreach ($b in (Find-ButtonsByName (Get-Root) $CloseDetected)) { $closeBtn = $b; break }
             if ($null -eq $closeBtn) {
                 foreach ($b in (Find-ButtonsByName (Get-Root) ([char]0xD7))) { $closeBtn = $b; break }
             }
@@ -870,7 +898,7 @@ try {
     Start-Sleep -Milliseconds 700
     $pinHow = 'invoke'
     try { Invoke-Element $pinBtn } catch { $pinHow = 'mouse-fallback'; $null = Click-ElementCenter $pinBtn }
-    $ci = "scroll=$sc how=$pinHow selectedAfter=$(Wait-Text (Get-Root) 'Selected: 1' 6)"
+    $ci = "scroll=$sc how=$pinHow selectedAfter=$(Wait-Text (Get-Root) "${SelectedWord}: 1" 6)"
     $pinRes = Poll-Index $Copy1Dir $hubFileName 20 {
         param($idx)
         $p = Get-PersonRec $idx 'p000004'
@@ -903,10 +931,10 @@ try {
     $pinTimeLabel = '{0}:{1:00}' -f [Math]::Floor([double]$pinSecs / 60), ([int]$pinSecs % 60)
     $note += "excludeTargetButton=[$exTime] secs=$exSecs faceId=$exFace pinFace=$pinFace pinTimeLabel=$pinTimeLabel"
     if ($null -eq $exFace) { throw "could not map exclude button time to a p000004 faceId" }
-    $selBeforeEx = Test-TextPresent (Get-Root) 'Selected:'
-    $expectedAfterCtrlEx = if ("$selBeforeEx" -like '*Selected: 1*') { 2 } else { 1 }
+    $selBeforeEx = Test-TextPresent (Get-Root) "${SelectedWord}:"
+    $expectedAfterCtrlEx = if ("$selBeforeEx" -like "*${SelectedWord}: 1*") { 2 } else { 1 }
     $ci = CtrlClick-ViewerFace $exTime
-    $selEx = Wait-Text (Get-Root) "Selected: $expectedAfterCtrlEx" 8
+    $selEx = Wait-Text (Get-Root) "${SelectedWord}: $expectedAfterCtrlEx" 8
     $ctrlBulkExOk = ($null -ne $selEx) -and ($expectedAfterCtrlEx -eq 2)
     $bulkEx = $ctrlBulkExOk
     $note += "viewerCtrlClick=$ci selBeforeEx=[$selBeforeEx] expectedAfter=$expectedAfterCtrlEx ctrlBulkExOk=$ctrlBulkExOk selectedText=[$selEx]"
@@ -914,11 +942,11 @@ try {
         # Fallback: plain click selects the target alone (and pins it;
         # recorded). Bulk is then NOT claimed for this run.
         $ci2 = PlainInvoke-ViewerFace $exTime
-        $selEx = Wait-Text (Get-Root) 'Selected: 1' 8
+        $selEx = Wait-Text (Get-Root) "${SelectedWord}: 1" 8
         $note += "viewerPlainSelectFallback=$ci2 selectedText=[$selEx] (ctrl path not confirmed this attempt; single-face fallback)"
     }
     $root = Get-Root
-    if (-not (Invoke-ButtonByName $root 'Mark false detection')) { throw "Mark false detection button not invoked" }
+    if (-not (Invoke-ButtonByName $root $MarkFalseWord)) { throw "Mark false detection button not invoked" }
     $exRes = Poll-Index $Copy1Dir $hubFileName 20 {
         param($idx)
         $list = @($idx.excludedFaces | ForEach-Object { "$_" })
@@ -934,17 +962,17 @@ try {
     # Restore (bulk): the Mark handler cleared the viewer selection,
     # so Ctrl-add pin face -> Selected: 1, Ctrl-add target -> Selected: 2.
     $ciA = CtrlClick-ViewerFace $pinTimeLabel
-    $selRA = Wait-Text (Get-Root) 'Selected: 1' 8
+    $selRA = Wait-Text (Get-Root) "${SelectedWord}: 1" 8
     $ciB = CtrlClick-ViewerFace $exTime
-    $selRB = Wait-Text (Get-Root) 'Selected: 2' 8
+    $selRB = Wait-Text (Get-Root) "${SelectedWord}: 2" 8
     $ctrlBulkReOk = ($null -ne $selRA) -and ($null -ne $selRB)
     $bulkRe = $ctrlBulkReOk
-    $restoreReady2 = $null -ne (Test-TextPresent (Get-Root) 'Restore (2)')
+    $restoreReady2 = $null -ne (Test-TextPresent (Get-Root) "$RestoreWord (2)")
     $note += "restoreCtrlA=$ciA selA=[$selRA] restoreCtrlB=$ciB selB=[$selRB] ctrlBulkReOk=$ctrlBulkReOk restoreReady2=$restoreReady2"
     $reRes = $null
     if ($bulkRe) {
         $root = Get-Root
-        if (-not (Invoke-ButtonByName $root 'Restore')) { throw "Restore button not invoked (bulk)" }
+        if (-not (Invoke-ButtonByName $root $RestoreWord)) { throw "Restore button not invoked (bulk)" }
         $reRes = Poll-Index $Copy1Dir $hubFileName 20 {
             param($idx)
             $list = @($idx.excludedFaces | ForEach-Object { "$_" })
@@ -960,9 +988,9 @@ try {
         foreach ($pair in $fallbackFaces) {
             $lbl = $pair[0]; $fid = $pair[1]
             $how = PlainInvoke-ViewerFace $lbl
-            $selOne = Wait-Text (Get-Root) 'Selected: 1' 8
+            $selOne = Wait-Text (Get-Root) "${SelectedWord}: 1" 8
             $root = Get-Root
-            if (-not (Invoke-ButtonByName $root 'Restore')) { throw "Restore button not invoked (fallback $fid)" }
+            if (-not (Invoke-ButtonByName $root $RestoreWord)) { throw "Restore button not invoked (fallback $fid)" }
             $oneRes = Poll-Index $Copy1Dir $hubFileName 20 {
                 param($idx)
                 $list = @($idx.excludedFaces | ForEach-Object { "$_" })
@@ -979,7 +1007,7 @@ try {
     # Close the viewer (groups panel next).
     $root = Get-Root
     $closeBtn = $null
-    foreach ($b in (Find-ButtonsByName $root 'Close detected faces')) { $closeBtn = $b; break }
+    foreach ($b in (Find-ButtonsByName $root $CloseDetected)) { $closeBtn = $b; break }
     if ($null -ne $closeBtn) { try { Invoke-Element $closeBtn } catch {} }
     Start-Sleep -Milliseconds 800
 
@@ -991,10 +1019,10 @@ try {
     foreach ($f in $p4FacesNow) { $k = "$($f.groupId)"; if (-not $grpCounts.ContainsKey($k)) { $grpCounts[$k] = 0 }; $grpCounts[$k]++ }
     $note += "p000004GroupsBefore=$(($grpCounts.GetEnumerator() | ForEach-Object { "$($_.Key):$($_.Value)" }) -join '|')"
     $root = Get-Root
-    $grpBtn = Find-ButtonNearText $root 'Person 4' 'Groups'
+    $grpBtn = Find-ButtonNearText $root 'Person 4' $GroupsWord
     if ($null -eq $grpBtn) { throw "Groups button near Person 4 not found" }
     Invoke-Element $grpBtn
-    $grpHdr = Wait-Text (Get-Root) 'Groups: Person 4' 15
+    $grpHdr = Wait-Text (Get-Root) "${GroupsWord}: Person 4" 15
     $note += "groupsPanelHeader=[$grpHdr]"
     if ($null -eq $grpHdr) { throw "groups panel for p000004 did not open" }
     Start-Sleep -Milliseconds 1000
@@ -1009,28 +1037,28 @@ try {
         $r = Get-Root
         $found = $false
         foreach ($el in (Get-ElementsByType $r 'ControlType.ComboBox')) {
-            try { if ($el.Current.Name -eq 'move groups to') { $found = $true } } catch {}
+            try { if ($el.Current.Name -eq $MoveGroupsTo) { $found = $true } } catch {}
         }
         $found
     }
     $note += "splitGroupToggle=$tog moveComboAppeared=$waitCombo"
     if (-not $waitCombo) { throw "move-to combo did not appear after group select" }
-    $selHow = Select-ComboOptionByKeyboard 'move groups to' 'New person (split)' 1 {
-        @(Find-ButtonsByName (Get-Root) 'Split').Count -ge 1
+    $selHow = Select-ComboOptionByKeyboard $MoveGroupsTo $NewPersonSplit 1 {
+        @(Find-ButtonsByName (Get-Root) $SplitWord).Count -ge 1
     }
     $note += "splitSelect=$selHow"
     Start-Sleep -Milliseconds 900
     $root = Get-Root
-    $splitBtnPresent = @(Find-ButtonsByName $root 'Split').Count
+    $splitBtnPresent = @(Find-ButtonsByName $root $SplitWord).Count
     $note += "splitButtonPresent=$splitBtnPresent"
     if ($splitBtnPresent -lt 1) {
         $null = Dump-UIA 'after-split-select'
         throw "Split button not shown after selecting New person (split)"
     }
-    if (-not (Invoke-ButtonByName $root 'Split')) { throw "Split button not invoked" }
+    if (-not (Invoke-ButtonByName $root $SplitWord)) { throw "Split button not invoked" }
     Start-Sleep -Milliseconds 700
     $root = Get-Root
-    if (-not (Invoke-ButtonByName $root 'Confirm')) { throw "Confirm (split) button not invoked" }
+    if (-not (Invoke-ButtonByName $root $MoveConfirm)) { throw "Confirm (split) button not invoked" }
     $splitRes = Poll-Index $Copy1Dir $hubFileName 25 {
         param($idx)
         $ids = @($idx.persons | ForEach-Object { "$($_.personId)" })
@@ -1067,18 +1095,18 @@ try {
     if ($gCbs.Count -lt 1) { throw "no group checkboxes at move-to-unassigned step" }
     $tog = Toggle-CheckBoxEl $gCbs[0]
     Start-Sleep -Milliseconds 700
-    $selHow = Select-ComboOptionByKeyboard 'move groups to' 'Unassigned' 2 {
-        Test-ButtonEnabled (Get-Root) 'Move'
+    $selHow = Select-ComboOptionByKeyboard $MoveGroupsTo $UnassignedWord 2 {
+        Test-ButtonEnabled (Get-Root) $MoveWord
     }
     $note += "moveUnassignedToggle=$tog select=$selHow"
     Start-Sleep -Milliseconds 900
     $root = Get-Root
-    $moveBtns = @(Find-ButtonsByName $root 'Move')
+    $moveBtns = @(Find-ButtonsByName $root $MoveWord)
     $note += "moveButtonsFound=$($moveBtns.Count) names=$(($moveBtns | ForEach-Object { try { $_.Current.Name } catch {} }) -join '|')"
-    if (-not (Invoke-ButtonByName $root 'Move')) { throw "Move button not invoked (unassigned)" }
+    if (-not (Invoke-ButtonByName $root $MoveWord)) { throw "Move button not invoked (unassigned)" }
     Start-Sleep -Milliseconds 700
     $root = Get-Root
-    if (-not (Invoke-ButtonByName $root 'Confirm')) { throw "Confirm (move) button not invoked" }
+    if (-not (Invoke-ButtonByName $root $MoveConfirm)) { throw "Confirm (move) button not invoked" }
     $unRes = Poll-Index $Copy1Dir $hubFileName 25 {
         param($idx)
         $un = @(Get-PersonFaces $idx '')
@@ -1096,9 +1124,9 @@ try {
     Save-FullScreenshot (Shot 'task10-10-unassigned.png')
     Log-Step 'move-to-unassigned' 'PASS' "unassignedFaces=$unCount"
     # Move it back to p000004 via the unassigned panel.
-    $selHow2 = Select-ComboOptionByKeyboard 'move unassigned groups to' 'Person 4' 2 {
+    $selHow2 = Select-ComboOptionByKeyboard $MoveUnassignedTo 'Person 4' 2 {
         $any = $false
-        foreach ($b in @(Find-ButtonsByName (Get-Root) 'Move')) {
+        foreach ($b in @(Find-ButtonsByName (Get-Root) $MoveWord)) {
             try { if ($b.Current.IsEnabled) { $any = $true } } catch {}
         }
         $any
@@ -1107,8 +1135,8 @@ try {
     Start-Sleep -Milliseconds 900
     $root = Get-Root
     $unMoveOk = $false
-    # The unassigned row Move button: last 'Move' button on screen.
-    $moveBtns = @(Find-ButtonsByName $root 'Move' | Sort-Object { $_.Current.BoundingRectangle.Y })
+    # The unassigned row Move button: last $MoveWord button on screen.
+    $moveBtns = @(Find-ButtonsByName $root $MoveWord | Sort-Object { $_.Current.BoundingRectangle.Y })
     if ($moveBtns.Count -ge 1) {
         try { Invoke-Element $moveBtns[$moveBtns.Count - 1]; $unMoveOk = $true } catch {}
     }
@@ -1135,9 +1163,9 @@ try {
         Start-Sleep -Milliseconds 700
         $cardImg = Get-CardImageNearAnchor $RenamedName
         $cc = "scroll=$sc3 " + (Click-ElementWithVk $cardImg 0x11)
-        $merge1 = Wait-Text (Get-Root) 'Merge (1)' 8
+        $merge1 = Wait-Text (Get-Root) "$MergeWord (1)" 8
         $root = Get-Root
-        $stillPersons = $null -ne (Test-TextPresent $root 'Back to Home')
+        $stillPersons = $null -ne (Test-TextPresent $root $BackHome)
         if ($null -ne $merge1 -and $stillPersons) { $ctrlCardResult = 'PASS' }
         $ctrlCardDetail = "click=$cc merge1=[$merge1] stillPersons=$stillPersons"
         if (-not $stillPersons) {
@@ -1146,15 +1174,15 @@ try {
             # Return to Persons for the remaining steps.
             $null = Invoke-ButtonByName (Get-Root) $BtnPersons
             Start-Sleep -Milliseconds 900
-            $null = Wait-Button (Get-Root) 'Back to Home' 10
+            $null = Wait-Button (Get-Root) $BackHome 10
         }
     } else { $ctrlCardDetail = 'renamed card text not found' }
     $task4Results += "ctrlCardClick=$ctrlCardResult $ctrlCardDetail"
     Log-Step 'task4-ctrl-card-click' $ctrlCardResult $ctrlCardDetail
     # Cancel any merge mode the ctrl-click may have entered.
     $root = Get-Root
-    if (@(Find-ButtonsByName $root 'Cancel').Count -ge 1) {
-        $null = Invoke-ButtonByName $root 'Cancel'
+    if (@(Find-ButtonsByName $root $CancelWord).Count -ge 1) {
+        $null = Invoke-ButtonByName $root $CancelWord
         Start-Sleep -Milliseconds 700
     }
 
@@ -1173,8 +1201,8 @@ try {
         # Dismiss a possible Start menu with Esc targeted at foreground;
         # record whether it interfered.
         $root = Get-Root
-        $mergeTxt = Test-TextPresent $root 'Merge ('
-        $stillPersons = $null -ne (Test-TextPresent $root 'Back to Home')
+        $mergeTxt = Test-TextPresent $root "$MergeWord ("
+        $stillPersons = $null -ne (Test-TextPresent $root $BackHome)
         if ($null -ne $mergeTxt -and $stillPersons) { $metaResult = 'PASS' } else { $metaResult = 'FAIL-DEAD' }
         $metaDetail = "click=$cc mergeText=[$mergeTxt] stillPersons=$stillPersons"
         if (-not $stillPersons) {
@@ -1184,21 +1212,21 @@ try {
             [void][Win32T10]::SetForegroundWindow($script:Hwnd)
             $null = Invoke-ButtonByName (Get-Root) $BtnPersons
             Start-Sleep -Milliseconds 900
-            $null = Wait-Button (Get-Root) 'Back to Home' 10
-            $metaDetail += " recoveredToPersons=$(Test-TextPresent (Get-Root) 'Back to Home')"
+            $null = Wait-Button (Get-Root) $BackHome 10
+            $metaDetail += " recoveredToPersons=$(Test-TextPresent (Get-Root) $BackHome)"
         }
     } else { $metaDetail = 'Person 4 card text not found' }
     $task4Results += "metaCardClick=$metaResult $metaDetail"
     Log-Step 'task4-meta-card-click' $metaResult $metaDetail
     $root = Get-Root
-    if (@(Find-ButtonsByName $root 'Cancel').Count -ge 1 -and (Test-TextPresent $root 'Select at least 2 people')) {
-        $null = Invoke-ButtonByName $root 'Cancel'
+    if (@(Find-ButtonsByName $root $CancelWord).Count -ge 1 -and (Test-TextPresent $root $SelectAtLeast2)) {
+        $null = Invoke-ButtonByName $root $CancelWord
         Start-Sleep -Milliseconds 700
     }
 
     # ---------- TASK4 gate: header-toggle merge checkboxes (double-toggle) ----------
     $root = Get-Root
-    $hdrOk = Invoke-ButtonByName $root 'Merge people'
+    $hdrOk = Invoke-ButtonByName $root $MergePeople
     Start-Sleep -Milliseconds 1000
     $root = Get-Root
     $mergeCbs = @(Get-CheckBoxes $root | Sort-Object { $_.Current.BoundingRectangle.X }, { $_.Current.BoundingRectangle.Y })
@@ -1208,10 +1236,10 @@ try {
     if ($mergeCbs.Count -ge 2) {
         $t1 = Toggle-CheckBoxEl $mergeCbs[0]
         Start-Sleep -Milliseconds 900
-        $m1 = Test-TextPresent (Get-Root) 'Merge (1)'
+        $m1 = Test-TextPresent (Get-Root) "$MergeWord (1)"
         $t2 = Toggle-CheckBoxEl (@(Get-CheckBoxes (Get-Root) | Sort-Object { $_.Current.BoundingRectangle.X }, { $_.Current.BoundingRectangle.Y })[0])
         Start-Sleep -Milliseconds 900
-        $m0 = Test-TextPresent (Get-Root) 'Merge (0)'
+        $m0 = Test-TextPresent (Get-Root) "$MergeWord (0)"
         $dblDetail = "first=$t1 merge1=[$m1] secondToggle=$t2 merge0=[$m0]"
         if ($null -ne $m1 -and $null -ne $m0) { $dblOk = $true }
     }
@@ -1227,24 +1255,24 @@ try {
     $cbArm2 = Get-CheckBoxNearAnchor $newPersonLabel
     if ($null -ne $cbArm1 -and $null -ne $cbArm2) {
         $null = Toggle-CheckBoxEl $cbArm1
-        $mAfter1 = Wait-Text (Get-Root) 'Merge (1)' 8
+        $mAfter1 = Wait-Text (Get-Root) "$MergeWord (1)" 8
         $cbArm2 = Get-CheckBoxNearAnchor $newPersonLabel
         $null = Toggle-CheckBoxEl $cbArm2
-        $mAfter2 = Wait-Text (Get-Root) 'Merge (2)' 8
+        $mAfter2 = Wait-Text (Get-Root) "$MergeWord (2)" 8
         $selDetail = "mergeAfter1=[$mAfter1] mergeAfterSelect2=[$mAfter2]"
     } else { $selDetail = "armCheckBoxesMissing cb1=$($null -ne $cbArm1) cb2=$($null -ne $cbArm2)" }
     $armDetail = ''
     $armOk = $false
     $root = Get-Root
-    if (Invoke-ButtonByName $root 'Merge (2)') {
+    if (Invoke-ButtonByName $root "$MergeWord (2)") {
         Start-Sleep -Milliseconds 900
-        $armDetail = "armedText=$(Test-TextPresent (Get-Root) 'Confirm merge')"
-        if (Test-TextPresent (Get-Root) 'Confirm merge') { $armOk = $true }
+        $armDetail = "armedText=$(Test-TextPresent (Get-Root) $ConfirmMerge)"
+        if (Test-TextPresent (Get-Root) $ConfirmMerge) { $armOk = $true }
     }
     $personsBeforeArmTest = (Read-CopyIndex $Copy1Dir $hubFileName 10).Json.persons.Count
     # Hide p000004 (triggers index refresh + version bump).
     $root = Get-Root
-    $hideBtn2 = Find-ButtonNearText $root 'Person 4' 'Hide'
+    $hideBtn2 = Find-ButtonNearText $root 'Person 4' $HideWord
     $hideDetail = ''
     if ($null -ne $hideBtn2) {
         Invoke-Element $hideBtn2
@@ -1255,13 +1283,13 @@ try {
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
         $r = Get-Root
-        $m0 = Test-TextPresent $r 'Merge (0)'
-        $cm = Test-TextPresent $r 'Confirm merge'
+        $m0 = Test-TextPresent $r "$MergeWord (0)"
+        $cm = Test-TextPresent $r $ConfirmMerge
         if ($null -ne $m0 -and $null -eq $cm) { $armResetOk = $true; $armResetDetail = "merge0=[$m0] confirmGone=true"; break }
         Start-Sleep -Milliseconds 600
     }
     if (-not $armResetOk) {
-        $armResetDetail = "merge0=[$(Test-TextPresent (Get-Root) 'Merge (0)')] confirm=[$(Test-TextPresent (Get-Root) 'Confirm merge')]"
+        $armResetDetail = "merge0=[$(Test-TextPresent (Get-Root) "$MergeWord (0)")] confirm=[$(Test-TextPresent (Get-Root) $ConfirmMerge)]"
     }
     $idxArm = (Read-CopyIndex $Copy1Dir $hubFileName 10).Json
     $personsAfterArmTest = @($idxArm.persons).Count
@@ -1271,8 +1299,8 @@ try {
     Log-Step 'task4-payload-arm-reset' $(if ($armResetAll) { 'PASS' } else { 'FAIL' }) "armed=$armOk resetOk=$armResetOk noMerge=$noMerge persons=$personsBeforeArmTest->$personsAfterArmTest"
     # Unhide p000004 again (restore pre-merge state).
     $root = Get-Root
-    $unhide2 = Find-ButtonNearText $root 'Person 4' 'Unhide'
-    if ($null -eq $unhide2) { $unhide2 = @(Find-ButtonsByName $root 'Unhide')[0] }
+    $unhide2 = Find-ButtonNearText $root 'Person 4' $UnhideWord
+    if ($null -eq $unhide2) { $unhide2 = @(Find-ButtonsByName $root $UnhideWord)[0] }
     if ($null -ne $unhide2) { Invoke-Element $unhide2 }
     $un2 = Poll-Index $Copy1Dir $hubFileName 20 {
         param($idx)
@@ -1282,8 +1310,8 @@ try {
     $note += "armResetUnhidePersisted=$($un2.Ok)"
     # Leave merge mode cleanly for the final merge step setup.
     $root = Get-Root
-    if (@(Find-ButtonsByName $root 'Cancel').Count -ge 1 -and (Test-TextPresent $root 'Select at least 2 people')) {
-        $null = Invoke-ButtonByName $root 'Cancel'
+    if (@(Find-ButtonsByName $root $CancelWord).Count -ge 1 -and (Test-TextPresent $root $SelectAtLeast2)) {
+        $null = Invoke-ButtonByName $root $CancelWord
         Start-Sleep -Milliseconds 700
     }
 
@@ -1298,10 +1326,10 @@ try {
         $r2 = Get-Root
         $focusEl = $null
         if ($attemptKind -eq 'back-button') {
-            $fb = @(Find-ButtonsByName $r2 'Back to Home')
+            $fb = @(Find-ButtonsByName $r2 $BackHome)
             if ($fb.Count -ge 1) { $focusEl = $fb[0] }
         } else {
-            $ft = @(Find-TextsExact $r2 'Persons')
+            $ft = @(Find-TextsExact $r2 $BtnPersons)
             if ($ft.Count -ge 1) { $focusEl = $ft[0] }
         }
         if ($null -ne $focusEl) {
@@ -1314,14 +1342,14 @@ try {
     }
     $root = Get-Root
     $homeAgain = Test-TextPresent $root $NeedleGrid1
-    $personsGone = $null -eq (Test-TextPresent $root 'Back to Home')
+    $personsGone = $null -eq (Test-TextPresent $root $BackHome)
     $escOk = ($null -ne $homeAgain -and $personsGone)
     $task4Results += "screenEsc=$(if ($escOk) { 'PASS' } else { 'FAIL' }) attempt=$escAttempt homeGrid=[$homeAgain] personsGone=$personsGone"
     Log-Step 'task4-screen-esc-home' $(if ($escOk) { 'PASS' } else { 'FAIL' }) "homeGrid=[$homeAgain] personsGone=$personsGone"
     # Back to Persons for the final merge.
     $null = Invoke-ButtonByName (Get-Root) $BtnPersons
     Start-Sleep -Milliseconds 900
-    $null = Wait-Button (Get-Root) 'Back to Home' 10
+    $null = Wait-Button (Get-Root) $BackHome 10
 
     # ---------- FINAL MERGE (destructive, last Persons edit) ----------
     # Merge the split-off person into p000001 via header-toggle
@@ -1333,8 +1361,8 @@ try {
     $idxPreMerge = (Read-CopyIndex $Copy1Dir $hubFileName 10).Json
     $note += "preMergePersons=$(($idxPreMerge.persons | ForEach-Object { "$($_.personId):$($_.faceCount)" }) -join '|')"
     $root = Get-Root
-    if (@(Find-ButtonsByName $root 'Merge people').Count -ge 1 -and $null -eq (Test-TextPresent $root 'Select at least 2 people')) {
-        $null = Invoke-ButtonByName $root 'Merge people'
+    if (@(Find-ButtonsByName $root $MergePeople).Count -ge 1 -and $null -eq (Test-TextPresent $root $SelectAtLeast2)) {
+        $null = Invoke-ButtonByName $root $MergePeople
         Start-Sleep -Milliseconds 900
     }
     $mergeCbs = @(Get-CheckBoxes (Get-Root) | Sort-Object { $_.Current.BoundingRectangle.Y }, { $_.Current.BoundingRectangle.X })
@@ -1371,14 +1399,14 @@ try {
     $cbP1 = Get-CheckBoxForAnchor $RenamedName
     $null = Toggle-CheckBoxEl $cbP1
     Start-Sleep -Milliseconds 900
-    $m2txt = Test-TextPresent (Get-Root) 'Merge (2)'
+    $m2txt = Test-TextPresent (Get-Root) "$MergeWord (2)"
     $note += "finalMergeSelected2=[$m2txt]"
     if ($null -eq $m2txt) { throw "final merge selection != 2 after checkbox toggles" }
     $root = Get-Root
-    if (-not (Invoke-ButtonByName $root 'Merge (2)')) { throw "final Merge button not invoked" }
+    if (-not (Invoke-ButtonByName $root "$MergeWord (2)")) { throw "final Merge button not invoked" }
     Start-Sleep -Milliseconds 800
     $root = Get-Root
-    if (-not (Invoke-ButtonByName $root 'Confirm merge')) { throw "Confirm merge button not invoked" }
+    if (-not (Invoke-ButtonByName $root $ConfirmMerge)) { throw "Confirm merge button not invoked" }
     $mergeRes = Poll-Index $Copy1Dir $hubFileName 30 {
         param($idx)
         $idx.persons.Count -eq 2
@@ -1467,8 +1495,8 @@ try {
     $null = Invoke-ButtonByName (Get-Root) $BtnPersons
     Start-Sleep -Milliseconds 900
     $root = Get-Root
-    if (@(Find-ButtonsByName $root 'Back to Home').Count -ge 1) {
-        $null = Invoke-ButtonByName $root 'Back to Home'
+    if (@(Find-ButtonsByName $root $BackHome).Count -ge 1) {
+        $null = Invoke-ButtonByName $root $BackHome
         Start-Sleep -Milliseconds 1000
     }
     $gridHome = Wait-Text (Get-Root) $NeedleGrid1 15
@@ -1494,8 +1522,8 @@ try {
     $null = Invoke-ButtonByName (Get-Root) $BtnPersons
     Start-Sleep -Milliseconds 900
     $root = Get-Root
-    if (@(Find-ButtonsByName $root 'Back to Home').Count -ge 1) {
-        $null = Invoke-ButtonByName $root 'Back to Home'
+    if (@(Find-ButtonsByName $root $BackHome).Count -ge 1) {
+        $null = Invoke-ButtonByName $root $BackHome
         Start-Sleep -Milliseconds 1000
     }
     $grid2b = Wait-Text (Get-Root) $NeedleGrid1 15
