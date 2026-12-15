@@ -591,6 +591,7 @@ html, body {
   border-radius: var(--r-md);
   background: var(--surface);
   cursor: pointer;
+  overflow: hidden;
   transition: border-color var(--t-fast);
 }
 .tile:hover { border-color: var(--border-strong); }
@@ -696,8 +697,8 @@ html, body {
 /* One tag color in the picker grid. The color itself is data-driven and
    stays inline. */
 .swatch {
-  width: 16px;
-  height: 16px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   margin: 0;
   border: 1px solid var(--border);

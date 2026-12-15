@@ -2016,7 +2016,7 @@ fn MetaEditor(
                             style: "width: 100%; box-sizing: border-box; padding: 4px; font-weight: bold;",
                         }
                         if !rename_error_text.is_empty() {
-                            div { style: "color: #b00020; font-size: 12px; margin-top: 2px;", "{rename_error_text}" }
+                            div { class: "meta text-danger", style: "margin-top: 2px;", "{rename_error_text}" }
                         }
                     }
                 }
@@ -3904,7 +3904,7 @@ pub fn HomeView(
                                 first_row.set((e.scroll_top() / row_h as f64) as usize);
                             }
                         },
-                        style: format!("height:{view_height}px; overflow-y: scroll; overflow-x: hidden; border: 1px solid #999;"),
+                        style: format!("height:{view_height}px; overflow-y: scroll; overflow-x: hidden; border: 1px solid var(--border);"),
                         div {
                             style: if is_full {
                                 format!("position:relative; height:{full_total_height}px;")
@@ -4804,7 +4804,7 @@ pub fn HomeView(
                                             }
                                         },
                                         div {
-                                            style: "display: grid; grid-template-columns: repeat(3, 16px); gap: var(--sp-2);",
+                                            style: "display: grid; grid-template-columns: repeat(3, 24px); gap: var(--sp-2);",
                                             for hex in TAG_PALETTE {
                                                 {
                                                     let pick_tag = open_tag.clone();
