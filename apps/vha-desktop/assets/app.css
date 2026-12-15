@@ -18,17 +18,17 @@
   --surface-2: #eef0f3;
   --border: #d9dde3;
   --border-strong: #b6bcc5;
+  --border-control: #898f99;
   --text: #16181c;
   --text-muted: #5b616b;
-  --text-faint: #6f757e;
+  --text-faint: #6a707a;
   --accent: #4765e8;
   --accent-weak: #e4e9ff;
   --on-accent: #ffffff;
   --danger: #c62828;
   --danger-weak: #fdecea;
-  --favorite: #e63757;
-  --star: #b07d00;
-  --ok: #2e7d32;
+  --favorite: #c2185b;
+  --star: #8a6000;
   --media-bg: #0d0f12;
 
   /* spacing */
@@ -72,6 +72,7 @@
   --surface-2: #24282f;
   --border: #2f343c;
   --border-strong: #454c56;
+  --border-control: #66707d;
   --text: #e8eaed;
   --text-muted: #a3a9b3;
   --text-faint: #858b95;
@@ -82,7 +83,6 @@
   --danger-weak: #3a1d1d;
   --favorite: #ff7085;
   --star: #e0b341;
-  --ok: #6fbf73;
 }
 
 /* ==========================================================================
@@ -151,7 +151,7 @@ html, body {
   justify-content: center;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-5);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--r-sm);
   background: var(--surface);
   color: var(--text);
@@ -172,7 +172,7 @@ html, body {
   border-color: var(--accent);
   color: var(--on-accent);
 }
-.btn-primary:hover { background: var(--accent); filter: brightness(1.1); }
+.btn-primary:hover { background: var(--accent); filter: brightness(0.94); }
 .btn-primary:active { background: var(--accent); filter: brightness(0.9); }
 
 .btn-ghost {
@@ -237,7 +237,7 @@ html, body {
 .field {
   width: 100%;
   padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--r-sm);
   background: var(--surface);
   color: var(--text);
@@ -341,7 +341,7 @@ html, body {
 .chip {
   min-width: 28px;
   padding: var(--sp-1) var(--sp-3);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--r-pill);
   background: var(--surface-2);
   color: var(--text);
@@ -449,7 +449,7 @@ html, body {
    a hidden person is de-emphasized with the shared opacity value. */
 .person-card {
   padding: var(--sp-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--r-md);
   background: var(--surface);
   cursor: pointer;
@@ -587,7 +587,7 @@ html, body {
    separate green batch border is gone. */
 .tile {
   padding: var(--sp-2);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--r-md);
   background: var(--surface);
   cursor: pointer;
@@ -688,7 +688,7 @@ html, body {
    computed from the click point and stays inline. */
 .popover {
   padding: var(--sp-4);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--r-md);
   background: var(--surface);
   box-shadow: var(--shadow-1);
@@ -701,7 +701,7 @@ html, body {
   height: 24px;
   padding: 0;
   margin: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-control);
   border-radius: var(--r-sm);
   cursor: pointer;
 }

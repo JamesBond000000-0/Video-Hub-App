@@ -147,7 +147,6 @@ Colors - light:
 | `--danger-weak` | `#fdecea` | error banner fill |
 | `--favorite` | `#e63757` | favorite heart |
 | `--star` | `#b07d00` | lit star |
-| `--ok` | `#2e7d32` | success/confirm |
 | `--media-bg` | `#0d0f12` | video/photo letterbox (both themes) |
 
 Dark overrides: `--bg: #14161a`, `--surface: #1c1f24`,
@@ -156,7 +155,7 @@ Dark overrides: `--bg: #14161a`, `--surface: #1c1f24`,
 `--text-muted: #a3a9b3`, `--text-faint: #7c828c`,
 `--accent: #7b93ff`, `--accent-weak: #26304f`,
 `--danger: #ff6b6b`, `--danger-weak: #3a1d1d`,
-`--favorite: #ff7085`, `--star: #e0b341`, `--ok: #6fbf73`.
+`--favorite: #ff7085`, `--star: #e0b341`.
 
 Other scales:
 

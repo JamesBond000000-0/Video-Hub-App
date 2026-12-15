@@ -1,8 +1,12 @@
 # Task 1 (desktop UI redesign): token contrast gate.
 # Parses apps/vha-desktop/assets/app.css for `--name: #rrggbb;` declarations
 # inside the `:root` (light) and `[data-theme="dark"]` blocks, computes WCAG
-# contrast ratios and asserts AA (4.5:1) for the core text/background pairs
-# in both themes. Exits 1 if any pair fails or a token is missing.
+# contrast ratios and asserts AA for the gated pairs in both themes:
+#   - text and semantic colors at 4.5:1 (WCAG AA text)
+#   - control boundaries at 3:1 (WCAG AA non-text UI components)
+# It also asserts every color token declared on `:root` has an explicit dark
+# override, so a dark theme can never silently inherit a light value.
+# Exits 1 if any pair fails, a token is missing, or an override is missing.
 # Usage: pwsh -File apps/vha-desktop/gate-regression/check-token-contrast.ps1
 $ErrorActionPreference = 'Stop'
 
@@ -54,13 +58,22 @@ foreach ($key in $RootTokens.Keys) { $DarkTokens[$key] = $RootTokens[$key] }
 $DarkOverrides = Get-TokensForSelector '[data-theme="dark"]'
 foreach ($key in $DarkOverrides.Keys) { $DarkTokens[$key] = $DarkOverrides[$key] }
 
+# Each pair carries its own threshold: text/semantic colors are 4.5:1 (WCAG AA),
+# control boundaries are 3:1 (WCAG AA for non-text UI components).
 $Pairs = @(
-    @{ Name = 'text/bg';            Fg = 'text';       Bg = 'bg' },
-    @{ Name = 'text/surface';       Fg = 'text';       Bg = 'surface' },
-    @{ Name = 'text-muted/surface'; Fg = 'text-muted'; Bg = 'surface' },
-    @{ Name = 'text-faint/surface'; Fg = 'text-faint'; Bg = 'surface' },
-    @{ Name = 'on-accent/accent';   Fg = 'on-accent';  Bg = 'accent' },
-    @{ Name = 'danger/danger-weak'; Fg = 'danger';     Bg = 'danger-weak' }
+    # text and semantic colors - 4.5:1
+    @{ Name = 'text/bg';               Fg = 'text';           Bg = 'bg';           Min = 4.5 },
+    @{ Name = 'text/surface';          Fg = 'text';           Bg = 'surface';      Min = 4.5 },
+    @{ Name = 'text-muted/surface';    Fg = 'text-muted';     Bg = 'surface';      Min = 4.5 },
+    @{ Name = 'text-faint/surface';    Fg = 'text-faint';     Bg = 'surface';      Min = 4.5 },
+    @{ Name = 'text-faint/bg';         Fg = 'text-faint';     Bg = 'bg';           Min = 4.5 },
+    @{ Name = 'on-accent/accent';      Fg = 'on-accent';      Bg = 'accent';       Min = 4.5 },
+    @{ Name = 'danger/danger-weak';    Fg = 'danger';         Bg = 'danger-weak';  Min = 4.5 },
+    @{ Name = 'favorite/surface';      Fg = 'favorite';       Bg = 'surface';      Min = 4.5 },
+    @{ Name = 'star/surface';          Fg = 'star';           Bg = 'surface';      Min = 4.5 },
+    # control boundaries - 3:1
+    @{ Name = 'border-control/surface'; Fg = 'border-control'; Bg = 'surface';     Min = 3.0 },
+    @{ Name = 'border-control/bg';      Fg = 'border-control'; Bg = 'bg';          Min = 3.0 }
 )
 
 $Themes = @(
@@ -68,11 +81,10 @@ $Themes = @(
     @{ Name = 'dark';  Tokens = $DarkTokens }
 )
 
-$MinRatio = 4.5
 $AnyFail = $false
 
-Write-Host ('{0,-22} {1,7}  {2,-5}  {3}' -f 'pair', 'ratio', 'theme', 'result')
-Write-Host ('{0,-22} {1,7}  {2,-5}  {3}' -f ('-' * 22), ('-' * 7), ('-' * 5), ('-' * 6))
+Write-Host ('{0,-26} {1,7} {2,5}  {3,-5}  {4}' -f 'pair', 'ratio', 'min', 'theme', 'result')
+Write-Host ('{0,-26} {1,7} {2,5}  {3,-5}  {4}' -f ('-' * 26), ('-' * 7), ('-' * 5), ('-' * 5), ('-' * 6))
 
 foreach ($theme in $Themes) {
     foreach ($pair in $Pairs) {
@@ -82,22 +94,33 @@ foreach ($theme in $Themes) {
             $missing = @()
             if (-not $fg) { $missing += "--$($pair.Fg)" }
             if (-not $bg) { $missing += "--$($pair.Bg)" }
-            Write-Host ('{0,-22} {1,7}  {2,-5}  {3}' -f $pair.Name, 'n/a', $theme.Name, ('FAIL (missing ' + ($missing -join ', ') + ')'))
+            Write-Host ('{0,-26} {1,7} {2,5}  {3,-5}  {4}' -f $pair.Name, 'n/a', $pair.Min, $theme.Name, ('FAIL (missing ' + ($missing -join ', ') + ')'))
             $AnyFail = $true
             continue
         }
         $ratio = Get-Contrast $fg $bg
-        $ok = $ratio -ge $MinRatio
+        $ok = $ratio -ge $pair.Min
         if (-not $ok) { $AnyFail = $true }
         $result = if ($ok) { 'PASS' } else { 'FAIL' }
-        Write-Host ('{0,-22} {1,7:N2}  {2,-5}  {3}' -f $pair.Name, $ratio, $theme.Name, $result)
+        Write-Host ('{0,-26} {1,7:N2} {2,5}  {3,-5}  {4}' -f $pair.Name, $ratio, $pair.Min, $theme.Name, $result)
+    }
+}
+
+# Every color token on :root must have an explicit dark override. --media-bg is
+# theme-independent (video/photo letterbox) and is the documented allowlist.
+$ThemeIndependent = @('media-bg')
+foreach ($key in ($RootTokens.Keys | Sort-Object)) {
+    if ($ThemeIndependent -contains $key) { continue }
+    if (-not $DarkOverrides.ContainsKey($key)) {
+        Write-Host ('{0,-26} {1,7} {2,5}  {3,-5}  {4}' -f "--$key", 'n/a', '-', 'dark', 'FAIL (missing dark override)')
+        $AnyFail = $true
     }
 }
 
 if ($AnyFail) {
-    Write-Host "FAIL - one or more token pairs are below $MinRatio`:1 (WCAG AA)."
+    Write-Host "FAIL - a token pair is below its threshold or a dark override is missing (WCAG AA)."
     exit 1
 }
 
-Write-Host "PASS - all token pairs meet $MinRatio`:1 (WCAG AA) in both themes."
+Write-Host "PASS - all token pairs meet their thresholds and every color token has a dark override."
 exit 0
