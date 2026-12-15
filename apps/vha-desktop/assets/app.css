@@ -581,3 +581,76 @@ html, body {
   flex: 1;
   max-width: 420px;
 }
+
+/* Grid tile shell (file, folder and up tiles; the Files view reuses it for
+   its rows). Selection and batch selection share the accent border; the
+   separate green batch border is gone. */
+.tile {
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--t-fast);
+}
+.tile:hover { border-color: var(--border-strong); }
+.tile.is-selected { border: 2px solid var(--accent); }
+.tile.is-batch {
+  position: relative;
+  border: 2px solid var(--accent);
+}
+/* Batch-only check badge in the tile corner (pointer-inert: the tile's own
+   click handler owns selection). */
+.tile.is-batch::after {
+  content: "✓";
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-1);
+  z-index: 1;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* One-line tile caption: long names ellipsize instead of wrapping. */
+.tile-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Monospace metadata (file row labels, folder totals). */
+.meta-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+/* Borderless icon toggle (favorite heart, star rating buttons). */
+.icon-btn {
+  padding: 0 var(--sp-1);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* Favorite heart: muted off, the favorite color on. */
+.heart {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.heart.is-on { color: var(--favorite); }
+
+/* Star rating button: muted unlit, the star color lit. */
+.star {
+  color: var(--text-muted);
+  font-size: var(--fs-lg);
+}
+.star.is-lit { color: var(--star); }
+
+/* The ⌃ glyph on the up tile keeps its full 48px size. */
+.up-glyph { font-size: 48px; }

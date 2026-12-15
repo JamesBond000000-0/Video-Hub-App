@@ -1541,8 +1541,8 @@ fn FolderTile(
                     first_row.set(0);
                 }
             },
-            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
-            div { style: "position: relative; width: 232px; height: 135px; background: #111;",
+            class: "tile",
+            div { style: "position: relative; width: 232px; height: 135px; background: var(--media-bg);",
                 match mode {
                     ViewMode::Thumbnail => {
                         if folder.count == 1 {
@@ -1606,26 +1606,26 @@ fn FolderTile(
                     // changes.
                     ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full | ViewMode::Details
                     | ViewMode::Details2 => rsx! {
-                        div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: #ffffff;",
+                        div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: white;",
                             "{folder.name}"
                         }
                     },
                 }
                 if mode == ViewMode::Thumbnail {
-                    span { style: "position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,0.65); color: #ffffff; padding: 2px 6px; border-radius: 10px; font-size: 12px;", "{count_badge}" }
+                    span { style: "position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,0.65); color: white; padding: 2px 6px; border-radius: 10px; font-size: 12px;", "{count_badge}" }
                 }
             }
             match mode {
                 ViewMode::Thumbnail => rsx! {
-                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
-                    p { style: "margin: 2px 0 0 0; font-size: 11px;", "{duration_badge} · {size_badge}" }
+                    p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{folder.name}" }
+                    p { class: "meta", style: "margin: 2px 0 0 0;", "{duration_badge} · {size_badge}" }
                 },
                 ViewMode::Clips => rsx! {
-                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{clips_title}" }
+                    p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{clips_title}" }
                 },
                 ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full | ViewMode::Details
                 | ViewMode::Details2 => rsx! {
-                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
+                    p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{folder.name}" }
                 },
             }
         }
@@ -1667,11 +1667,11 @@ fn UpTile(
                     first_row.set(0);
                 }
             },
-            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
-            div { style: "height: 135px; display: flex; align-items: center; justify-content: center; background: #e8e8e8;",
-                span { style: "font-size: 48px;", "⌃" }
+            class: "tile",
+            div { style: "height: 135px; display: flex; align-items: center; justify-content: center; background: var(--surface-2);",
+                span { class: "up-glyph", "⌃" }
             }
-            p { style: "margin: 4px 0 0 0; font-size: 12px; text-align: center;", ".." }
+            p { class: "tile-caption", style: "margin: 4px 0 0 0; text-align: center;", ".." }
         }
     }
 }
@@ -1720,12 +1720,13 @@ fn FolderFilesRow(
                     first_row.set(0);
                 }
             },
-            style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:baseline; gap:8px; overflow:hidden; white-space:nowrap; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
+            class: "tile",
+            style: format!("display:flex; align-items:baseline; gap:var(--sp-4); overflow:hidden; white-space:nowrap; font-size:var(--fs-sm); width:100%; height:{FILES_ROW_H}px;"),
             span { style: "flex: none;", "▸" }
-            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{count_label}" }
-            span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;", "{folder.name}" }
-            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{size_label}" }
-            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{duration_label}" }
+            span { class: "meta-mono", style: "flex: none;", "{count_label}" }
+            span { class: "tile-caption", style: "flex: 1; min-width: 0;", "{folder.name}" }
+            span { class: "meta-mono", style: "flex: none;", "{size_label}" }
+            span { class: "meta-mono", style: "flex: none;", "{duration_label}" }
         }
     }
 }
@@ -1764,7 +1765,8 @@ fn UpFilesRow(
                     first_row.set(0);
                 }
             },
-            style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
+            class: "tile",
+            style: format!("display:flex; align-items:center; font-size:var(--fs-sm); width:100%; height:{FILES_ROW_H}px;"),
             span { "⌃" }
         }
     }
@@ -2124,20 +2126,19 @@ fn MetaEditor(
                             {
                                 let lit = star_button_lit(stars_current, threshold);
                                 let glyph = if lit { "★" } else { "☆" };
+                                let star_class = if lit { "star is-lit" } else { "star" };
                                 let click_value = button_value;
                                 let click_current = stars_current;
                                 let click_index = stars_index;
                                 let mutate = stars_meta;
-                                // Contrast (UI review HIGH, 1.4.11): lit #8a6d00
-                                // = 4.92:1 and unlit #767676 = 4.54:1 on white;
-                                // the old #e6a817 (2.1:1) / #999 (2.85:1) failed.
-                                let button_style = if lit { "background: transparent; border: none; cursor: pointer; color: #8a6d00; font-size: 16px; padding: 0 2px;" } else { "background: transparent; border: none; cursor: pointer; color: #767676; font-size: 16px; padding: 0 2px;" };
+                                // Lit/unlit colors are the --star / --text-muted
+                                // tokens (contrast-checked by the token gate).
                                 rsx! {
                                     button {
                                         key: "star-{click_value}",
                                         title: "{click_value}",
                                         "aria-label": "スター {click_value}",
-                                        style: "{button_style}",
+                                        class: "icon-btn {star_class}",
                                         onclick: move |e: MouseEvent| {
                                             e.stop_propagation();
                                             mutate.call(MetaMutation::SetStars {
@@ -2154,7 +2155,7 @@ fn MetaEditor(
                                 }
                             }
                         }
-                        span { style: "font-size: 12px; margin-left: 4px;", "{stars_text}" }
+                        span { class: "meta", style: "margin-left: 4px;", "{stars_text}" }
                     }
                 }
             }
@@ -4059,12 +4060,12 @@ pub fn HomeView(
                                         } else {
                                             "width:100%;".to_string()
                                         };
-                                        let border = if is_batch_selected {
-                                            "2px solid #2e7d32;"
+                                        let tile_class = if is_batch_selected {
+                                            "tile is-batch"
                                         } else if is_selected {
-                                            "2px solid #06c;"
+                                            "tile is-selected"
                                         } else {
-                                            "1px solid #ccc;"
+                                            "tile"
                                         };
                                         let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
                                         // Filmstrip pixel pan (fix wave):
@@ -4315,14 +4316,15 @@ pub fn HomeView(
                                                         on_open.call((item_index, thumb));
                                                     }
                                                 },
-                                                style: format!("border:{border}; padding:4px; box-sizing:border-box; cursor:pointer; {row_wrapper_style}"),
+                                                class: "{tile_class}",
+                                                style: "{row_wrapper_style}",
                                                 match mode {
                                                     ViewMode::Thumbnail => {
                                                         if is_hovered {
                                                             rsx! {
                                                                 div {
                                                                     style: format!(
-                                                                        "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
+                                                                        "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
                                                                         (item.screens + 1) * 100
                                                                     ),
                                                                 }
@@ -4404,23 +4406,24 @@ pub fn HomeView(
                                                                 div {
                                                                     key: "film-{media_epoch}-{item.hash}",
                                                                     style: format!(
-                                                                        "width:100%; height:{FILM_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FILM_IMG_H}px; background-position-x:{film_pos_px:.2}px; background-color:#111;",
+                                                                        "width:100%; height:{FILM_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FILM_IMG_H}px; background-position-x:{film_pos_px:.2}px; background-color:var(--media-bg);",
                                                                     ),
                                                                 }
                                                             }
                                                         } else {
                                                             rsx! {
-                                                                img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
+                                                                img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), class: "thumb-lg" }
                                                             }
                                                         }
                                                     }
                                                     ViewMode::Files => rsx! {
-                                                        div { style: "display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; font-size: 12px;",
-                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_resolution}" }
+                                                        div { style: "display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; font-size: var(--fs-sm);",
+                                                            span { class: "meta-mono", style: "flex: none;", "{files_resolution}" }
                                                             button {
                                                                 title: if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
                                                                 "aria-label": if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                                style: if files_favorite { "background: transparent; border: none; cursor: pointer; color: #ff2255; flex: none; padding: 0 2px; font-size: 12px;" } else { "background: transparent; border: none; cursor: pointer; color: #767676; flex: none; padding: 0 2px; font-size: 12px;" },
+                                                                class: if files_favorite { "icon-btn heart is-on" } else { "icon-btn heart" },
+                                                                style: "flex: none;",
                                                                 onclick: move |e: MouseEvent| {
                                                                     e.stop_propagation();
                                                                     heart_meta.call(MetaMutation::SetStars {
@@ -4430,9 +4433,9 @@ pub fn HomeView(
                                                                 },
                                                                 if files_favorite { "♥" } else { "♡" }
                                                             }
-                                                            span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;", "{files_title}" }
-                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_size}" }
-                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_duration}" }
+                                                            span { class: "tile-caption", style: "flex: 1; min-width: 0;", "{files_title}" }
+                                                            span { class: "meta-mono", style: "flex: none;", "{files_size}" }
+                                                            span { class: "meta-mono", style: "flex: none;", "{files_duration}" }
                                                         }
                                                     },
                                                     // Full view (Slice 10, Task 2; Angular
@@ -4472,7 +4475,8 @@ pub fn HomeView(
                                                         button {
                                                             title: if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
                                                             "aria-label": if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                            style: if full_favorite { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #ff2255; padding: 0 2px; font-size: 12px;" } else { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #767676; padding: 0 2px; font-size: 12px;" },
+                                                            class: if full_favorite { "icon-btn heart is-on" } else { "icon-btn heart" },
+                                                            style: "position: absolute; top: 4px; left: 4px; z-index: 1;",
                                                             onclick: move |e: MouseEvent| {
                                                                 e.stop_propagation();
                                                                 full_heart_meta.call(MetaMutation::SetStars {
@@ -4662,7 +4666,7 @@ pub fn HomeView(
                                                     && mode != ViewMode::Details
                                                     && mode != ViewMode::Details2
                                                 {
-                                                    p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
+                                                    p { class: "tile-caption", style: "margin:4px 0 0 0;", "{title}" }
                                                 }
                                             }
                                         }
