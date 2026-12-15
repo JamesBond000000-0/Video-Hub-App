@@ -2447,7 +2447,8 @@ pub fn App() -> Element {
                 }
             }
             main {
-                style: "display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px;",
+                class: if matches!(screen_now, Screen::Persons) { "main-fill" } else { "" },
+                style: "display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; padding: 24px;",
                 match screen_now {
                     Screen::Home => rsx! {
                         div { style: "width: 100%;",

@@ -130,12 +130,20 @@ h3 { font-size: var(--fs-lg); }
    dark tokens reach html/body through the html:has([data-theme="dark"])
    arm of the dark block above (data-theme lives on this element). */
 .app {
+  display: flex;
+  flex-direction: column;
   min-height: 100vh;
   padding: var(--sp-5);
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
 }
+
+/* The persons screen hands the remaining viewport height to main so the
+   persons list scrolls inside it instead of the page. Other screens keep
+   main at its content height. */
+.main-fill { flex: 1; min-height: 0; }
+.app:has(> .main-fill) { height: 100vh; }
 
 .app-header {
   display: flex;
