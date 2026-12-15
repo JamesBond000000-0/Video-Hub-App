@@ -106,6 +106,11 @@ html, body {
    override it locally. */
 body { line-height: 1.6; }
 
+/* Headings on the type scale: h2 is a screen title, h3 a section title.
+   Margins stay the user agent's - only the type is set here. */
+h2 { font-size: var(--fs-xl); line-height: 1.25; }
+h3 { font-size: var(--fs-lg); }
+
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 ::selection { background: var(--accent-weak); }
@@ -458,6 +463,7 @@ body { line-height: 1.6; }
 /* Heading inside a panel. */
 .panel-title {
   margin-bottom: var(--sp-4);
+  font-size: var(--fs-lg);
   font-weight: 700;
 }
 

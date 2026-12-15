@@ -2447,7 +2447,7 @@ pub fn App() -> Element {
                 }
             }
             main {
-                style: "display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center;",
+                style: "display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px;",
                 match screen_now {
                     Screen::Home => rsx! {
                         div { style: "width: 100%;",
