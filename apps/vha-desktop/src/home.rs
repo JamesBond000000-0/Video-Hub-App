@@ -2160,6 +2160,7 @@ fn MetaEditor(
             }
             if !chips.is_empty() {
                 div {
+                    class: "tray",
                     style: "margin-top: 4px;",
                     strong { "タグ: " }
                     for chip in chips {
@@ -2194,7 +2195,10 @@ fn MetaEditor(
                                 span {
                                     key: "{chip_name}",
                                     title: "{chip_title}",
-                                    style: format!("display: inline-flex; align-items: center; gap: 2px; background: {chip_bg}; color: {chip_fg}; border-radius: 10px; padding: 2px 8px; margin: 2px 4px 2px 0; cursor: pointer; font-size: 12px;"),
+                                    class: "chip-tag",
+                                    // Data-driven tag colors stay inline; shape
+                                    // and typography come from `.chip-tag`.
+                                    style: format!("background: {chip_bg}; color: {chip_fg};"),
                                     onclick: move |e: MouseEvent| {
                                         e.stop_propagation();
                                         let modifiers = e.modifiers();
@@ -2248,7 +2252,7 @@ fn MetaEditor(
                                     if removable {
                                         button {
                                             title: "タグを削除",
-                                            style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                            class: "btn btn-ghost",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 chip_mutate_remove.call(TagMutation::RemoveTag {
@@ -2262,7 +2266,7 @@ fn MetaEditor(
                                     if is_manual {
                                         button {
                                             title: "タグ色を変更",
-                                            style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                            class: "btn btn-ghost",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 let point = e.client_coordinates();
@@ -2339,20 +2343,15 @@ fn MetaEditor(
                                             _ => {}
                                         }
                                     },
-                                    style: "flex: 1; max-width: 200px; padding: 4px;",
+                                    class: "field",
+                                    style: "flex: 1; max-width: 200px;",
                                 }
                                 if has_suggestion {
-                                    span {
-                                        style: "color: #666; font-size: 12px;",
-                                        "{suggestion_text}"
-                                    }
+                                    span { class: "meta", "{suggestion_text}" }
                                 }
                             }
                             if !note_text.is_empty() {
-                                div {
-                                    style: "color: #b00020; font-size: 12px; margin-top: 2px;",
-                                    "{note_text}"
-                                }
+                                div { class: "meta text-danger", "{note_text}" }
                             }
                         }
                     }

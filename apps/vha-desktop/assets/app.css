@@ -382,3 +382,38 @@ html, body {
   padding-top: var(--sp-7);
   font-weight: 600;
 }
+
+/* --- Tags -------------------------------------------------------------- */
+
+/* Tag pill: shape and typography only - the tag's background and text
+   color are data-driven (hub palette + contrast) and stay inline. */
+.chip-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* Armed destructive state (delete mode): confirm ring in the danger color. */
+.chip-tag.is-armed { outline: 2px solid var(--danger); }
+
+/* Wrapping chip container (details tag row, filter rows). */
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+/* Compact actions inside a tag pill (remove / color): the shared button
+   primitives shrunk to the pill's height, keeping the tag's text color. */
+.chip-tag .btn {
+  padding: 0 var(--sp-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1;
+}
