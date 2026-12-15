@@ -1,0 +1,84 @@
+name: Desktop Release (Windows NSIS)
+
+# Builds the Dioxus desktop app at apps/vha-desktop and publishes the NSIS
+# installer as a GitHub release. The older stacks keep their own workflows
+# (release-test.yml for Electron, tauri-release.yml for Tauri).
+#
+# Trigger by pushing a `desktop-v*` tag, or run manually with workflow_dispatch
+# and provide the tag to create. The stylesheet is embedded in the binary
+# (include_str!), so no dx CLI is needed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create (e.g. desktop-v0.1.0)'
+        required: true
+      prerelease:
+        description: 'Mark the release as a prerelease'
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'desktop-v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          # apps/vha-desktop is its own workspace root.
+          workspaces: apps/vha-desktop
+
+      - name: Fetch ffmpeg/ffprobe sidecars
+        shell: bash
+        run: bash src-tauri/fetch-ffmpeg.sh windows x86_64-pc-windows-msvc
+
+      - name: Fetch ONNX Runtime
+        shell: bash
+        run: bash src-tauri/fetch-ort.sh windows
+
+      # build-payload.ps1 runs `cargo build --release` itself and copies the
+      # exe, sidecars and ORT DLLs into apps/vha-desktop/dist/payload.
+      - name: Assemble payload
+        shell: pwsh
+        run: ./apps/vha-desktop/packaging/build-payload.ps1
+
+      - name: Install NSIS if missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis --no-progress -y
+          }
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: makensis apps/vha-desktop/packaging/VideoHubApp.nsi
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: Video Hub App 3 (Dioxus Desktop) ${{ inputs.tag || github.ref_name }}
+          prerelease: ${{ github.event_name == 'push' || inputs.prerelease }}
+          body: |
+            Unsigned Windows build of the Dioxus desktop app.
+            - Installer: VideoHubApp3-Setup.exe (per-user, registers .vha2)
+            No code signing: SmartScreen may warn on first run.
+          files: apps/vha-desktop/dist/VideoHubApp3-Setup.exe
