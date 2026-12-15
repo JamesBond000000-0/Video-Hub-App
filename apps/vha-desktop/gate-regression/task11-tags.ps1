@@ -56,11 +56,12 @@ $BtnHome     = JP @(0x30CF,0x30D6,0x3092,0x958B,0x304F)
 $BtnWizard   = JP @(0x65B0,0x898F,0x30CF,0x30D6)
 $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPersons  = JP @(0x4EBA,0x7269)
-$BtnBackHome = 'Back to Home'
+$BtnBackHome = JP @(0x30DB,0x30FC,0x30E0,0x306B,0x623B,0x308B)
 $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
+$SelSuffix   = JP @(0x4EF6,0x9078,0x629E,0x4E2D)                                    # batch bar "<n> selected" suffix
 $AddTagPlaceholder = JP @(0x30BF,0x30B0,0x3092,0x8FFD,0x52A0)
 $BtnColorReset = JP @(0x8272,0x3092,0x30EA,0x30BB,0x30C3,0x30C8)
 $BtnColorChar  = JP @(0x8272)
@@ -1388,19 +1389,19 @@ try {
     for ($batchTry = 1; $batchTry -le 4; $batchTry++) {
         $tile0How = Click-TileByTitle $hub2Titles[0]
         Start-Sleep -Milliseconds 700
-        $selNow = Test-TextPresent (Get-Root) 'selected'
-        if ("$selNow" -notlike '*1 selected*') {
+        $selNow = Test-TextPresent (Get-Root) $SelSuffix
+        if ("$selNow" -notlike "*1 $SelSuffix*") {
             $note += "batchSelectTry$batchTry afterTile0 selectedText=[$selNow] (want 1)"
             continue
         }
         $tile1How = Click-TileByTitle $hub2Titles[1]
         Start-Sleep -Milliseconds 700
-        $sel2 = Test-TextPresent (Get-Root) '2 selected'
+        $sel2 = Test-TextPresent (Get-Root) "2 $SelSuffix"
         $note += "batchSelectTry$batchTry afterTile1 selectedText=[$sel2]"
         if ($null -ne $sel2) { break }
     }
     $note += "batchSelect tile0=$tile0How tile1=$tile1How selectedText=[$sel2]"
-    if ($null -eq $sel2) { throw "batch selection of both tiles did not show '2 selected'" }
+    if ($null -eq $sel2) { throw "batch selection of both tiles did not show '2 $SelSuffix'" }
     try { Save-FullScreenshot (Shot 'task11-16-batch-selected2.png') } catch {}
     $detInputB = Find-DetailsTagInput
     if ($null -eq $detInputB) { throw "details add-tag input not found in batch segment" }

@@ -1,0 +1,870 @@
+/* Video Hub App 3 - desktop UI stylesheet.
+   Sections, in order: tokens, base, primitives, screen sections.
+   Token table and intent:
+   docs/superpowers/specs/2026-12-15-desktop-ui-redesign-design.md */
+
+/* ==========================================================================
+   Tokens
+   Light values on :root, dark overrides under [data-theme="dark"].
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* colors - contrast-checked by gate-regression/check-token-contrast.ps1
+     (WCAG AA 4.5:1, both themes) */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --border: #d9dde3;
+  --border-strong: #b6bcc5;
+  --border-control: #898f99;
+  --text: #16181c;
+  --text-muted: #5b616b;
+  --text-faint: #6a707a;
+  --accent: #4765e8;
+  --accent-weak: #e4e9ff;
+  --on-accent: #ffffff;
+  --danger: #c62828;
+  --danger-weak: #fdecea;
+  --favorite: #c2185b;
+  --star: #8a6000;
+  --media-bg: #0d0f12;
+
+  /* spacing */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 12px;
+  --sp-6: 16px;
+  --sp-7: 24px;
+  --sp-8: 32px;
+
+  /* radius */
+  --r-sm: 4px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+
+  /* type */
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 24px;
+  --font-ui: system-ui, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", Meiryo, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  /* elevation */
+  --shadow-1: 0 1px 3px rgba(16, 24, 40, 0.12), 0 1px 2px rgba(16, 24, 40, 0.08);
+  --shadow-2: 0 12px 32px rgba(16, 24, 40, 0.18), 0 4px 8px rgba(16, 24, 40, 0.10);
+
+  /* motion */
+  --t-fast: 120ms ease;
+}
+
+/* The :has() arm lets the tokens reach html/body too: data-theme lives on
+   .app, and the viewport scrollbar/gutter follow html's color-scheme. */
+[data-theme="dark"],
+html:has([data-theme="dark"]) {
+  color-scheme: dark;
+  --bg: #14161a;
+  --surface: #1c1f24;
+  --surface-2: #24282f;
+  --border: #2f343c;
+  --border-strong: #454c56;
+  --border-control: #66707d;
+  --text: #e8eaed;
+  --text-muted: #a3a9b3;
+  --text-faint: #858b95;
+  --accent: #7b93ff;
+  --accent-weak: #26304f;
+  --on-accent: #14161a;
+  --danger: #ff6b6b;
+  --danger-weak: #3a1d1d;
+  --favorite: #ff7085;
+  --star: #e0b341;
+}
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+/* Base line height for wrapped Japanese text; component rules that need
+   tighter vertical geometry (the virtualizer's px heights in home.rs)
+   override it locally. */
+body { line-height: 1.6; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+::selection { background: var(--accent-weak); }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--r-pill); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ==========================================================================
+   Primitives
+   Shared building blocks: root surface, header/toolbar rows, the button
+   family, the error banner and small text. Screens compose these; screen
+   specific rules live in their own section below.
+   ========================================================================== */
+
+/* Root surface. min-height (not height) so long screens still scroll; the
+   dark tokens reach html/body through the html:has([data-theme="dark"])
+   arm of the dark block above (data-theme lives on this element). */
+.app {
+  min-height: 100vh;
+  padding: var(--sp-5);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+  padding-bottom: var(--sp-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-5);
+}
+
+/* One padding rhythm and radius for every button in the app. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-5);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background var(--t-fast), border-color var(--t-fast), filter var(--t-fast);
+}
+
+.btn:hover { background: var(--surface-2); }
+.btn:active { background: var(--border); }
+.btn:disabled { opacity: 0.5; pointer-events: none; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.btn-primary:hover { background: var(--accent); filter: brightness(0.94); }
+.btn-primary:active { background: var(--accent); filter: brightness(0.9); }
+
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.btn-ghost:hover { background: var(--surface-2); }
+.btn-ghost:active { background: var(--border); }
+
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-accent);
+}
+.btn-danger:hover { background: var(--danger); filter: brightness(1.1); }
+.btn-danger:active { background: var(--danger); filter: brightness(0.9); }
+
+/* Compact square-ish button for icon-only controls. */
+.btn-icon { padding: var(--sp-2); line-height: 1; }
+
+/* One control height for buttons and fields: their line heights differ
+   (1.4, 1, normal), so the box itself sets the minimum. */
+.btn, .btn-icon, .field { min-height: 28px; }
+
+.error-box {
+  margin-top: var(--sp-5);
+  padding: var(--sp-5);
+  border: 1px solid var(--danger);
+  border-radius: var(--r-md);
+  background: var(--danger-weak);
+  color: var(--danger);
+}
+
+.meta {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+.title-lg {
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+/* Utility: warning/destructive text. */
+.text-danger { color: var(--danger); }
+
+/* ==========================================================================
+   Screens
+   Screen-specific rules only: each screen composes the primitives above
+   and adds what a primitive genuinely cannot express.
+   ========================================================================== */
+
+/* --- Wizard ------------------------------------------------------------ */
+
+/* The app's main slot centers its children; the wizard reads left. */
+.screen-narrow {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  text-align: left;
+}
+
+/* Text and number inputs. */
+.field {
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-md);
+}
+.field:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Compact numeric field inline with its label text. */
+.field--sm {
+  width: 64px;
+  margin: 0 var(--sp-2);
+}
+
+/* Wide text field (player path, arguments, extension list). */
+.field--md { width: 320px; }
+
+/* Folder button + chosen path on one line; long paths wrap anywhere. */
+.folder-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  word-break: break-all;
+}
+
+/* Option rows that follow the previous block without a wrapper. */
+.wizard-row { margin-top: var(--sp-4); }
+
+.wizard-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-top: var(--sp-6);
+}
+
+/* --- Photo viewer ------------------------------------------------------ */
+
+.photo-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.85);
+}
+
+/* Panel is chrome (theme tokens); the stage below it is media. */
+.photo-panel {
+  width: min(1000px, 96vw);
+  height: 92vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-2);
+  overflow: hidden;
+}
+
+.photo-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  flex: none;
+}
+
+/* Pushes the action buttons to the right edge of the toolbar. */
+.photo-spacer { flex: 1; }
+
+.photo-stage {
+  flex: 1;
+  min-height: 0;
+  background: var(--media-bg);
+}
+
+/* --- Settings ---------------------------------------------------------- */
+
+/* The settings form reads left and stays a comfortable column width. */
+.screen {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  text-align: left;
+}
+
+/* One block of related settings controls. */
+.section { margin-bottom: var(--sp-5); }
+
+/* One checkbox/radio with its label text. */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+  cursor: pointer;
+}
+
+/* Shortcut key chip; the capturing state flips to the accent colors. */
+.chip {
+  min-width: 28px;
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  text-align: center;
+  cursor: pointer;
+}
+
+.chip.is-capturing {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+
+.chip:disabled { opacity: 0.5; cursor: not-allowed; }
+/* Hover only a normal enabled chip: a capturing chip keeps its accent fill
+   (and on-accent text) under the pointer. */
+.chip:not(:disabled):not(.is-capturing):hover { background: var(--border); }
+
+/* --- Statistics -------------------------------------------------------- */
+
+/* Label/value tables side by side; wraps on narrow windows. */
+.stat-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-7);
+  margin-top: var(--sp-6);
+}
+
+/* Two-column stats table: label left, value right-aligned on digits.
+   A value cell is always the second cell of its row (`td + td`), so
+   labels and the colspan heading cells keep the default left alignment. */
+.stat-table { border-collapse: collapse; }
+
+.stat-table td + td {
+  padding: var(--sp-1) 0 var(--sp-1) var(--sp-7);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Group heading spanning both columns: set apart and emphasized. */
+.stat-heading {
+  padding-top: var(--sp-7);
+  font-weight: 600;
+}
+
+/* --- Tags -------------------------------------------------------------- */
+
+/* Tag pill: shape and typography only - the tag's background and text
+   color are data-driven (hub palette + contrast) and stay inline. */
+.chip-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* Armed destructive state (delete mode): confirm ring in the danger color. */
+.chip-tag.is-armed { outline: 2px solid var(--danger); }
+
+/* Wrapping chip container (details tag row, filter rows). */
+.tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+/* Compact actions inside a tag pill (remove / color): the shared button
+   primitives shrunk to the pill's height, keeping the tag's text color.
+   They are not standalone controls, so they opt out of the 28px minimum. */
+.chip-tag .btn {
+  padding: 0 var(--sp-1);
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1;
+}
+
+/* --- Persons ----------------------------------------------------------- */
+
+/* Bordered surface section: groups, unassigned and detected-faces panels. */
+.panel {
+  margin-top: var(--sp-5);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+/* Heading inside a panel. */
+.panel-title {
+  margin-bottom: var(--sp-4);
+  font-weight: 700;
+}
+
+/* One face-group row in a panel: thumbnail, label, time chips, actions. */
+.group-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Person card in the persons grid. Selection is an inset accent ring over
+   a transparent 1px border (same width as resting, so content never
+   shifts); a hidden person is de-emphasized with the shared opacity value. */
+.person-card {
+  padding: var(--sp-4);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--t-fast);
+}
+.person-card:hover { border-color: var(--border-strong); }
+.person-card.is-selected {
+  border: 1px solid transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.person-card.is-hidden { opacity: 0.6; }
+
+/* Face tile in the detected-faces viewer. The representative mark and the
+   multi-select ring are both the accent at 2px, drawn inset over a 1px
+   transparent border so the tile never reflows; an excluded face uses the
+   same de-emphasis opacity as a hidden person. */
+.face-tile {
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.face-tile.is-representative {
+  border: 1px solid transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.face-tile.is-selected { box-shadow: inset 0 0 0 2px var(--accent); }
+.face-tile.is-excluded { opacity: 0.6; }
+
+/* Merge-mode bar above the persons grid. */
+.merge-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+/* Confirm state of a two-click destructive action. */
+.btn-danger.is-armed {
+  outline: 2px solid var(--danger);
+  outline-offset: 2px;
+  font-weight: 700;
+}
+
+/* Square media thumbnails at the three sizes used across the app. */
+.thumb-sm {
+  display: inline-block;
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  flex: none;
+  background: var(--surface-2);
+}
+.thumb-md {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  display: block;
+  background: var(--surface-2);
+}
+.thumb-lg {
+  width: 100%;
+  height: 140px;
+  object-fit: cover;
+  display: block;
+  background: var(--surface-2);
+}
+
+/* Thumbnails read as media, not raw rectangles: rounded corners plus a
+   1px hairline (dark on light media, light on dark media). Outline, not
+   inset shadow: thumbs are `<img>` elements and an inset shadow paints
+   beneath the replaced image content, while an outline paints over it
+   (offset -1 keeps the line inside the box and follows the radius). */
+.thumb-sm, .thumb-md, .thumb-lg {
+  border-radius: var(--r-sm);
+  outline: 1px solid rgba(0, 0, 0, 0.12);
+  outline-offset: -1px;
+}
+[data-theme="dark"] .thumb-sm, [data-theme="dark"] .thumb-md, [data-theme="dark"] .thumb-lg {
+  outline: 1px solid rgba(255, 255, 255, 0.12);
+  outline-offset: -1px;
+}
+
+/* --- Home -------------------------------------------------------------- */
+
+/* Person filter rail beside the grid: fixed width, scrolls on its own. */
+.sidebar {
+  flex: none;
+  width: 220px;
+  overflow-y: auto;
+  padding: var(--sp-4);
+  border-right: 1px solid var(--border);
+}
+
+/* One selectable person row; the active filter is the accent surface +
+   border pair instead of the old one-off light blue. */
+.person-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-2);
+  border: 1px solid transparent;
+  cursor: pointer;
+}
+.person-row.is-active {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+}
+
+/* Bordered block holding the sort / search / range filter rows. */
+.filter-panel {
+  margin-bottom: var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+/* Active filter token inside a filter row (its × button removes it). */
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+
+/* Compact button inside a chip: shared .btn shrunk to the chip height.
+   Like .chip-tag .btn it is not a standalone control, so it opts out of
+   the 28px minimum. */
+.filter-chip .btn {
+  padding: 0 var(--sp-1);
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  line-height: 1;
+}
+
+/* Search field: fills its row up to a readable width (used with .field,
+   which supplies the padding, border and focus ring). */
+.search-input {
+  flex: 1;
+  max-width: 420px;
+}
+
+/* Grid tile shell (file, folder and up tiles; the Files view reuses it for
+   its rows). Selection is an inset accent ring over a transparent 1px
+   border (no reflow); batch selection keeps the accent border; the
+   separate green batch border is gone. */
+.tile {
+  padding: var(--sp-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color var(--t-fast);
+}
+.tile:hover { border-color: var(--border-strong); }
+.tile.is-selected {
+  border: 1px solid transparent;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.tile.is-batch {
+  position: relative;
+  border: 2px solid var(--accent);
+}
+/* Batch-only check badge in the tile corner (pointer-inert: the tile's own
+   click handler owns selection). */
+.tile.is-batch::after {
+  content: "✓";
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-1);
+  z-index: 1;
+  padding: 0 var(--sp-1);
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+/* One-line tile caption: long names ellipsize instead of wrapping. */
+.tile-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+
+/* Monospace metadata (file row labels, folder totals). */
+.meta-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+/* Borderless icon toggle (favorite heart, star rating buttons). The fixed
+   glyph box keeps the heart/star swaps from shifting their row. */
+.icon-btn {
+  padding: 0 var(--sp-1);
+  min-width: 1.5em;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  text-align: center;
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--surface-2); }
+.icon-btn:active { background: var(--border); }
+
+/* Favorite heart: muted off, the favorite color on. */
+.heart {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+.heart.is-on { color: var(--favorite); }
+
+/* Star rating button: muted unlit, the star color lit. */
+.star {
+  color: var(--text-muted);
+  font-size: var(--fs-lg);
+}
+.star.is-lit { color: var(--star); }
+
+/* The ⌃ glyph on the up tile keeps its full 48px size. */
+.up-glyph { font-size: 48px; }
+
+/* Details pane beside the grid: fixed rail width, own left divider and
+   inner padding. The grid column takes the remaining width. */
+.details-pane {
+  flex: none;
+  width: 320px;
+  padding: var(--sp-4);
+  border-left: 1px solid var(--border);
+}
+
+/* Full-view title line under the strip rows: single-line ellipsis. The
+   block height and line height are virtualizer-budgeted and stay inline. */
+.full-view {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--fs-sm);
+}
+
+/* Full-view strip row: the repeated filmstrip composite over the dark
+   media stage. Width, height and the per-row offset are virtualizer
+   geometry and stay inline. */
+.full-strip {
+  background-repeat: no-repeat;
+  background-color: var(--media-bg);
+  cursor: pointer;
+}
+
+/* Floating tag-color picker: chrome from tokens; its anchor position is
+   computed from the click point and stays inline. */
+.popover {
+  padding: var(--sp-4);
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+/* One tag color in the picker grid. The color itself is data-driven and
+   stays inline. */
+.swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--border-control);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+
+/* --- Context menu ------------------------------------------------------ */
+
+/* In-app right-click / keyboard menu: chrome from tokens; the clamped
+   viewport origin stays inline (only left/top). Sits above the tag-color
+   popover (z-index 50). The box matches the clamp constants in home.rs
+   (MENU_W 300 x MENU_H 420). */
+.context-menu {
+  position: fixed;
+  z-index: 60;
+  box-sizing: border-box;
+  min-width: 240px;
+  max-width: 300px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+/* One actionable row in the menu. */
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: var(--sp-1) var(--sp-3);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.context-menu-item:hover { background: var(--surface-2); }
+.context-menu-item[disabled] { opacity: 0.5; cursor: default; }
+
+/* Destructive entry (delete): danger color. */
+.context-menu-item.is-danger { color: var(--danger); }
+
+/* Thin divider between menu groups. */
+.context-menu-sep {
+  height: 1px;
+  margin: var(--sp-1) 0;
+  background: var(--border);
+}
+
+/* Non-interactive line above the items: "N件を対象". */
+.context-menu-header {
+  padding: var(--sp-1) var(--sp-3);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+/* Half-step star row: five icon buttons, lit ones in the star color. */
+.context-menu-stars {
+  display: flex;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+}
+.context-menu-stars button {
+  padding: 2px var(--sp-1);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.context-menu-stars button:hover { background: var(--surface-2); }
+.context-menu-stars button.is-lit { color: var(--star); }
+
+/* Tag section: wrapping chips inside the menu. */
+.context-menu-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+}
+
+/* Tri-state tag toggles in the menu: pill buttons with a state mark.
+   Checked = accent ring, mixed = dashed muted ring. */
+.context-menu-tags .chip-tag {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.context-menu-tags .chip-tag:hover { background: var(--surface); }
+.context-menu-tags .chip-tag.is-checked { border-color: var(--accent); }
+.context-menu-tags .chip-tag.is-mixed {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+/* Add-tag field under the tag chips (Enter adds to the whole selection). */
+.context-menu-tag-input {
+  padding: var(--sp-1) var(--sp-3) var(--sp-2);
+}
+.context-menu-tag-input .field {
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm);
+}

@@ -683,8 +683,37 @@ fn request_person_faces(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSin
 
 /// Scan-family calls all pass `hub_object["images"]` verbatim
 /// (spec amendment; the caller supplies that cloned value).
-fn scan_now(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, images: &Value) {
-    let _ = vha_core::handlers::face_scan_request(state, sink, vec![images.clone()]);
+fn scan_now(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    images: &Value,
+) -> Result<(), String> {
+    vha_core::handlers::face_scan_request(state, sink, vec![images.clone()])
+}
+
+/// Note under the Scan now button while a scan runs. Cleared when the
+/// next `face-index-returning` bumps `face_index_version`.
+const SCAN_PENDING_NOTE: &str = "スキャン中…";
+
+/// Note when the completion signal never arrives (worker died, index
+/// request failed): the pending state is released after this timeout.
+const SCAN_TIMEOUT_NOTE: &str =
+    "スキャンの完了通知が届きませんでした。もう一度実行するか、アプリを再起動してください。";
+const SCAN_TIMEOUT_SECS: u64 = 600;
+
+/// Note after a scan settles with no persons: the most likely cause is
+/// missing model files, so point at the settings section.
+pub(crate) fn scan_settled_note(persons: usize) -> Option<&'static str> {
+    if persons == 0 {
+        Some("スキャンが完了しましたが、人物は見つかりませんでした。設定 → 顔認識でモデルファイルの配置を確認してください。")
+    } else {
+        None
+    }
+}
+
+/// Actionable note when the scan request itself fails.
+pub(crate) fn scan_start_error_note(error: &str) -> String {
+    format!("スキャンを開始できませんでした: {error}。ハブが開かれているか、設定 → 顔認識を確認してください。")
 }
 
 fn recluster(state: &Arc<VhaState>, sink: &Arc<dyn vha_core::EventSink>, images: &Value) {
@@ -792,6 +821,9 @@ pub fn PersonsView(
     sink: SharedSink,
     on_navigate_home: EventHandler<()>,
     on_apply_filter: EventHandler<String>,
+    /// Open the hub file picker (the same handler as the header's
+    /// 「ハブを開く」 button); used by the no-hub empty state.
+    on_open_hub: EventHandler<()>,
 ) -> Element {
     let mut face_faces_person = face_faces_person;
     let mut face_faces = face_faces;
@@ -817,10 +849,18 @@ pub fn PersonsView(
     // Payload-change reset: a new face_index bumps the version in
     // app.rs; clear both arms and the merge selection so a stale
     // arm can never execute against a different selection.
+    // Scan feedback (persons Scan now): pending while the background
+    // pass runs, cleared by the next face_index version bump, which
+    // also carries the settled note when nothing was found.
+    let mut scan_pending = use_signal(|| false);
+    let mut scan_note = use_signal(String::new);
     let mut last_for_effect = last_seen_version;
     let mut merge_selection_for_effect = merge_selection;
     let mut merge_armed_for_effect = merge_armed;
     let mut group_armed_for_effect = group_armed;
+    let mut scan_pending_for_effect = scan_pending;
+    let mut scan_note_for_effect = scan_note;
+    let face_index_for_effect = face_index;
     use_effect(move || {
         let version = *face_index_version.read();
         if version != *last_for_effect.read() {
@@ -828,6 +868,12 @@ pub fn PersonsView(
             merge_selection_for_effect.set(Vec::new());
             merge_armed_for_effect.set(false);
             group_armed_for_effect.set(false);
+            if *scan_pending_for_effect.read() {
+                scan_pending_for_effect.set(false);
+                let persons = persons_from_payload(&face_index_for_effect.read()).len();
+                scan_note_for_effect
+                    .set(scan_settled_note(persons).unwrap_or_default().to_string());
+            }
         }
     });
 
@@ -983,12 +1029,14 @@ pub fn PersonsView(
                 }
             },
             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;",
-                span { style: "font-size: 18px; font-weight: bold;", "Persons" }
+                span { class: "title-lg", "人物" }
                 button {
+                    class: "btn",
                     onclick: move |_| on_navigate_home.call(()),
-                    "Back to Home"
+                    "ホームに戻る"
                 }
                 button {
+                    class: "btn",
                     disabled: scan_family_disabled,
                     onclick: {
                         let s = state_arc.clone();
@@ -996,10 +1044,11 @@ pub fn PersonsView(
                         let images = images_verbatim.clone();
                         move |_| recluster(&s, &k, &images)
                     },
-                    "Recluster"
+                    "再クラスタリング"
                 }
                 if attributes_enabled {
                     button {
+                        class: "btn",
                         disabled: scan_family_disabled,
                         onclick: {
                             let s = state_arc.clone();
@@ -1007,33 +1056,32 @@ pub fn PersonsView(
                             let images = images_verbatim.clone();
                             move |_| recalculate_attributes(&s, &k, &images)
                         },
-                        "Recalculate attributes"
+                        "属性を再計算"
                     }
                 }
                 if total_persons > 1 {
                     button {
-                        style: if merge_mode_now { "font-weight: bold;" } else { "" },
+                        class: if merge_mode_now { "btn btn-primary" } else { "btn" },
                         onclick: move |_| {
                             merge_mode.set(!merge_mode_now);
                             merge_selection.set(Vec::new());
                             merge_armed.set(false);
                         },
-                        "Merge people"
+                        "人物を統合"
                     }
                 }
             }
             if mismatch {
-                p { style: "color: #b00020; margin: 4px 0;",
-                    "Model mismatch: this face index was built with a different model. \
-                     Scan and Recluster are disabled — scanning now would reset the face data."
+                p { class: "meta text-danger",
+                    "モデル不一致: この顔インデックスは別のモデルで作成されています。スキャンと再クラスタリングは無効です。今スキャンすると顔データがリセットされます。"
                 }
             }
             if merge_mode_now {
-                div { style: "display: flex; align-items: center; gap: 8px; margin-bottom: 8px; border: 1px solid #999; padding: 8px;",
-                    span { "Select at least 2 people, then merge." }
+                div { class: "merge-bar",
+                    span { "統合する人物を2人以上選択してください。" }
                     button {
+                        class: if merge_armed_now { "btn btn-danger is-armed" } else { "btn" },
                         disabled: merge_selection_now.len() < 2,
-                        style: if merge_armed_now { "font-weight: bold; color: #b00020;" } else { "" },
                         onclick: {
                             let s = state_arc.clone();
                             let k = sink_arc.clone();
@@ -1049,41 +1097,80 @@ pub fn PersonsView(
                                 merge_armed.set(false);
                             }
                         },
-                        if merge_armed_now { "Confirm merge" } else { "Merge" }
+                        if merge_armed_now { "統合を確定" } else { "統合" }
                         " ({merge_selection_now.len()})"
                     }
                     button {
+                        class: "btn",
                         onclick: move |_| {
                             merge_mode.set(false);
                             merge_selection.set(Vec::new());
                             merge_armed.set(false);
                         },
-                        "Cancel"
+                        "キャンセル"
                     }
                 }
             }
             if ordered_persons.is_empty() {
-                div { style: "border: 1px solid #999; padding: 24px; text-align: center;",
+                div { class: "panel", style: "padding: var(--sp-7); text-align: center;",
                     if !hub_present {
-                        p { "No hub loaded yet — use 「ハブを開く」 to open a .vha2 hub." }
+                        div { class: "toolbar-row",
+                            p { "ハブが開かれていません。「ハブを開く」から .vha2 ハブを開いてください。" }
+                            button {
+                                class: "btn",
+                                onclick: move |_| on_open_hub.call(()),
+                                "ハブを開く"
+                            }
+                        }
                     } else if mismatch {
-                        p { "No persons found (model mismatch — see the note above)." }
+                        p { "人物が見つかりません（モデル不一致。上の注意を参照してください）。" }
                     } else {
-                        p { "No persons found." }
+                        p { "人物が見つかりません。" }
                     }
                     button {
-                        disabled: scan_family_disabled,
+                        class: "btn",
+                        disabled: scan_family_disabled || *scan_pending.read(),
                         onclick: {
                             let s = state_arc.clone();
                             let k = sink_arc.clone();
                             let images = images_verbatim.clone();
-                            move |_| scan_now(&s, &k, &images)
+                            move |_| {
+                                scan_pending.set(true);
+                                scan_note.set(SCAN_PENDING_NOTE.to_string());
+                                match scan_now(&s, &k, &images) {
+                                    Ok(()) => {
+                                        // Failsafe: no completion signal
+                                        // (worker died, index request
+                                        // failed) means the pending
+                                        // state would never clear.
+                                        let mut pending = scan_pending;
+                                        let mut note = scan_note;
+                                        spawn(async move {
+                                            tokio::time::sleep(std::time::Duration::from_secs(
+                                                SCAN_TIMEOUT_SECS,
+                                            ))
+                                            .await;
+                                            if *pending.read() {
+                                                pending.set(false);
+                                                note.set(SCAN_TIMEOUT_NOTE.to_string());
+                                            }
+                                        });
+                                    }
+                                    Err(error) => {
+                                        scan_pending.set(false);
+                                        scan_note.set(scan_start_error_note(&error));
+                                    }
+                                }
+                            }
                         },
-                        "Scan now"
+                        if *scan_pending.read() { "スキャン中…" } else { "今すぐ顔をスキャン" }
+                    }
+                    if !scan_note.read().is_empty() {
+                        p { class: "meta", "{scan_note}" }
                     }
                     if mismatch {
-                        p { style: "color: #b00020;",
-                            "Scan now is disabled while the model mismatches."
+                        p { class: "meta text-danger",
+                            "モデル不一致の間は「今すぐ顔をスキャン」を実行できません。"
                         }
                     }
                 }
@@ -1119,15 +1206,13 @@ pub fn PersonsView(
                                     crop_kind_for(&person.representative_face_id, &display_crops),
                                 ))
                             };
-                            let card_style = format!(
-                                "border: {}; padding: 8px; box-sizing: border-box; cursor: pointer; {}",
-                                if is_merge_selected || is_filter_active {
-                                    "2px solid #06c"
-                                } else {
-                                    "1px solid #999"
-                                },
-                                if person.hidden { "opacity: 0.55;" } else { "" }
-                            );
+                            let mut card_classes = String::from("person-card");
+                            if is_merge_selected || is_filter_active {
+                                card_classes.push_str(" is-selected");
+                            }
+                            if person.hidden {
+                                card_classes.push_str(" is-hidden");
+                            }
                             let earliest_label = earliest
                                 .get(&person.person_id)
                                 .map(|t| format_time(*t));
@@ -1138,8 +1223,8 @@ pub fn PersonsView(
                             rsx! {
                                 div {
                                     key: "{person.person_id}",
-                                    title: "Click: filter Home by this person. Ctrl/Meta+click: merge selection.",
-                                    style: "{card_style}",
+                                    title: "クリック: この人物でホームを絞り込む。Ctrl/Meta+クリック: 統合する人物を選択。",
+                                    class: "{card_classes}",
                                     onclick: move |e: MouseEvent| {
                                         if ctrl_or_meta(&e) {
                                             merge_mode.set(true);
@@ -1170,18 +1255,18 @@ pub fn PersonsView(
                                                     merge_armed.set(false);
                                                 },
                                             }
-                                            " Merge select"
+                                            " 統合する人物を選択"
                                         }
                                     }
                                     match thumb_url {
                                         Some(url) => rsx! {
                                             img {
                                                 src: "{url}",
-                                                style: "width: 100%; height: 140px; object-fit: cover; display: block; background: #888;",
+                                                class: "thumb-lg",
                                             }
                                         },
                                         None => rsx! {
-                                            div { style: "width: 100%; height: 140px; background: #888;" }
+                                            div { class: "thumb-lg" }
                                         },
                                     }
                                     if is_editing {
@@ -1189,7 +1274,8 @@ pub fn PersonsView(
                                             r#type: "text",
                                             value: "{editing_name_now}",
                                             placeholder: "{display_name}",
-                                            style: "width: 100%; box-sizing: border-box; margin-top: 6px; padding: 4px;",
+                                            class: "field",
+                                            style: "margin-top: 6px;",
                                             onclick: move |e: MouseEvent| e.stop_propagation(),
                                             oninput: move |e: FormEvent| editing_name.set(e.value()),
                                             onkeydown: {
@@ -1237,7 +1323,7 @@ pub fn PersonsView(
                                     } else {
                                         div {
                                             style: "font-weight: bold; margin-top: 6px; word-break: break-all;",
-                                            title: "Click to rename",
+                                            title: "クリックで名前を変更",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 editing_person_id.set(pid_for_name.clone());
@@ -1246,19 +1332,20 @@ pub fn PersonsView(
                                             "{display_name}"
                                         }
                                     }
-                                    div { style: "color: #666; font-size: 12px; margin-top: 2px;",
-                                        "{videos_count} videos · {faces_count} faces"
+                                    div { class: "meta", style: "margin-top: 2px;",
+                                        "動画 {videos_count} 本 · 顔 {faces_count} 個"
                                     }
                                     if let Some(label) = earliest_label.as_ref() {
-                                        div { style: "color: #666; font-size: 12px;",
-                                            "first at {label}"
+                                        div { class: "meta",
+                                            "初出 {label}"
                                         }
                                     }
                                     if let Some(label) = attributes_text.as_ref() {
-                                        div { style: "font-size: 12px; margin-top: 2px;", "{label}" }
+                                        div { class: "meta", "{label}" }
                                     }
                                     div { style: "display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;",
                                         button {
+                                            class: "btn",
                                             onclick: {
                                                 let s = state_card.clone();
                                                 let k = sink_card.clone();
@@ -1268,9 +1355,10 @@ pub fn PersonsView(
                                                     set_person_hidden(&s, &k, &pid_hide, !hidden_now);
                                                 }
                                             },
-                                            if hidden_now { "Unhide" } else { "Hide" }
+                                            if hidden_now { "非表示を解除" } else { "非表示" }
                                         }
                                         button {
+                                            class: "btn",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 if expanded_person_id.read().clone() == pid_for_groups {
@@ -1284,9 +1372,10 @@ pub fn PersonsView(
                                                 group_armed.set(false);
                                                 expanded_group_limit.set(100);
                                             },
-                                            if is_expanded { "Hide groups" } else { "Groups" }
+                                            if is_expanded { "グループを閉じる" } else { "グループ" }
                                         }
                                         button {
+                                            class: "btn",
                                             onclick: {
                                                 let s = state_card.clone();
                                                 let k = sink_card.clone();
@@ -1305,7 +1394,7 @@ pub fn PersonsView(
                                                     request_person_faces(&s, &k, &pid_faces);
                                                 }
                                             },
-                                            "Detected faces"
+                                            "検出した顔"
                                         }
                                     }
                                 }
@@ -1314,7 +1403,7 @@ pub fn PersonsView(
                     }
                 }
                 if visible_now < total_persons {
-                    p { style: "text-align: center; color: #666;", "…" }
+                    p { class: "meta", style: "text-align: center;", "…" }
                 }
                 if let Some(expanded) = expanded_person.as_ref() {
                     {
@@ -1324,9 +1413,9 @@ pub fn PersonsView(
                         let state_panel = state_arc.clone();
                         let sink_panel = sink_arc.clone();
                         rsx! {
-                            div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
-                                div { style: "font-weight: bold; margin-bottom: 8px;",
-                                    "Groups: {expanded_label}"
+                            div { class: "panel",
+                                div { class: "panel-title",
+                                    "グループ: {expanded_label}"
                                 }
                                 for group in visible_expanded_groups {
                                     {
@@ -1353,7 +1442,7 @@ pub fn PersonsView(
                                         rsx! {
                                             div {
                                                 key: "{key}",
-                                                style: "display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #ddd; flex-wrap: wrap;",
+                                                class: "group-row",
                                                 input {
                                                     r#type: "checkbox",
                                                     checked: checked,
@@ -1369,19 +1458,19 @@ pub fn PersonsView(
                                                 }
                                                 match thumb_url {
                                                     Some(url) => rsx! {
-                                                        img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                                        img { src: "{url}", class: "thumb-sm" }
                                                     },
                                                     None => rsx! {
-                                                        span { style: "display: inline-block; width: 36px; height: 36px; flex: none; background: #888;" }
+                                                        span { class: "thumb-sm" }
                                                     },
                                                 }
                                                 span {
-                                                    "{hash8}… · faces {faces_n}"
+                                                    "{hash8}… · 顔 {faces_n} 個"
                                                     if let Some(t) = first_time.as_ref() {
                                                         ", {t}"
                                                     }
                                                 }
-                                                span { style: "display: flex; gap: 4px; flex-wrap: wrap;",
+                                                span { class: "tray",
                                                     for t in chips {
                                                         {
                                                             let chip_t = t;
@@ -1392,7 +1481,8 @@ pub fn PersonsView(
                                                             let chip_sink = sink_arc.clone();
                                                             rsx! {
                                                                 button {
-                                                                    title: "Play from here",
+                                                                    class: "btn",
+                                                                    title: "ここから再生",
                                                                     onclick: move |_| {
                                                                         if let Some(hub) = chip_hub.as_ref() {
                                                                             play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
@@ -1408,9 +1498,10 @@ pub fn PersonsView(
                                                     }
                                                 }
                                                 if is_rep {
-                                                    span { style: "font-weight: bold;", "Representative" }
+                                                    strong { "代表" }
                                                 } else {
                                                     button {
+                                                        class: "btn",
                                                         disabled: group_rep.is_empty(),
                                                         onclick: {
                                                             let s = state_panel.clone();
@@ -1419,7 +1510,7 @@ pub fn PersonsView(
                                                             let rep = group_rep.clone();
                                                             move |_| set_person_representative(&s, &k, &eid, &rep)
                                                         },
-                                                        "Set representative"
+                                                        "代表に設定"
                                                     }
                                                 }
                                             }
@@ -1428,26 +1519,29 @@ pub fn PersonsView(
                                 }
                                 if expanded_groups_total > expanded_limit_now {
                                     button {
+                                        class: "btn",
                                         onclick: move |_| {
                                             let mut limit = expanded_group_limit.write();
                                             *limit += 100;
                                         },
-                                        "Show more groups"
+                                        "さらにグループを表示"
                                     }
                                 }
                                 if !group_selection_now.is_empty() {
                                     div { style: "display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap;",
                                         label {
-                                            "Move to "
+                                            "移動先 "
                                             select {
-                                                "aria-label": "move groups to",
+                                                class: "field",
+                                                style: "width: auto;",
+                                                "aria-label": "グループの移動先",
                                                 onchange: move |e: FormEvent| {
                                                     move_target.set(e.value());
                                                     group_armed.set(false);
                                                 },
                                                 option { value: "", selected: move_target_now.is_empty(), "" }
-                                                option { value: "__new__", selected: move_target_now == "__new__", "New person (split)" }
-                                                option { value: "__none__", selected: move_target_now == "__none__", "Unassigned" }
+                                                option { value: "__new__", selected: move_target_now == "__new__", "新しい人物（分割）" }
+                                                option { value: "__none__", selected: move_target_now == "__none__", "未割り当て" }
                                                 for target in persons_all.iter().filter(|p| p.person_id != expanded_id) {
                                                     option {
                                                         value: "{target.person_id}",
@@ -1458,8 +1552,8 @@ pub fn PersonsView(
                                             }
                                         }
                                         button {
+                                            class: if group_armed_now { "btn btn-danger is-armed" } else { "btn" },
                                             disabled: !group_action_possible,
-                                            style: if group_armed_now { "font-weight: bold; color: #b00020;" } else { "" },
                                             onclick: {
                                                 let s = state_panel.clone();
                                                 let k = sink_panel.clone();
@@ -1484,16 +1578,16 @@ pub fn PersonsView(
                                                 }
                                             },
                                             if group_armed_now {
-                                                "Confirm"
+                                                "移動を確定"
                                             } else if move_target_now == "__new__" {
-                                                "Split"
+                                                "分割"
                                             } else {
-                                                "Move"
+                                                "移動"
                                             }
                                         }
                                         if move_target_now == "__new__" && !can_split_selected {
-                                            span { style: "color: #666;",
-                                                "Split needs a proper subset of this person's groups."
+                                            span { class: "meta",
+                                                "分割には、この人物のグループの真部分集合を選択してください。"
                                             }
                                         }
                                     }
@@ -1503,15 +1597,17 @@ pub fn PersonsView(
                     }
                 }
                 if !unassigned.is_empty() {
-                    div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
-                        div { style: "font-weight: bold; margin-bottom: 8px;",
-                            "Unassigned groups"
+                    div { class: "panel",
+                        div { class: "panel-title",
+                            "未割り当てグループ"
                         }
                         div { style: "margin-bottom: 8px;",
                             label {
-                                "Move to "
+                                "移動先 "
                                 select {
-                                    "aria-label": "move unassigned groups to",
+                                    class: "field",
+                                    style: "width: auto;",
+                                    "aria-label": "未割り当てグループの移動先",
                                     onchange: move |e: FormEvent| unassigned_move_target.set(e.value()),
                                     option { value: "", selected: unassigned_target_now.is_empty(), "" }
                                     for target in persons_all.iter() {
@@ -1544,22 +1640,22 @@ pub fn PersonsView(
                                 rsx! {
                                     div {
                                         key: "unassigned-{key}",
-                                        style: "display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #ddd; flex-wrap: wrap;",
+                                        class: "group-row",
                                         match thumb_url {
                                             Some(url) => rsx! {
-                                                img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                                img { src: "{url}", class: "thumb-sm" }
                                             },
                                             None => rsx! {
-                                                span { style: "display: inline-block; width: 36px; height: 36px; flex: none; background: #888;" }
+                                                span { class: "thumb-sm" }
                                             },
                                         }
                                         span {
-                                            "{hash8}… · faces {faces_n}"
+                                            "{hash8}… · 顔 {faces_n} 個"
                                             if let Some(t) = first_time.as_ref() {
                                                 ", {t}"
                                             }
                                         }
-                                        span { style: "display: flex; gap: 4px; flex-wrap: wrap;",
+                                        span { class: "tray",
                                             for t in chips {
                                                 {
                                                     let chip_t = t;
@@ -1570,7 +1666,8 @@ pub fn PersonsView(
                                                     let chip_sink = sink_arc.clone();
                                                     rsx! {
                                                         button {
-                                                            title: "Play from here",
+                                                            class: "btn",
+                                                            title: "ここから再生",
                                                             onclick: move |_| {
                                                                 if let Some(hub) = chip_hub.as_ref() {
                                                                     play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
@@ -1586,6 +1683,7 @@ pub fn PersonsView(
                                             }
                                         }
                                         button {
+                                            class: "btn",
                                             disabled: unassigned_target_now.is_empty(),
                                             onclick: {
                                                 let s = state_arc.clone();
@@ -1594,7 +1692,7 @@ pub fn PersonsView(
                                                 let target = unassigned_target_now.clone();
                                                 move |_| move_groups(&s, &k, std::slice::from_ref(&gkey), Some(&target))
                                             },
-                                            "Move"
+                                            "移動"
                                         }
                                     }
                                 }
@@ -1602,11 +1700,12 @@ pub fn PersonsView(
                         }
                         if unassigned_total > unassigned_limit_now {
                             button {
+                                class: "btn",
                                 onclick: move |_| {
                                     let mut limit = unassigned_group_limit.write();
                                     *limit += 100;
                                 },
-                                "Show more groups"
+                                "さらにグループを表示"
                             }
                         }
                     }
@@ -1621,15 +1720,16 @@ pub fn PersonsView(
                     let state_viewer = state_arc.clone();
                     let sink_viewer = sink_arc.clone();
                     rsx! {
-                        div { style: "border: 1px solid #999; padding: 10px; margin-top: 12px;",
+                        div { class: "panel",
                             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
-                                span { style: "font-weight: bold;", "Detected faces: {faces_person_name}" }
-                                span { style: "color: #666; font-size: 12px;",
-                                    "Click a face to use it as the thumbnail; Ctrl+click to select multiple."
+                                strong { "検出した顔: {faces_person_name}" }
+                                span { class: "meta",
+                                    "顔をクリックするとサムネイルに設定します。Ctrl+クリックで複数選択できます。"
                                 }
                                 button {
-                                    "aria-label": "Close detected faces",
-                                    title: "Close",
+                                    class: "btn btn-icon",
+                                    "aria-label": "検出した顔を閉じる",
+                                    title: "閉じる",
                                     onclick: move |_| {
                                         face_faces_person.set(String::new());
                                         viewer_selection.set(Vec::new());
@@ -1638,15 +1738,16 @@ pub fn PersonsView(
                                 }
                             }
                             if mismatch {
-                                p { style: "color: #b00020; margin: 4px 0;",
-                                    "Model mismatch: pinning and exclude/restore are disabled."
+                                p { class: "meta text-danger",
+                                    "モデル不一致: 代表の固定と除外／復元は無効です。"
                                 }
                             }
                             div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0;",
-                                span { style: "color: #666;",
-                                    "Selected: {selected_viewer_faces.len()}"
+                                span { class: "meta",
+                                    "選択中: {selected_viewer_faces.len()}"
                                 }
                                 button {
+                                    class: "btn",
                                     disabled: mismatch || excludable_count == 0,
                                     onclick: {
                                         let s = state_viewer.clone();
@@ -1666,9 +1767,10 @@ pub fn PersonsView(
                                             viewer_selection.set(Vec::new());
                                         }
                                     },
-                                    "Mark false detection ({excludable_count})"
+                                    "誤検出として除外 ({excludable_count})"
                                 }
                                 button {
+                                    class: "btn",
                                     disabled: mismatch || restorable_count == 0,
                                     onclick: {
                                         let s = state_viewer.clone();
@@ -1685,9 +1787,10 @@ pub fn PersonsView(
                                             viewer_selection.set(Vec::new());
                                         }
                                     },
-                                    "Restore ({restorable_count})"
+                                    "復元 ({restorable_count})"
                                 }
                                 button {
+                                    class: "btn",
                                     disabled: mismatch || thumbnail_face_id.is_none(),
                                     onclick: {
                                         let s = state_viewer.clone();
@@ -1700,13 +1803,13 @@ pub fn PersonsView(
                                             }
                                         }
                                     },
-                                    "Use as thumbnail"
+                                    "サムネイルに設定"
                                 }
                             }
                             if faces_now.is_null() {
-                                p { style: "color: #666;", "Loading detected faces…" }
+                                p { class: "meta", "検出した顔を読み込み中…" }
                             } else if viewer_faces.is_empty() {
-                                p { style: "color: #666;", "No detected faces for this person." }
+                                p { class: "meta", "この人物に検出した顔はありません。" }
                             } else {
                                 div { style: "display: flex; flex-wrap: wrap; gap: 8px;",
                                     for face in viewer_faces {
@@ -1720,27 +1823,23 @@ pub fn PersonsView(
                                             let crop_url = crate::protocol::face_crop_url(&face.face_id, true);
                                             let time_label = format_time(face.t);
                                             let is_group_rep = face.is_group_representative;
-                                            let mut face_style = String::from(
-                                                "padding: 4px; cursor: pointer; background: transparent; color: inherit;",
-                                            );
+                                            let mut face_classes = String::from("face-tile");
                                             if face.is_person_representative {
-                                                face_style.push_str("border: 3px solid #06c; ");
-                                            } else {
-                                                face_style.push_str("border: 1px solid #999; ");
+                                                face_classes.push_str(" is-representative");
                                             }
                                             if is_selected {
-                                                face_style.push_str("box-shadow: inset 0 0 0 3px #e08a00; ");
+                                                face_classes.push_str(" is-selected");
                                             }
                                             if face.excluded {
-                                                face_style.push_str("opacity: 0.65;");
+                                                face_classes.push_str(" is-excluded");
                                             }
                                             let state_face = state_viewer.clone();
                                             let sink_face = sink_viewer.clone();
                                             rsx! {
                                                 button {
                                                     key: "{fid}",
-                                                    title: "Use as thumbnail",
-                                                    style: "{face_style}",
+                                                    title: "サムネイルに設定",
+                                                    class: "{face_classes}",
                                                     onclick: {
                                                         let s = state_face.clone();
                                                         let k = sink_face.clone();
@@ -1766,14 +1865,14 @@ pub fn PersonsView(
                                                     },
                                                     img {
                                                         src: "{crop_url}",
-                                                        style: "width: 72px; height: 72px; object-fit: cover; display: block; background: #888;",
+                                                        class: "thumb-md",
                                                     }
                                                     if face.excluded {
-                                                        span { style: "display: block; color: #b00020; font-weight: bold; font-size: 11px;",
-                                                            "False detection"
+                                                        span { class: "meta text-danger", style: "display: block;",
+                                                            "誤検出"
                                                         }
                                                     }
-                                                    span { style: "display: block; font-size: 12px;",
+                                                    span { class: "meta", style: "display: block;",
                                                         "{time_label}"
                                                         if is_group_rep {
                                                             " ★"
@@ -1798,6 +1897,16 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::collections::HashSet;
+
+    #[test]
+    fn scan_notes_guide_when_nothing_found_or_start_fails() {
+        assert_eq!(scan_settled_note(3), None);
+        assert!(scan_settled_note(0).unwrap().contains("モデル"));
+        let err = scan_start_error_note("no hub");
+        assert!(err.contains("no hub"));
+        assert!(err.contains("確認してください"));
+        assert!(SCAN_TIMEOUT_NOTE.contains("再起動"));
+    }
 
     /// Slim-payload fixture mirroring core `face::payload()`:
     /// p000001 unnamed (1 video, 10 faces), p000004 named "Bob"

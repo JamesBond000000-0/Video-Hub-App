@@ -1610,7 +1610,7 @@ try {
         try { [void][Win32T18]::SetForegroundWindow($script:Hwnd) } catch {}
         Start-Sleep -Milliseconds 600
         $tpFinal = Get-DiskTimesPlayed $dblHash
-        $errHit = Test-TextPresent (Get-Root) 'Error'
+        $errHit = Test-TextPresent (Get-Root) (JP @(0x30A8,0x30E9,0x30FC))
         $incOk = ($tpFinal -gt $tpBefore)
         $gateDblClick = if ($incOk -or $playerSeen.Count -ge 1) { 'PASS' } else { 'FAIL' }
         $playerTxt = if ($playerSeen.Count -ge 1) { (@($playerSeen) | ForEach-Object { "handle=$($_.Handle) pid=$($_.Pid) name=[$($_.Name)] class=[$($_.ClassName)]" }) -join '; ' } else { 'none' }

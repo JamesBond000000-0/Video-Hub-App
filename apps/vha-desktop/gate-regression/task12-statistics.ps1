@@ -11,7 +11,7 @@
 #   via PORTABLE_EXECUTABLE_DIR):
 #     open copy -> Statistics nav -> assert General rows
 #     (folders/files), Extraction rows (preview px, thumbs wording
-#     per screenshotSettings.fixed, clips "do not extract" when
+#     per screenshotSettings.fixed, clips no-extract wording when
 #     clipSnippets=0 with the clip rows hidden), and length/size
 #     rows (all equal the single computed value) -> screenshot ->
 #     clean X close.
@@ -50,7 +50,7 @@ $BtnWizard   = JP @(0x65B0,0x898F,0x30CF,0x30D6)
 $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPersons  = JP @(0x4EBA,0x7269)
 $BtnStats    = JP @(0x7D71,0x8A08)
-$BtnBackHome = 'Back to Home'
+$BtnBackHome = JP @(0x30DB,0x30FC,0x30E0,0x306B,0x623B,0x308B)
 $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
@@ -74,6 +74,10 @@ $LblAverage  = JP @(0x5E73,0x5747)
 $LblMin      = JP @(0x6700,0x5C0F)
 $LblMax      = JP @(0x6700,0x5927)
 $WatchMark   = JP @(0x20,0x28,0x76E3,0x8996,0x4E2D,0x29)
+$FragPerVideo  = JP @(0x31,0x672C,0x3042,0x305F,0x308A)                            # "<n> per video" prefix
+$FragEvery     = JP @(0x5206,0x3054,0x3068,0x306B,0x31,0x679A)                     # "one every <n> minutes" suffix
+$FragNoExtract = JP @(0x62BD,0x51FA,0x3057,0x306A,0x3044)                          # "do not extract"
+$FragSeconds   = JP @(0x79D2)                                                      # "seconds" unit
 $NeedleGrid1 = 'rendering 0..1 of 1'
 $NeedleGrid2 = 'rendering 0..2 of 2'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
@@ -551,8 +555,8 @@ function Get-Expected($hub) {
     $clipSnips = & $getNum 'clipSnippets' 0
     $clipH = & $getNum 'clipHeight' 144
     $clipLen = & $getNum 'clipSnippetLength' 1
-    $thumbs = if ($fixed) { "$(JsNum $nPer) per video" } else { "one every $(JsNum $nPer) minutes" }
-    $clips = if ($clipSnips -gt 0) { "$(JsNum $clipSnips) per video" } else { 'do not extract' }
+    $thumbs = if ($fixed) { "$FragPerVideo $(JsNum $nPer)" } else { "$(JsNum $nPer) $FragEvery" }
+    $clips = if ($clipSnips -gt 0) { "$FragPerVideo $(JsNum $clipSnips)" } else { $FragNoExtract }
     # rows in view order: label/value pairs
     $rows = @()
     $rows += ,@($LblFolders, "$folders")
@@ -561,7 +565,7 @@ function Get-Expected($hub) {
     $rows += ,@($LblThumbs, $thumbs)
     if ($clipSnips -gt 0) { $rows += ,@($LblClipSize, "$(JsNum $clipH)px") }
     $rows += ,@($LblClipCnt, $clips)
-    if ($clipSnips -gt 0) { $rows += ,@($LblClipLen, "$(JsNum $clipLen) seconds") }
+    if ($clipSnips -gt 0) { $rows += ,@($LblClipLen, "$(JsNum $clipLen) $FragSeconds") }
     if ($count -eq 0) {
         $rows += ,@($LblShortest, '-'); $rows += ,@($LblLongest, '-')
         $rows += ,@($LblTotal, '-'); $rows += ,@($LblAverage, '-')

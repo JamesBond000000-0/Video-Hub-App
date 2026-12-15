@@ -58,7 +58,7 @@ $BtnWizard   = JP @(0x65B0,0x898F,0x30CF,0x30D6)
 $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPersons  = JP @(0x4EBA,0x7269)
 $BtnStats    = JP @(0x7D71,0x8A08)
-$BtnBackHome = 'Back to Home'
+$BtnBackHome = JP @(0x30DB,0x30FC,0x30E0,0x306B,0x623B,0x308B)
 $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
@@ -1226,7 +1226,7 @@ try {
     $null = Dump-UIA 'clips-hover-photo'
     $photoDiff = Region-DiffPct $preHoverPath $hoverPhotoPath $photoRect
     $mp4NameHits = Count-TextContaining '.mp4'
-    $errorHits = Count-TextContaining 'Error'
+    $errorHits = Count-TextContaining (JP @(0x30A8,0x30E9,0x30FC))
     $note += "clipsHoverPhoto titleCenter=$($photoTitleC.X),$($photoTitleC.Y) preCounts=$($preCounts -join ',') hoverCounts=$($photoCounts -join ',') photoRegionDiffPct=$photoDiff mp4NameHits=$mp4NameHits errorHits=$errorHits rect=$($photoRect.X),$($photoRect.Y),$($photoRect.W)x$($photoRect.H)"
 
     Mouse-Move $neutralX $neutralY

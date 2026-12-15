@@ -55,7 +55,42 @@ VIAddVersionKey "LegalCopyright" ""
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 
+; Remember the installer language choice between runs (per-user).
+!define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
+!define MUI_LANGDLL_REGISTRY_KEY "Software\VideoHubApp3"
+!define MUI_LANGDLL_REGISTRY_VALUENAME "InstallerLanguage"
+
+; Languages of the app UI (i18n/), mapped to NSIS MUI language files.
+; English first. Bengali (bn) is skipped: NSIS ships no Bengali.nlf.
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Arabic"
+!insertmacro MUI_LANGUAGE "Czech"
+!insertmacro MUI_LANGUAGE "German"
+!insertmacro MUI_LANGUAGE "Spanish"
+!insertmacro MUI_LANGUAGE "French"
+!insertmacro MUI_LANGUAGE "Hebrew"
+!insertmacro MUI_LANGUAGE "Hindi"
+!insertmacro MUI_LANGUAGE "Italian"
+!insertmacro MUI_LANGUAGE "Japanese"
+!insertmacro MUI_LANGUAGE "Korean"
+!insertmacro MUI_LANGUAGE "Malay"
+!insertmacro MUI_LANGUAGE "Dutch"
+!insertmacro MUI_LANGUAGE "Polish"
+!insertmacro MUI_LANGUAGE "Portuguese"
+!insertmacro MUI_LANGUAGE "Russian"
+!insertmacro MUI_LANGUAGE "Turkish"
+!insertmacro MUI_LANGUAGE "Ukrainian"
+!insertmacro MUI_LANGUAGE "Vietnamese"
+!insertmacro MUI_LANGUAGE "SimpChinese"
+!insertmacro MUI_LANGUAGE "TradChinese"
+
+; Reserve LangDLL so the language dialog can run from .onInit.
+!insertmacro MUI_RESERVEFILE_LANGDLL
+
+; Language selection dialog, shown before any page.
+Function .onInit
+    !insertmacro MUI_LANGDLL_DISPLAY
+FunctionEnd
 
 Section "${APP_NAME}" SecMain
     SectionIn RO
@@ -120,3 +155,8 @@ Section "Uninstall"
     ; which the installer never produces) and are left untouched.
     RMDir /r "$INSTDIR"
 SectionEnd
+
+Function un.onInit
+    ; Uninstaller language: reuse the installer's saved choice.
+    !insertmacro MUI_UNGETLANGUAGE
+FunctionEnd

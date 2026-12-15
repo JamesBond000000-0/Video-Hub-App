@@ -15,6 +15,7 @@
 //! (no Signal is ever written from the veto handler).
 
 use dioxus::desktop::use_window;
+use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,9 @@ use crate::close_state::{
 };
 use crate::sink::EventReceiverSlot;
 use crate::tags::{TagMutation, TagSort};
+
+/// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
+const APP_CSS: &str = include_str!("../assets/app.css");
 
 /// Quiet period after the last scan accumulation before its
 /// debounced save to the .vha2 runs. Close/flush paths remain
@@ -455,7 +459,7 @@ fn handle_event(
         // preferred player) cannot be started.
         "file-not-found" => {
             error_dialog.set(Some(ErrorDialog {
-                title: "Error".to_string(),
+                title: "エラー".to_string(),
                 content: "ファイルが見つかりませんでした".to_string(),
                 details: "The media file could not be found or opened.".to_string(),
             }));
@@ -604,7 +608,7 @@ fn handle_event(
                         } else if let Err(error) = save_hub_object(snapshot, &updated)
                         {
                             error_dialog.set(Some(ErrorDialog {
-                                title: "Error".to_string(),
+                                title: "エラー".to_string(),
                                 content: "ハブへの変更を保存できませんでした".to_string(),
                                 details: error.clone(),
                             }));
@@ -622,6 +626,71 @@ fn handle_event(
                 status_note.set(format!("rename failed: {old_file_name}"));
             } else {
                 status_note.set(format!("rename failed: {err_msg}"));
+            }
+        }
+        // Core `delete_media_file` success (handlers.rs emits the
+        // element): flag it `deleted: true` in place (never splice -
+        // every index-based state stays valid; `map_images` filters
+        // it), drop it from the batch selection, and save the hub so
+        // the removal survives a restart (`hub::save` drops deleted
+        // elements from disk).
+        "file-deleted" => {
+            if let Some(item) = args.into_iter().next() {
+                let file_name = item
+                    .get("fileName")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let partial_path = item
+                    .get("partialPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let mut updated = hub_object.read().clone();
+                let marked = updated.as_mut().and_then(|hub| {
+                    let index = hub.get("images")?.as_array()?.iter().position(|image| {
+                        image.get("deleted").and_then(Value::as_bool) != Some(true)
+                            && image
+                                .get("fileName")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                == file_name
+                            && image
+                                .get("partialPath")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                == partial_path
+                    })?;
+                    crate::home::mark_deleted(hub, index).then_some(index)
+                });
+                if let Some(index) = marked {
+                    tag_selection.write().remove(&index);
+                    let updated = updated.expect("marked implies a hub value");
+                    hub_object.set(Some(updated.clone()));
+                    if hub_path.read().is_empty() {
+                        record_hub_mutation(snapshot, &updated);
+                        status_note
+                            .set("delete: no hub path recorded; change not saved".to_string());
+                    } else if let Err(error) = save_hub_object(snapshot, &updated) {
+                        error_dialog.set(Some(ErrorDialog {
+                            title: "エラー".to_string(),
+                            content: "ハブへの変更を保存できませんでした".to_string(),
+                            details: error.clone(),
+                        }));
+                        status_note.set(format!(
+                            "delete: save failed (change visible but unsaved): {error}"
+                        ));
+                    } else {
+                        // A failed trash in the same confirmation may
+                        // already have set an actionable error note;
+                        // the success event for a sibling item must not
+                        // overwrite it before the user reads it.
+                        let keep_error = status_note.read().starts_with("削除できませんでした");
+                        if !keep_error {
+                            status_note.set(format!("deleted: {file_name}"));
+                        }
+                    }
+                }
             }
         }
         // Core `replace_thumbnail` completion (handlers.rs emits
@@ -815,7 +884,7 @@ fn open_hub_item(
         // snapshot with dirty=true, so the visible-but-unsaved
         // increment stays retryable at close (Task 7).
         error_dialog.set(Some(ErrorDialog {
-            title: "Error".to_string(),
+            title: "エラー".to_string(),
             content: "ハブへの変更を保存できませんでした".to_string(),
             details: error.clone(),
         }));
@@ -827,7 +896,7 @@ fn open_hub_item(
     // Launch.
     let Some(full_path) = full_path else {
         error_dialog.set(Some(ErrorDialog {
-            title: "Error".to_string(),
+            title: "エラー".to_string(),
             content: "再生できませんでした".to_string(),
             details: "inputDirs にこのアイテムのソースが見つかりませんでした。".to_string(),
         }));
@@ -1562,7 +1631,7 @@ pub fn App() -> Element {
                 .set("tag: no hub path recorded; change not saved".to_string());
         } else if let Err(error) = save_hub_object(&snapshot_for_tag_mutate, &updated) {
             error_dialog_for_tag_mutate.set(Some(ErrorDialog {
-                title: "Error".to_string(),
+                title: "エラー".to_string(),
                 content: "ハブへの変更を保存できませんでした".to_string(),
                 details: error.clone(),
             }));
@@ -1733,7 +1802,7 @@ pub fn App() -> Element {
                 .set("meta: no hub path recorded; change not saved".to_string());
         } else if let Err(error) = save_hub_object(&snapshot_for_meta_mutate, &updated) {
             error_dialog_for_meta_mutate.set(Some(ErrorDialog {
-                title: "Error".to_string(),
+                title: "エラー".to_string(),
                 content: "ハブへの変更を保存できませんでした".to_string(),
                 details: error.clone(),
             }));
@@ -1818,6 +1887,73 @@ pub fn App() -> Element {
     let on_apply_filter = EventHandler::new(move |person_id: String| {
         face_person_filter_for_apply.set(person_id);
         screen.set(Screen::Home);
+    });
+
+    // Open-hub handler shared by the header button and the no-hub
+    // empty states on the Home and Persons screens.
+    // The picker MUST run async (rfd spawns its own thread for
+    // AsyncFileDialog): the synchronous rfd dialog pumps a modal
+    // message loop on this UI thread while Dioxus holds its arena
+    // borrow for this click, so any queued tao thread-event (e.g. the
+    // render wake from screen.set below when switching Wizard ->
+    // Home) dispatches reentrantly and panics/crashes inside
+    // poll_vdom. Awaiting instead returns from the handler
+    // immediately; the dialog's modal loop lives on rfd's thread and
+    // the main loop keeps dispatching normally.
+    let state_for_open_hub = state.clone();
+    let sink_for_open_hub = sink.clone();
+    let assets_for_open_hub = assets.clone();
+    let snapshot_for_open_hub = snapshot.clone();
+    let on_open_hub = EventHandler::new(move |_: ()| {
+        if *hub_dialog_open.read() {
+            return;
+        }
+        hub_dialog_open.set(true);
+        screen.set(Screen::Home);
+        let state_for_open = state_for_open_hub.clone();
+        let sink_for_open = sink_for_open_hub.clone();
+        let assets_for_open = assets_for_open_hub.clone();
+        let snapshot_for_open = snapshot_for_open_hub.clone();
+        spawn(async move {
+            let dialog = rfd::AsyncFileDialog::new()
+                .add_filter("Video Hub", &["vha2"]);
+            let picked = dialog.pick_file().await;
+            hub_dialog_open.set(false);
+            if let Some(handle) = picked {
+                let path_string = handle.path().to_string_lossy().to_string();
+                // Flush-before-switch (core
+                // load_this_vha_file semantics): a dirty
+                // previous hub is saved first; on failure
+                // the helper emits exactly one dialog via
+                // the sink and the open is refused — the
+                // previous hub, its path, and dirty=true
+                // all stay intact for a retry.
+                if let Err(error) =
+                    crate::close_state::flush_previous_hub_before_open(
+                        &snapshot_for_open,
+                        &state_for_open,
+                        &sink_for_open,
+                    )
+                {
+                    status_note.set(format!(
+                        "hub open aborted: previous hub could not be saved: {error}"
+                    ));
+                } else if let Err(error) =
+                    vha_core::handlers::open_hub_with_feedback(
+                        &state_for_open,
+                        &sink_for_open,
+                        assets_for_open.as_ref(),
+                        vec![Value::String(path_string)],
+                    )
+                {
+                    // Core emits the error dialog itself on
+                    // failure (open_hub_with_feedback); the
+                    // shell only records the status note, so
+                    // no double dialog.
+                    status_note.set(format!("hub open failed: {error}"));
+                }
+            }
+        });
     });
 
     let screen_now = *screen.read();
@@ -1955,11 +2091,6 @@ pub fn App() -> Element {
     // no threading here: `open_hub_item` already reads it from
     // the settings Signal for the seek gating, Slice 12 Task 1.)
     let hover_scrub_on = crate::settings::get_tag_toggle(&settings_now, "hoverScrub", true);
-    let root_style = if dark_now {
-        "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #1e1e1e; color: #eeeeee;"
-    } else {
-        "font-family: sans-serif; padding: 12px; min-height: 100vh; box-sizing: border-box; background: #ffffff; color: #111111;"
-    };
 
     // Root shortcut dispatcher captures (Task 2; capture plumbing
     // extended in the fix wave): Signal handles are Copy, so these
@@ -2014,7 +2145,11 @@ pub fn App() -> Element {
     let mut root_mounted_for_dispatch = root_mounted;
 
     rsx! {
-        div { style: "{root_style}",
+        document::Style { "{APP_CSS}" }
+        div {
+            class: "app",
+            lang: "ja",
+            "data-theme": if dark_now { "dark" } else { "light" },
             tabindex: "0",
             autofocus: true,
             onmounted: move |e: MountedEvent| {
@@ -2250,80 +2385,20 @@ pub fn App() -> Element {
                     _ => {}
                 }
             },
-            header { style: "display: flex; align-items: center; gap: 12px; border-bottom: 1px solid #888; padding-bottom: 8px;",
-                span { style: "font-size: 20px; font-weight: bold;", "Video Hub App 3" }
+            header { class: "app-header",
+                span { class: "title-lg", "Video Hub App 3" }
                 button {
-                    onclick: move |_| {
-                        // The picker MUST run async (rfd spawns its own
-                        // thread for AsyncFileDialog): the synchronous
-                        // rfd dialog pumps a modal message loop on this
-                        // UI thread while Dioxus holds its arena borrow
-                        // for this click, so any queued tao thread-event
-                        // (e.g. the render wake from screen.set below
-                        // when switching Wizard -> Home) dispatches
-                        // reentrantly and panics/crashes inside
-                        // poll_vdom. Awaiting instead returns from the
-                        // handler immediately; the dialog's modal loop
-                        // lives on rfd's thread and the main loop keeps
-                        // dispatching normally.
-                        if *hub_dialog_open.read() {
-                            return;
-                        }
-                        hub_dialog_open.set(true);
-                        screen.set(Screen::Home);
-                        let state_for_open = state.clone();
-                        let sink_for_open = sink.clone();
-                        let assets_for_open = assets.clone();
-                        let snapshot_for_open = snapshot.clone();
-                        spawn(async move {
-                            let dialog = rfd::AsyncFileDialog::new()
-                                .add_filter("Video Hub", &["vha2"]);
-                            let picked = dialog.pick_file().await;
-                            hub_dialog_open.set(false);
-                            if let Some(handle) = picked {
-                                let path_string =
-                                    handle.path().to_string_lossy().to_string();
-                                // Flush-before-switch (core
-                                // load_this_vha_file semantics): a dirty
-                                // previous hub is saved first; on failure
-                                // the helper emits exactly one dialog via
-                                // the sink and the open is refused — the
-                                // previous hub, its path, and dirty=true
-                                // all stay intact for a retry.
-                                if let Err(error) =
-                                    crate::close_state::flush_previous_hub_before_open(
-                                        &snapshot_for_open,
-                                        &state_for_open,
-                                        &sink_for_open,
-                                    )
-                                {
-                                    status_note.set(format!(
-                                        "hub open aborted: previous hub could not be saved: {error}"
-                                    ));
-                                } else if let Err(error) =
-                                    vha_core::handlers::open_hub_with_feedback(
-                                        &state_for_open,
-                                        &sink_for_open,
-                                        assets_for_open.as_ref(),
-                                        vec![Value::String(path_string)],
-                                    )
-                                {
-                                    // Core emits the error dialog itself on
-                                    // failure (open_hub_with_feedback); the
-                                    // shell only records the status note, so
-                                    // no double dialog.
-                                    status_note.set(format!("hub open failed: {error}"));
-                                }
-                            }
-                        });
-                    },
+                    class: "btn btn-ghost",
+                    onclick: move |_| on_open_hub.call(()),
                     "ハブを開く"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Wizard),
                     "新規ハブ"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| {
                         // Entering Settings records the screen being
                         // left, so `toggleSettings` returns there.
@@ -2337,21 +2412,23 @@ pub fn App() -> Element {
                     "設定"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Persons),
                     "人物"
                 }
                 button {
+                    class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Statistics),
                     "統計"
                 }
             }
             if !progress_now.is_empty() || importing_now {
-                div { style: "display: flex; align-items: center; gap: 8px;",
-                    p { style: "color: #555; margin: 4px 0;", "{progress_now}" }
+                div { class: "toolbar-row",
+                    p { class: "meta", "{progress_now}" }
                     if importing_now {
                         button {
+                            class: "btn",
                             onclick: move |_| on_cancel.call(()),
-                            style: "padding: 4px 12px;",
                             "取り込みをキャンセル"
                         }
                     }
@@ -2359,13 +2436,13 @@ pub fn App() -> Element {
             }
             if let Some(err) = error_now.as_ref() {
                 div {
-                    style: "border: 1px solid #b00020; background: #fdecea; padding: 12px; margin-top: 12px;",
+                    class: "error-box",
                     h2 { "{err.title}" }
                     p { "{err.content}" }
                     p { "{err.details}" }
                     button {
                         onclick: move |_| error_dialog.set(None),
-                        "OK"
+                        "閉じる"
                     }
                 }
             }
@@ -2385,6 +2462,7 @@ pub fn App() -> Element {
                                 show_persons_sidebar,
                                 reduced_motion_on: *reduced_motion.read(),
                                 on_view_persons,
+                                on_open_hub,
                                 tag_union,
                                 tag_intersection,
                                 tag_exclusion,
@@ -2500,6 +2578,7 @@ pub fn App() -> Element {
                             sink: crate::persons::SharedSink(sink.clone()),
                             on_navigate_home,
                             on_apply_filter,
+                            on_open_hub,
                         }
                     },
                     Screen::Statistics => rsx! {

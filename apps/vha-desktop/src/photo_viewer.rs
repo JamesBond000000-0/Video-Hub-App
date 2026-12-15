@@ -115,9 +115,9 @@ pub fn PhotoViewer(
     let position_label = format!("{} / {}", position + 1, total);
     let open_external_disabled = photo_full_path(hub, position).is_none();
     let stage_style = if zoomed_now {
-        "flex: 1; min-height: 0; overflow: auto; background: #111;"
+        "overflow: auto;"
     } else {
-        "flex: 1; min-height: 0; overflow: hidden; background: #111;"
+        "overflow: hidden;"
     };
     let img_style = if zoomed_now {
         "max-width: none; max-height: none; width: auto; height: auto; \
@@ -136,12 +136,10 @@ pub fn PhotoViewer(
 
     rsx! {
         div {
-            style: "position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,0.85); \
-                    display: flex; align-items: center; justify-content: center;",
+            class: "photo-overlay",
             onclick: move |_| backdrop_close.set(None),
             div {
-                style: "width: min(1000px, 96vw); height: 92vh; display: flex; flex-direction: column; \
-                        background: #222; color: #eee; border: 1px solid #555;",
+                class: "photo-panel",
                 tabindex: "0",
                 autofocus: true,
                 "aria-label": "photo viewer",
@@ -169,8 +167,9 @@ pub fn PhotoViewer(
                     }
                 },
                 div {
-                    style: "display: flex; align-items: center; gap: 8px; padding: 8px; flex: none;",
+                    class: "photo-toolbar",
                     button {
+                        class: "btn btn-ghost",
                         "aria-label": "previous photo",
                         onclick: {
                             let mut open_prev = open;
@@ -190,6 +189,7 @@ pub fn PhotoViewer(
                         "← 前の写真"
                     }
                     button {
+                        class: "btn btn-ghost",
                         "aria-label": "next photo",
                         onclick: {
                             let mut open_next = open;
@@ -211,8 +211,9 @@ pub fn PhotoViewer(
                     span { "{file_name}" }
                     span { "{dimensions}" }
                     span { "{position_label}" }
-                    span { style: "flex: 1;" }
+                    span { class: "photo-spacer" }
                     button {
+                        class: "btn btn-ghost",
                         "aria-label": "open in default app",
                         disabled: open_external_disabled,
                         onclick: {
@@ -236,6 +237,7 @@ pub fn PhotoViewer(
                         "既定のアプリで開く"
                     }
                     button {
+                        class: "btn btn-ghost",
                         "aria-label": "close photo viewer",
                         onclick: move |e: MouseEvent| {
                             e.stop_propagation();
@@ -245,6 +247,7 @@ pub fn PhotoViewer(
                     }
                 }
                 div {
+                    class: "photo-stage",
                     style: "{stage_style}",
                     img {
                         src: "{src}",

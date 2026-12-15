@@ -26,7 +26,9 @@
 //! a transient guard.)
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -56,7 +58,7 @@ const TAG_PALETTE: [&str; 9] = [
 /// typed tag, Tab submits the typeahead suggestion): trims, rejects
 /// empty input silently, and — outside batch mode — rejects an
 /// exact-case duplicate of the displayed item's manual tags with the
-/// inline `already exists` note and NO callback. In batch mode the
+/// inline `既に存在します` note and NO callback. In batch mode the
 /// mutation targets every selected index and per-item duplicates are
 /// skipped silently by the App callback (`add_manual_tag` no-ops per
 /// item). A fired callback clears the input and the note.
@@ -86,7 +88,7 @@ fn submit_tag_input(
             return;
         }
     } else if displayed_manual_tags.iter().any(|existing| existing == tag) {
-        tag_note.set(Some((displayed_index, "already exists".to_string())));
+        tag_note.set(Some((displayed_index, "既に存在します".to_string())));
         return;
     }
     let indices = if batch_on {
@@ -347,6 +349,20 @@ pub(crate) fn set_stars(hub: &mut Value, image_index: usize, stars: f64) -> bool
     true
 }
 
+/// Flag `hub.images[image_index]` as deleted. The element stays in
+/// place with `deleted: true` (Angular's delete flow): `map_images`
+/// filters it out of the grid and core `hub::save` drops it from
+/// disk, so no index-based state (selection, anchor, context target,
+/// details item) ever shifts. Returns true when the target element
+/// existed.
+pub(crate) fn mark_deleted(hub: &mut Value, image_index: usize) -> bool {
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    image.insert("deleted".to_string(), Value::Bool(true));
+    true
+}
+
 /// Validate one year-input commit, mirroring Angular meta
 /// `validateYear` exactly: the parsed value is `NaN` for empty or
 /// unparseable text (⇒ `None`, the field is removed); a finite
@@ -519,6 +535,18 @@ pub(crate) fn star_button_lit(stars: f64, threshold: f64) -> bool {
 /// to 5.5.
 pub(crate) fn heart_toggle_stars(current: f64) -> f64 {
     if current == 5.5 {
+        0.5
+    } else {
+        5.5
+    }
+}
+
+/// Bulk favorite toggle (spec Bulk semantics): when every target is
+/// already favorite, turn the whole group off (0.5); otherwise turn
+/// it all on (5.5). One shared value for every target so a mixed
+/// selection always converges instead of flipping per item.
+fn favorite_next(all_favorite: bool) -> f64 {
+    if all_favorite {
         0.5
     } else {
         5.5
@@ -881,6 +909,202 @@ fn toggle_index_selection(
     }
 }
 
+/// Tri-state of one tag across a multi-selection's per-item manual
+/// tags (parallel slices): present in every item -> Checked, in some
+/// -> Mixed, in none -> Unchecked. An empty selection reads
+/// Unchecked (nothing is tagged). Drives the context menu's tag
+/// chips and their click semantics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TagState {
+    Checked,
+    Mixed,
+    Unchecked,
+}
+
+fn tag_state(per_item_tags: &[Vec<String>], tag: &str) -> TagState {
+    if per_item_tags.is_empty() {
+        return TagState::Unchecked;
+    }
+    let tagged = per_item_tags
+        .iter()
+        .filter(|tags| tags.iter().any(|existing| existing == tag))
+        .count();
+    if tagged == per_item_tags.len() {
+        TagState::Checked
+    } else if tagged > 0 {
+        TagState::Mixed
+    } else {
+        TagState::Unchecked
+    }
+}
+
+/// Selected hub indices (parallel to `per_item_tags`) that already
+/// carry `tag`: a Checked chip removes the tag from exactly these
+/// items, never from the ones that lack it.
+fn indices_with_tag(indices: &[usize], per_item_tags: &[Vec<String>], tag: &str) -> Vec<usize> {
+    indices
+        .iter()
+        .zip(per_item_tags)
+        .filter(|(_, tags)| tags.iter().any(|existing| existing == tag))
+        .map(|(index, _)| *index)
+        .collect()
+}
+
+/// Hub indices of an inclusive Shift+click range, in display order:
+/// `visible` is the grid's current display order (hub indices) and
+/// `anchor`/`target` are positions in that list. Both ends are
+/// included; a reversed gesture (target before anchor) returns the
+/// same items in ascending display order. An anchor (or target) that
+/// is not a position in `visible` yields no range.
+fn range_indices(anchor: usize, target: usize, visible: &[usize]) -> Vec<usize> {
+    if anchor >= visible.len() || target >= visible.len() {
+        return Vec::new();
+    }
+    let (start, end) = if anchor <= target {
+        (anchor, target)
+    } else {
+        (target, anchor)
+    };
+    visible[start..=end].to_vec()
+}
+
+/// Hub indices a context-menu action applies to: the whole selection
+/// when the clicked item is part of it, otherwise the clicked item
+/// alone (the menu always opens on a selected item, so the fallback is
+/// a guard, not the normal path). Sorted so per-index mutations run in
+/// a stable hub order regardless of the selection set's iteration.
+fn menu_targets(target: usize, selection: &std::collections::HashSet<usize>) -> Vec<usize> {
+    if !selection.contains(&target) {
+        return vec![target];
+    }
+    let mut targets: Vec<usize> = selection.iter().copied().collect();
+    targets.sort_unstable();
+    targets
+}
+
+/// How many of the menu's target indices the current filter hides
+/// (targets absent from the visible display order). The delete
+/// confirmation warns with this count so selected-but-hidden items
+/// are never trashed silently.
+fn hidden_target_count(targets: &[usize], visible: &[usize]) -> usize {
+    targets
+        .iter()
+        .filter(|index| !visible.contains(index))
+        .count()
+}
+
+/// Conservative context-menu box, matching `.context-menu`'s
+/// max-width/max-height: the clamp reserves exactly this much room.
+const MENU_W: f64 = 300.0;
+const MENU_H: f64 = 420.0;
+
+/// Clamp a context-menu origin into the viewport so the whole menu
+/// box stays on screen: near the right/bottom edges the menu flips
+/// left/up, and a window smaller than the menu pins the origin at 0
+/// (never negative). Pure: the handlers pass the pointer (or focused
+/// row) coordinates plus the measured viewport size.
+fn clamp_menu_pos(x: f64, y: f64, win_w: f64, win_h: f64) -> (f64, f64) {
+    (
+        x.clamp(0.0, (win_w - MENU_W).max(0.0)),
+        y.clamp(0.0, (win_h - MENU_H).max(0.0)),
+    )
+}
+
+/// What the open context menu targets: the hub index of the clicked
+/// (or keyboard-focused) item, the clamped viewport origin, and
+/// whether it was opened from the keyboard (Shift+F10 / Menu key).
+/// The shell only positions; the menu actions in later tasks read
+/// the index.
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // index/from_keyboard are consumed by later menu actions
+struct ContextTarget {
+    index: usize,
+    x: f64,
+    y: f64,
+    from_keyboard: bool,
+}
+
+/// JSON pair (`[f64, f64]`) out of an eval result, e.g. a viewport
+/// size or element origin; malformed results yield `None`.
+fn eval_pair(value: &Value) -> Option<(f64, f64)> {
+    let pair = value.as_array()?;
+    Some((
+        pair.first()?.as_f64()?,
+        pair.get(1)?.as_f64()?,
+    ))
+}
+
+/// Viewport size in CSS pixels (the coordinate space pointer events
+/// use), read from the webview. A failed eval falls back to a
+/// conservative desktop size so the menu still opens on screen.
+async fn viewport_size() -> (f64, f64) {
+    if let Ok(value) = document::eval("return [window.innerWidth, window.innerHeight];").await {
+        if let Some(size) = eval_pair(&value) {
+            return size;
+        }
+    }
+    (1280.0, 800.0)
+}
+
+/// Origin for a keyboard-opened menu: the focused row's top-left
+/// corner in the viewport, nudged down so the menu clears the row
+/// edge. No focused element or a failed eval yields (0, 0) - the
+/// clamp still keeps the menu on screen.
+async fn focused_row_origin() -> (f64, f64) {
+    let script = "const el = document.activeElement; \
+                  if (!el) return [0, 0]; \
+                  const r = el.getBoundingClientRect(); \
+                  return [r.left, r.top + 8];";
+    if let Ok(value) = document::eval(script).await {
+        if let Some(origin) = eval_pair(&value) {
+            return origin;
+        }
+    }
+    (0.0, 0.0)
+}
+
+/// Clamped origin for an open: pointer client coordinates when
+/// given, else the focused row's origin (keyboard route).
+async fn clamped_menu_origin(pointer: Option<(f64, f64)>) -> (f64, f64) {
+    let (win_w, win_h) = viewport_size().await;
+    let (x, y) = match pointer {
+        Some(point) => point,
+        None => focused_row_origin().await,
+    };
+    clamp_menu_pos(x, y, win_w, win_h)
+}
+
+/// Open the context menu on one hub index: replace the selection
+/// with the item when it is not already a member (the menu acts on
+/// the whole selection otherwise), point the details/per-item target
+/// at it, and store the clamped origin. Shared by the pointer
+/// (right-click) and keyboard (Shift+F10 / Menu key) routes.
+fn open_context_target(
+    mut context_menu: Signal<Option<ContextTarget>>,
+    mut tag_selection: Signal<std::collections::HashSet<usize>>,
+    mut selected_hash: Signal<Option<String>>,
+    index: usize,
+    hash: String,
+    x: f64,
+    y: f64,
+    from_keyboard: bool,
+) {
+    {
+        let mut selection = tag_selection.write();
+        if !selection.contains(&index) {
+            selection.clear();
+            selection.insert(index);
+        }
+    }
+    selected_hash.set(Some(hash));
+    context_menu.set(Some(ContextTarget {
+        index,
+        x,
+        y,
+        from_keyboard,
+    }));
+}
+
 /// Tag-filter predicate for one grid item (Phase 3 Slice 3, Task 4):
 /// exact-token membership over the item's DISPLAY chips, i.e.
 /// [`display_tags`] gated by the three source toggles
@@ -998,16 +1222,71 @@ fn seed_from_time() -> u64 {
 /// partialPath + fileName, joined through core `hub::video_path`
 /// (traversal-safe). `None` when the source is unknown.
 pub fn full_path_for(hub_object: &Value, item: &GridItem) -> Option<PathBuf> {
-    let base = hub_object
-        .get("inputDirs")?
-        .get(item.input_source.to_string().as_str())?
-        .get("path")?
-        .as_str()?;
+    let base = source_root_for(hub_object, item)?;
     Some(vha_core::hub::video_path(
         Path::new(base),
         &item.partial_path,
         &item.file_name,
     ))
+}
+
+/// Source root of an item's input directory
+/// (`inputDirs[inputSource].path`): the base every media path is
+/// joined onto. `None` when the hub has no entry for the source.
+fn source_root_for<'a>(hub_object: &'a Value, item: &GridItem) -> Option<&'a str> {
+    hub_object
+        .get("inputDirs")?
+        .get(item.input_source.to_string().as_str())?
+        .get("path")?
+        .as_str()
+}
+
+/// Reveal a file in the OS file manager (the context menu's
+/// エクスプローラーで表示): Windows selects the file in Explorer,
+/// macOS reveals it in Finder, other platforms open its folder.
+/// Best effort - a failed spawn has no UI surface here.
+fn reveal_in_file_manager(path: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // `/select,"<path>"` must reach Explorer as one raw argument:
+        // the default arg quoting would wrap the leading `/select,`
+        // too and Explorer would treat the whole thing as a path.
+        let _ = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let folder = path.parent().unwrap_or(path);
+        let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+    }
+}
+
+/// Focus the details-pane rename editor for one item (the context
+/// menu's 名前を変更… action). The pane's input id is
+/// `rename-pane-{index}` while Details rows use
+/// `rename-row-{index}`, so the menu focuses the pane editor even
+/// when the same item is also mounted as a row. A few animation
+/// frames of retry cover the pane not having rendered the item yet.
+async fn focus_pane_rename(index: usize) {
+    let script = format!(
+        "const id = 'rename-pane-{index}'; \
+         const tick = (tries) => {{ \
+           const el = document.getElementById(id); \
+           if (el) {{ el.focus(); return; }} \
+           if (tries < 10) requestAnimationFrame(() => tick(tries + 1)); \
+         }}; \
+         tick(0);"
+    );
+    let _ = document::eval(&script).await;
 }
 
 /// Format a duration in seconds as `m:ss` or `h:mm:ss`.
@@ -1106,7 +1385,15 @@ pub fn visible_range(
 
 const TILE_W: f64 = 240.0;
 const GRID_COLUMNS: usize = 4;
-const GRID_ROW_H: usize = 195;
+/// Tile-grid virtualizer row (px). Whole pixels only: the spacer is
+/// `rows * GRID_ROW_H` and the window top is `first * GRID_ROW_H`, so
+/// this must equal the rendered row pitch exactly. The tile content
+/// is 135 (image) + ~16.6 (caption line at fs-sm) + 4 (caption
+/// margin) + 2*4 (tile padding, sp-2) + 2*1 (border) = 165.6 CSS at
+/// 125% DPI; 168 is the smallest multiple of 8 that contains it, and
+/// the grid style pins `grid-auto-rows` to this constant so the row
+/// pitch never follows the fractional text metric (Task 11 rescale).
+const GRID_ROW_H: usize = 168;
 const VISIBLE_ROWS: usize = 5;
 const FILM_ROW_H: usize = 185;
 /// Files rows are single text lines: Angular's `.element-container`
@@ -1421,12 +1708,12 @@ fn TagFilterRow(
                         rsx! {
                             span {
                                 key: "{token_name}",
-                                style: "display: inline-flex; align-items: center; gap: 2px; background: #e8e8e8; border: 1px solid #999; border-radius: 10px; padding: 2px 8px; font-size: 12px;",
+                                class: "filter-chip",
                                 "{token_name}"
                                 button {
                                     title: "フィルターを削除",
                                     "aria-label": "{remove_aria}",
-                                    style: "background: transparent; border: none; cursor: pointer; padding: 0 2px; font-size: 12px;",
+                                    class: "btn",
                                     onclick: move |_| {
                                         remove_set.write().retain(|existing| existing != &token_name);
                                     },
@@ -1442,7 +1729,7 @@ fn TagFilterRow(
                         button {
                             title: "このフィルターをすべてクリア",
                             "aria-label": "{clear_aria}",
-                            style: "padding: 2px 8px; font-size: 12px;",
+                            class: "btn",
                             onclick: move |_| clear_set.set(Vec::new()),
                             "クリア"
                         }
@@ -1482,7 +1769,7 @@ fn TagFilterRow(
                                     _ => {}
                                 }
                             },
-                            style: "flex: 1; max-width: 240px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -1541,8 +1828,8 @@ fn FolderTile(
                     first_row.set(0);
                 }
             },
-            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
-            div { style: "position: relative; width: 232px; height: 135px; background: #111;",
+            class: "tile",
+            div { style: "position: relative; width: 232px; height: 135px; background: var(--media-bg);",
                 match mode {
                     ViewMode::Thumbnail => {
                         if folder.count == 1 {
@@ -1606,26 +1893,26 @@ fn FolderTile(
                     // changes.
                     ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full | ViewMode::Details
                     | ViewMode::Details2 => rsx! {
-                        div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: #ffffff;",
+                        div { style: "height: 135px; display: flex; align-items: center; justify-content: center; color: white;",
                             "{folder.name}"
                         }
                     },
                 }
                 if mode == ViewMode::Thumbnail {
-                    span { style: "position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,0.65); color: #ffffff; padding: 2px 6px; border-radius: 10px; font-size: 12px;", "{count_badge}" }
+                    span { style: "position: absolute; top: 6px; right: 6px; background: rgba(0,0,0,0.65); color: white; padding: 2px 6px; border-radius: 10px; font-size: 12px;", "{count_badge}" }
                 }
             }
             match mode {
                 ViewMode::Thumbnail => rsx! {
-                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
-                    p { style: "margin: 2px 0 0 0; font-size: 11px;", "{duration_badge} · {size_badge}" }
+                    p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{folder.name}" }
+                    p { class: "meta", style: "margin: 2px 0 0 0; font-size: var(--fs-xs);", "{duration_badge} · {size_badge}" }
                 },
                 ViewMode::Clips => rsx! {
-                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{clips_title}" }
+                    p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{clips_title}" }
                 },
                 ViewMode::Filmstrip | ViewMode::Files | ViewMode::Full | ViewMode::Details
                 | ViewMode::Details2 => rsx! {
-                    p { style: "margin: 4px 0 0 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{folder.name}" }
+                    p { class: "tile-caption", style: "margin: 4px 0 0 0;", "{folder.name}" }
                 },
             }
         }
@@ -1667,11 +1954,11 @@ fn UpTile(
                     first_row.set(0);
                 }
             },
-            style: "border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer;",
-            div { style: "height: 135px; display: flex; align-items: center; justify-content: center; background: #e8e8e8;",
-                span { style: "font-size: 48px;", "⌃" }
+            class: "tile",
+            div { style: "height: 135px; display: flex; align-items: center; justify-content: center; background: var(--surface-2);",
+                span { class: "up-glyph", "⌃" }
             }
-            p { style: "margin: 4px 0 0 0; font-size: 12px; text-align: center;", ".." }
+            p { class: "tile-caption", style: "margin: 4px 0 0 0; text-align: center;", ".." }
         }
     }
 }
@@ -1720,12 +2007,13 @@ fn FolderFilesRow(
                     first_row.set(0);
                 }
             },
-            style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:baseline; gap:8px; overflow:hidden; white-space:nowrap; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
+            class: "tile",
+            style: format!("display:flex; align-items:baseline; gap:var(--sp-4); overflow:hidden; white-space:nowrap; font-size:var(--fs-sm); width:100%; height:{FILES_ROW_H}px;"),
             span { style: "flex: none;", "▸" }
-            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{count_label}" }
-            span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;", "{folder.name}" }
-            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{size_label}" }
-            span { style: "flex: none; font-family: monospace; font-size: 10px;", "{duration_label}" }
+            span { class: "meta-mono", style: "flex: none;", "{count_label}" }
+            span { class: "tile-caption", style: "flex: 1; min-width: 0;", "{folder.name}" }
+            span { class: "meta-mono", style: "flex: none;", "{size_label}" }
+            span { class: "meta-mono", style: "flex: none;", "{duration_label}" }
         }
     }
 }
@@ -1764,7 +2052,8 @@ fn UpFilesRow(
                     first_row.set(0);
                 }
             },
-            style: format!("border:1px solid #ccc; padding:4px; box-sizing:border-box; cursor:pointer; display:flex; align-items:center; font-size:12px; width:100%; height:{FILES_ROW_H}px;"),
+            class: "tile",
+            style: format!("display:flex; align-items:center; font-size:var(--fs-sm); width:100%; height:{FILES_ROW_H}px;"),
             span { "⌃" }
         }
     }
@@ -1951,6 +2240,15 @@ fn MetaEditor(
                     div { style: "margin-bottom: 4px;",
                         input {
                             key: "rename-{rename_index}",
+                            // Pane vs row ids: the context menu's
+                            // 名前を変更… focuses the pane editor
+                            // (`focus_pane_rename`) even when the same
+                            // item is also mounted as a Details row.
+                            id: if compact {
+                                format!("rename-row-{rename_index}")
+                            } else {
+                                format!("rename-pane-{rename_index}")
+                            },
                             "aria-label": "名前を変更",
                             title: "Enter: ファイル名を変更 / Esc・フォーカス外し: キャンセル",
                             r#type: "text",
@@ -2006,7 +2304,7 @@ fn MetaEditor(
                             style: "width: 100%; box-sizing: border-box; padding: 4px; font-weight: bold;",
                         }
                         if !rename_error_text.is_empty() {
-                            div { style: "color: #b00020; font-size: 12px; margin-top: 2px;", "{rename_error_text}" }
+                            div { class: "meta text-danger", style: "margin-top: 2px;", "{rename_error_text}" }
                         }
                     }
                 }
@@ -2124,20 +2422,19 @@ fn MetaEditor(
                             {
                                 let lit = star_button_lit(stars_current, threshold);
                                 let glyph = if lit { "★" } else { "☆" };
+                                let star_class = if lit { "star is-lit" } else { "star" };
                                 let click_value = button_value;
                                 let click_current = stars_current;
                                 let click_index = stars_index;
                                 let mutate = stars_meta;
-                                // Contrast (UI review HIGH, 1.4.11): lit #8a6d00
-                                // = 4.92:1 and unlit #767676 = 4.54:1 on white;
-                                // the old #e6a817 (2.1:1) / #999 (2.85:1) failed.
-                                let button_style = if lit { "background: transparent; border: none; cursor: pointer; color: #8a6d00; font-size: 16px; padding: 0 2px;" } else { "background: transparent; border: none; cursor: pointer; color: #767676; font-size: 16px; padding: 0 2px;" };
+                                // Lit/unlit colors are the --star / --text-muted
+                                // tokens (contrast-checked by the token gate).
                                 rsx! {
                                     button {
                                         key: "star-{click_value}",
                                         title: "{click_value}",
                                         "aria-label": "スター {click_value}",
-                                        style: "{button_style}",
+                                        class: "icon-btn {star_class}",
                                         onclick: move |e: MouseEvent| {
                                             e.stop_propagation();
                                             mutate.call(MetaMutation::SetStars {
@@ -2154,12 +2451,13 @@ fn MetaEditor(
                                 }
                             }
                         }
-                        span { style: "font-size: 12px; margin-left: 4px;", "{stars_text}" }
+                        span { class: "meta", style: "margin-left: 4px;", "{stars_text}" }
                     }
                 }
             }
             if !chips.is_empty() {
                 div {
+                    class: "tray",
                     style: "margin-top: 4px;",
                     strong { "タグ: " }
                     for chip in chips {
@@ -2194,7 +2492,10 @@ fn MetaEditor(
                                 span {
                                     key: "{chip_name}",
                                     title: "{chip_title}",
-                                    style: format!("display: inline-flex; align-items: center; gap: 2px; background: {chip_bg}; color: {chip_fg}; border-radius: 10px; padding: 2px 8px; margin: 2px 4px 2px 0; cursor: pointer; font-size: 12px;"),
+                                    class: "chip-tag",
+                                    // Data-driven tag colors stay inline; shape
+                                    // and typography come from `.chip-tag`.
+                                    style: format!("background: {chip_bg}; color: {chip_fg};"),
                                     onclick: move |e: MouseEvent| {
                                         e.stop_propagation();
                                         let modifiers = e.modifiers();
@@ -2248,7 +2549,7 @@ fn MetaEditor(
                                     if removable {
                                         button {
                                             title: "タグを削除",
-                                            style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                            class: "btn btn-ghost",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 chip_mutate_remove.call(TagMutation::RemoveTag {
@@ -2262,7 +2563,7 @@ fn MetaEditor(
                                     if is_manual {
                                         button {
                                             title: "タグ色を変更",
-                                            style: "background: transparent; border: none; cursor: pointer; color: inherit; padding: 0 2px; font-size: 12px;",
+                                            class: "btn btn-ghost",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 let point = e.client_coordinates();
@@ -2339,20 +2640,15 @@ fn MetaEditor(
                                             _ => {}
                                         }
                                     },
-                                    style: "flex: 1; max-width: 200px; padding: 4px;",
+                                    class: "field",
+                                    style: "flex: 1; max-width: 200px;",
                                 }
                                 if has_suggestion {
-                                    span {
-                                        style: "color: #666; font-size: 12px;",
-                                        "{suggestion_text}"
-                                    }
+                                    span { class: "meta", "{suggestion_text}" }
                                 }
                             }
                             if !note_text.is_empty() {
-                                div {
-                                    style: "color: #b00020; font-size: 12px; margin-top: 2px;",
-                                    "{note_text}"
-                                }
+                                div { class: "meta text-danger", "{note_text}" }
                             }
                         }
                     }
@@ -2480,6 +2776,9 @@ pub fn HomeView(
     reduced_motion_on: bool,
     /// Sidebar "view all" (すべて表示): navigate to the Persons screen.
     on_view_persons: EventHandler<()>,
+    /// Open the hub file picker (the same handler as the header's
+    /// 「ハブを開く」 button); used by the no-hub empty state.
+    on_open_hub: EventHandler<()>,
     // Tag props (Phase 3 Slice 3): the editor (Task 3) and the
     // filter/batch UI (Task 4) consume these Signals, callbacks,
     // and toggle bools. The blurbs below pin each prop's meaning.
@@ -2706,6 +3005,26 @@ pub fn HomeView(
     let mut query = search_query;
     let mut view_mode = view_mode;
     let mut selected_hash = use_signal(|| None::<String>);
+    // Last plain/Ctrl-clicked hub index: the anchor a Shift+click
+    // range extends from. Kept as a hub index (stable across
+    // sort/filter changes); the range resolves its display position.
+    let selection_anchor = use_signal(|| None::<usize>);
+    // In-app context menu (right-click / Shift+F10 / Menu key on a
+    // grid tile or row): the target item index, the clamped viewport
+    // origin and the keyboard-open flag; None = closed.
+    let context_menu = use_signal(|| None::<ContextTarget>);
+    // Delete confirmation (Task 6): the target hub indices while the
+    // small modal is open; confirming trashes each item through core
+    // one call at a time. The `file-deleted` event bridge arm in
+    // app.rs marks the hub element deleted and saves.
+    let delete_confirm = use_signal(|| None::<Vec<usize>>);
+    // Launch-provided sink context (same as the photo viewer/settings
+    // children read): the delete confirm calls core
+    // `delete_media_file` directly with it.
+    let sink = use_context::<Arc<dyn vha_core::EventSink>>();
+    // Draft for the context menu's add-tag input (Task 4): Enter
+    // submits it to the whole selection and clears it.
+    let menu_tag_draft = use_signal(String::new);
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from
     // element-relative mouse coordinates over the fixed-width tile.
@@ -2784,7 +3103,14 @@ pub fn HomeView(
 
     let Some(hub_object) = hub_object else {
         return rsx! {
-            p { "no hub loaded yet — use 「ハブを開く」 to open a .vha2 hub" }
+            div { class: "toolbar-row",
+                p { "ハブが開かれていません。「ハブを開く」から .vha2 ハブを開いてください。" }
+                button {
+                    class: "btn",
+                    onclick: move |_| on_open_hub.call(()),
+                    "ハブを開く"
+                }
+            }
         };
     };
 
@@ -3043,6 +3369,20 @@ pub fn HomeView(
     // selection (navigation-only, never batch/open targets). When
     // folders are off this is every filtered item, as before.
     let filtered_indices: Vec<usize> = row_file_indices(&rows);
+    // Delete confirmation data (Task 6): the target indices while the
+    // modal is open, how many of them the current filter hides (the
+    // warning line), and the file name for a single-target delete.
+    let delete_now = delete_confirm.read().clone();
+    let delete_hidden = delete_now
+        .as_ref()
+        .map(|targets| hidden_target_count(targets, &filtered_indices))
+        .unwrap_or(0);
+    let delete_single_name = delete_now
+        .as_ref()
+        .filter(|targets| targets.len() == 1)
+        .and_then(|targets| items.iter().find(|item| item.index == targets[0]))
+        .map(|item| item.file_name.clone())
+        .unwrap_or_default();
     let selected = selected_hash
         .read()
         .as_ref()
@@ -3105,14 +3445,81 @@ pub fn HomeView(
         .collect();
     let tag_suggestion = manual_tag_suggestion(&all_manual_tags, tag_input_now.trim());
     let batch_on = *batch_mode.read();
+    let selection_set: std::collections::HashSet<usize> = tag_selection.read().clone();
     let selection_indices: Vec<usize> = {
-        let mut indices: Vec<usize> = tag_selection.read().iter().copied().collect();
+        let mut indices: Vec<usize> = selection_set.iter().copied().collect();
         indices.sort_unstable();
         indices
     };
     let picker_now = picker_tag.read().clone();
     let picker_pos_now = *picker_pos.read();
     let selected_count = selection_indices.len();
+    // Context-menu shell state: `context_now` is the open target (None
+    // = closed) and the header names how many items the menu acts on
+    // (the right-clicked item is always in the selection, so 1 is the
+    // floor).
+    let context_now = *context_menu.read();
+    // Hub indices the menu acts on (Task 5): the whole selection when
+    // the opened item is part of it, otherwise just that item. The
+    // header count and every bulk action resolve through this list.
+    let context_targets: Vec<usize> = context_now
+        .map(|target| menu_targets(target.index, &selection_set))
+        .unwrap_or_default();
+    // The menu's target item, re-derived from the current hub object
+    // every render so its star/heart state reflects a just-applied
+    // mutation immediately.
+    let context_item = context_now.and_then(|target| {
+        items
+            .iter()
+            .find(|item| item.index == target.index)
+            .cloned()
+    });
+    // A group is "favorite" only when every target is (mixed ⇒ the
+    // toggle turns all on); the check mark and the next value share it.
+    let menu_all_favorite = !context_targets.is_empty()
+        && context_targets.iter().all(|index| {
+            items
+                .iter()
+                .find(|item| item.index == *index)
+                .is_some_and(file_row_is_favorite)
+        });
+    let context_count = context_targets.len().max(1);
+    // Tag section data (Task 4) is menu-only: computed while the
+    // context menu is open, never for a closed menu (a select-all on a
+    // large hub would otherwise rescan the whole hub every render).
+    // One pass over `items` keeps the selected rows in hub order,
+    // paired with their manual tags, and the sorted union feeds the
+    // tri-state chips. Recomputed per render while open, so a
+    // just-applied mutation updates the marks immediately.
+    let (selection_tag_indices, selection_tags, menu_tags) = if context_now.is_some() {
+        let selection_tag_rows: Vec<(usize, Vec<String>)> = items
+            .iter()
+            .filter(|item| selection_set.contains(&item.index))
+            .map(|item| (item.index, item.tags.clone()))
+            .collect();
+        let indices: Vec<usize> = selection_tag_rows.iter().map(|(index, _)| *index).collect();
+        // Move the tags out of the rows instead of cloning them again.
+        let per_item_tags: Vec<Vec<String>> = selection_tag_rows
+            .into_iter()
+            .map(|(_, tags)| tags)
+            .collect();
+        let mut union: Vec<String> = Vec::new();
+        for tags in &per_item_tags {
+            for tag in tags {
+                if !union.contains(tag) {
+                    union.push(tag.clone());
+                }
+            }
+        }
+        union.sort();
+        (indices, per_item_tags, union)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+    // Draft for the menu's add-tag input; Enter submits to every
+    // selected index and clears it.
+    let mut menu_tag_draft_signal = menu_tag_draft;
+    let menu_tag_draft_now = menu_tag_draft.read().clone();
     // Handler-specific copies for the toolbar batch toggle (exit
     // clears mode + selection in that one gesture).
     let mut batch_mode_button = batch_mode;
@@ -3316,6 +3723,18 @@ pub fn HomeView(
     let first = if is_full { start } else { first };
     let total_rows = total.div_ceil(columns.max(1));
     let visible: Vec<GridRow> = rows.get(start..end).map(|s| s.to_vec()).unwrap_or_default();
+    // Display-ordered hub indices (File rows only, in the grid's
+    // current sort/filter order): the Shift+click range spans this
+    // order, not raw hub indices. Shared into every tile handler by
+    // Arc so a click can slice it without cloning the whole list.
+    let display_indices: Arc<Vec<usize>> = Arc::new(
+        rows.iter()
+            .filter_map(|row| match row {
+                GridRow::File(item) => Some(item.index),
+                GridRow::Folder(_) | GridRow::Up { .. } => None,
+            })
+            .collect(),
+    );
     let view_height = if is_full {
         FULL_VIEWPORT_H as usize
     } else {
@@ -3333,13 +3752,13 @@ pub fn HomeView(
 
     rsx! {
         div { style: "width: 100%;",
-            div { style: "display: flex; gap: 8px; align-items: center; margin-bottom: 8px;",
+            div { class: "toolbar-row", style: "margin-bottom: 8px;",
                 input {
                     r#type: "text",
                     placeholder: "検索 (名前・ファイル名・パス)",
                     value: "{query_now}",
                     oninput: move |e: FormEvent| query.set(e.value()),
-                    style: "flex: 1; max-width: 420px; padding: 6px;",
+                    class: "field search-input",
                 }
                 if !person_filter_now.is_empty() {
                     // Clear affordance in the toolbar, shown whenever
@@ -3349,13 +3768,14 @@ pub fn HomeView(
                     button {
                         title: "人物フィルターをクリア",
                         onclick: move |_| person_filter.set(String::new()),
+                        class: "btn",
                         "人物フィルターをクリア: {person_filter_label} ✕"
                     }
                 }
                 // Filtered count (pre-sort; Angular countPipe).
                 // The regex compile-error note renders at the
                 // regex input in the filters panel below.
-                span { style: "font-size: 12px;", "{filtered_count} items" }
+                span { class: "meta", "{filtered_count} items" }
                 // Inactive branches spell out `font-weight: normal`
                 // (never ""): the interpreter's style setter
                 // restores omitted inline properties, so an empty
@@ -3363,26 +3783,31 @@ pub fn HomeView(
                 // forever (fix wave, P2 bold evidence).
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Thumbnail),
+                    class: "btn",
                     style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "font-weight: normal;" },
                     "サムネイル"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Filmstrip),
+                    class: "btn",
                     style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "font-weight: normal;" },
                     "フィルムストリップ"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Clips),
+                    class: "btn",
                     style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "font-weight: normal;" },
                     "クリップ"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Files),
+                    class: "btn",
                     style: if mode == ViewMode::Files { "font-weight: bold;" } else { "font-weight: normal;" },
                     "テキスト表示"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Full),
+                    class: "btn",
                     style: if mode == ViewMode::Full { "font-weight: bold;" } else { "font-weight: normal;" },
                     "全画面"
                 }
@@ -3393,17 +3818,20 @@ pub fn HomeView(
                 // every other mode button above (slice-6 lesson).
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details),
+                    class: "btn",
                     style: if mode == ViewMode::Details { "font-weight: bold;" } else { "font-weight: normal;" },
                     "詳細表示"
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details2),
+                    class: "btn",
                     style: if mode == ViewMode::Details2 { "font-weight: bold;" } else { "font-weight: normal;" },
                     "詳細表示（2列）"
                 }
                 button {
                     "aria-label": "batchModeButton",
                     title: "バッチモード: ONの間はグリッドクリックで選択し、チップ/入力が選択中のアイテムに適用されます",
+                    class: "btn",
                     style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !batch_button_on;
@@ -3417,6 +3845,7 @@ pub fn HomeView(
                 button {
                     "aria-label": "showFolders",
                     title: "フォルダ表示の切り替え (サムネイル・テキスト・クリップ表示でのみ適用)",
+                    class: "btn",
                     style: if show_folders_button_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !show_folders_button_on;
@@ -3442,7 +3871,7 @@ pub fn HomeView(
                 || exclusion_on
                 || batch_on
             {
-                div { style: "margin-bottom: 8px;",
+                div { class: "toolbar",
                     TagFilterRow {
                         key: "tagUnion",
                         label: "タグ検索(OR)",
@@ -3477,24 +3906,24 @@ pub fn HomeView(
                             let mut clear_selection = tag_selection;
                             rsx! {
                                 div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
-                                    span { style: "font-weight: bold;", "{selected_count} selected" }
+                                    span { style: "font-weight: bold;", "{selected_count} 件選択中" }
                                     button {
                                         "aria-label": "select all visible",
                                         title: "表示中のフィルターに一致するすべてのアイテムを選択",
-                                        style: "padding: 4px 12px;",
+                                        class: "btn",
                                         onclick: move |_| {
                                             select_all_selection.set(
                                                 select_all_indices.iter().copied().collect(),
                                             );
                                         },
-                                        "Select all visible"
+                                        "表示中をすべて選択"
                                     }
                                     button {
                                         "aria-label": "clear batch selection",
                                         title: "選択をクリア (バッチモードは継続)",
-                                        style: "padding: 4px 12px;",
+                                        class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
-                                        "Clear"
+                                        "クリア"
                                     }
                                 }
                             }
@@ -3509,7 +3938,7 @@ pub fn HomeView(
             // duplicate / hide-offline checkboxes always render
             // (controlled by their settings toggles via
             // `on_query_toggle`).
-            div { style: "margin-bottom: 8px; border: 1px solid #999; padding: 8px; box-sizing: border-box; text-align: left;",
+            div { class: "filter-panel",
                 if sort_order_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 6px;",
                         label {
@@ -3544,7 +3973,7 @@ pub fn HomeView(
                             placeholder: "Magic検索 (パス・ファイル名・タグ・人物名)",
                             value: "{magic_now_text}",
                             oninput: move |e: FormEvent| magic_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -3557,10 +3986,10 @@ pub fn HomeView(
                             placeholder: "正規表現 (ファイル名)",
                             value: "{regex_now_text}",
                             oninput: move |e: FormEvent| regex_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                         if regex_is_error {
-                            span { style: "font-size: 12px; color: #b00020;", "regex error: invalid pattern" }
+                            span { class: "meta text-danger", "regex error: invalid pattern" }
                         }
                     }
                 }
@@ -3573,7 +4002,7 @@ pub fn HomeView(
                             placeholder: "あいまい検索 (3文字以上)",
                             value: "{fuzzy_now_text}",
                             oninput: move |e: FormEvent| fuzzy_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -3586,7 +4015,7 @@ pub fn HomeView(
                             placeholder: "前方一致 (名前の単語)",
                             value: "{starts_with_now_text}",
                             oninput: move |e: FormEvent| starts_with_input.set(e.value()),
-                            style: "flex: 1; max-width: 420px; padding: 4px;",
+                            class: "field search-input",
                         }
                     }
                 }
@@ -3702,7 +4131,7 @@ pub fn HomeView(
                                                 min_sig.set(RangeState { left: value, right: current.right });
                                             }
                                         },
-                                        style: "width: 110px; padding: 4px;",
+                                        class: "field", style: "width: 110px;",
                                     }
                                     span { style: "font-size: 12px;", "〜" }
                                     input {
@@ -3717,7 +4146,7 @@ pub fn HomeView(
                                                 max_sig.set(RangeState { left: current.left, right: value });
                                             }
                                         },
-                                        style: "width: 110px; padding: 4px;",
+                                        class: "field", style: "width: 110px;",
                                     }
                                 }
                             }
@@ -3744,7 +4173,7 @@ pub fn HomeView(
                                     home_path_click.set(String::new());
                                     home_first_click.set(0);
                                 },
-                                "Home"
+                                "ホーム"
                             }
                             for (crumb_label, crumb_prefix) in breadcrumb_now {
                                 {
@@ -3769,22 +4198,22 @@ pub fn HomeView(
             }
             div { style: "display: flex; gap: 12px; align-items: flex-start;",
                 if show_sidebar {
-                    div {
-                        style: "width: 220px; flex: none; border: 1px solid #999; padding: 10px; box-sizing: border-box; text-align: left;",
+                    div { class: "sidebar",
                         div { style: "display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;",
                             span { style: "font-weight: bold;", "人物" }
                             button {
                                 onclick: move |_| on_view_persons.call(()),
+                                class: "btn btn-ghost",
                                 "すべて表示"
                             }
                         }
                         for person in sidebar_persons {
                             {
                                 let is_active = person_filter_now == person.person_id;
-                                let row_style = if is_active {
-                                    "display: flex; align-items: center; gap: 8px; padding: 4px; cursor: pointer; background: #cfe3f5; border: 1px solid #06c;"
+                                let row_classes = if is_active {
+                                    "person-row is-active"
                                 } else {
-                                    "display: flex; align-items: center; gap: 8px; padding: 4px; cursor: pointer; border: 1px solid transparent;"
+                                    "person-row"
                                 };
                                 let thumb_url = if person.representative_face_id.is_empty() {
                                     None
@@ -3828,13 +4257,13 @@ pub fn HomeView(
                                                 }
                                             }
                                         },
-                                        style: "{row_style}",
+                                        class: "{row_classes}",
                                         match thumb_url {
                                             Some(url) => rsx! {
-                                                img { src: "{url}", style: "width: 36px; height: 36px; object-fit: cover; flex: none;" }
+                                                img { src: "{url}", class: "thumb-sm" }
                                             },
                                             None => rsx! {
-                                                span { style: "display: inline-block; width: 36px; height: 36px; flex: none;" }
+                                                span { class: "thumb-sm" }
                                             },
                                         }
                                         span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;", "{person.display_name}" }
@@ -3857,7 +4286,7 @@ pub fn HomeView(
                                         person_filter.set(String::new());
                                     }
                                 },
-                                style: "margin-top: 8px; cursor: pointer; color: #06c;",
+                                class: "btn btn-ghost", style: "margin-top: 8px;",
                                 "人物フィルターをクリア"
                             }
                         }
@@ -3886,7 +4315,7 @@ pub fn HomeView(
                                 first_row.set((e.scroll_top() / row_h as f64) as usize);
                             }
                         },
-                        style: format!("height:{view_height}px; overflow-y: scroll; overflow-x: hidden; border: 1px solid #999;"),
+                        style: format!("height:{view_height}px; overflow-y: scroll; overflow-x: hidden; border: 1px solid var(--border);"),
                         div {
                             style: if is_full {
                                 format!("position:relative; height:{full_total_height}px;")
@@ -3896,7 +4325,7 @@ pub fn HomeView(
                             div {
                                 style: match mode {
                                     ViewMode::Thumbnail | ViewMode::Clips => format!(
-                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px);",
+                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({GRID_COLUMNS}, {TILE_W}px); grid-auto-rows: {GRID_ROW_H}px;",
                                         first * row_h
                                     ),
                                     // Details (Slice 11, Task 2): the
@@ -3944,6 +4373,22 @@ pub fn HomeView(
                                         let mut key_selection = tag_selection;
                                         let key_batch = batch_on;
                                         let mut click_selection = tag_selection;
+                                        let mut click_anchor = selection_anchor;
+                                        let click_display = display_indices.clone();
+                                        // Context-menu open captures: the
+                                        // pointer route (right-click) and the
+                                        // keyboard route (Shift+F10 / Menu key
+                                        // in the row keydown below) share the
+                                        // same target rules.
+                                        let menu_open = context_menu;
+                                        let menu_selection = tag_selection;
+                                        let menu_hash = selected_hash;
+                                        let menu_index = item.index;
+                                        let menu_hash_value = item.hash.clone();
+                                        let key_menu = context_menu;
+                                        let mut key_menu_close = context_menu;
+                                        let key_hash = selected_hash;
+                                        let key_menu_hash = item.hash.clone();
                                         // Hover start (Slice 9, Task 2; Angular
                                         // thumbnail.ts ngOnInit/mouseLeft
                                         // defaultScreenOffset rule): a stored
@@ -3974,7 +4419,7 @@ pub fn HomeView(
                                         let heart_meta = on_meta_mutate;
                                         let files_heart_stars = item.stars;
                                         let is_batch_selected =
-                                            batch_on && selection_indices.contains(&item.index);
+                                            selection_indices.contains(&item.index);
                                         let title = if item.clean_name.is_empty() { item.file_name.clone() } else { item.clean_name.clone() };
                                         // Files-row labels (Task 3): mapped
                                         // display strings with derived
@@ -4050,12 +4495,12 @@ pub fn HomeView(
                                         } else {
                                             "width:100%;".to_string()
                                         };
-                                        let border = if is_batch_selected {
-                                            "2px solid #2e7d32;"
+                                        let tile_class = if is_batch_selected {
+                                            "tile is-batch"
                                         } else if is_selected {
-                                            "2px solid #06c;"
+                                            "tile is-selected"
                                         } else {
-                                            "1px solid #ccc;"
+                                            "tile"
                                         };
                                         let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
                                         // Filmstrip pixel pan (fix wave):
@@ -4138,8 +4583,118 @@ pub fn HomeView(
                                                                 );
                                                             }
                                                         }
+                                                        // Keyboard context-menu route
+                                                        // (WAI-ARIA): Shift+F10 and the
+                                                        // Menu key open the same menu
+                                                        // at the focused row.
+                                                        Key::F10
+                                                            if e.modifiers()
+                                                                .contains(Modifiers::SHIFT)
+                                                                && matches!(
+                                                                    mode,
+                                                                    ViewMode::Thumbnail
+                                                                        | ViewMode::Clips
+                                                                        | ViewMode::Files
+                                                                ) =>
+                                                        {
+                                                            e.prevent_default();
+                                                            let hash_for_open = key_menu_hash.clone();
+                                                            spawn(async move {
+                                                                let (x, y) =
+                                                                    clamped_menu_origin(None)
+                                                                        .await;
+                                                                open_context_target(
+                                                                    key_menu,
+                                                                    key_selection,
+                                                                    key_hash,
+                                                                    item_index,
+                                                                    hash_for_open,
+                                                                    x,
+                                                                    y,
+                                                                    true,
+                                                                );
+                                                            });
+                                                        }
+                                                        Key::ContextMenu
+                                                            if matches!(
+                                                                mode,
+                                                                ViewMode::Thumbnail
+                                                                    | ViewMode::Clips
+                                                                    | ViewMode::Files
+                                                            ) =>
+                                                        {
+                                                            e.prevent_default();
+                                                            let hash_for_open = key_menu_hash.clone();
+                                                            spawn(async move {
+                                                                let (x, y) =
+                                                                    clamped_menu_origin(None)
+                                                                        .await;
+                                                                open_context_target(
+                                                                    key_menu,
+                                                                    key_selection,
+                                                                    key_hash,
+                                                                    item_index,
+                                                                    hash_for_open,
+                                                                    x,
+                                                                    y,
+                                                                    true,
+                                                                );
+                                                            });
+                                                        }
+                                                        // Esc closes an open menu even
+                                                        // when focus stayed on this row
+                                                        // (autofocus fallback); with no
+                                                        // menu open it falls through to
+                                                        // the view's own handling.
+                                                        Key::Escape => {
+                                                            let menu_open =
+                                                                key_menu_close.read().is_some();
+                                                            if menu_open {
+                                                                e.stop_propagation();
+                                                                key_menu_close.set(None);
+                                                            }
+                                                        }
                                                         _ => {}
                                                     }
+                                                },
+                                                oncontextmenu: move |e: MouseEvent| {
+                                                    // The in-app menu belongs to the
+                                                    // grid views only. Full/Filmstrip
+                                                    // and the Details views keep the
+                                                    // native webview menu (the Details
+                                                    // rows embed text inputs whose edit
+                                                    // menu must survive).
+                                                    if !matches!(
+                                                        mode,
+                                                        ViewMode::Thumbnail
+                                                            | ViewMode::Clips
+                                                            | ViewMode::Files
+                                                    ) {
+                                                        return;
+                                                    }
+                                                    // In-app menu owns the gesture: no
+                                                    // native webview menu. The item joins
+                                                    // the selection when it is not already
+                                                    // a member, so the menu always acts on
+                                                    // a selection containing it.
+                                                    e.prevent_default();
+                                                    let point =
+                                                        (e.client_coordinates().x, e.client_coordinates().y);
+                                                    let hash_for_open = menu_hash_value.clone();
+                                                    spawn(async move {
+                                                        let (x, y) =
+                                                            clamped_menu_origin(Some(point)).await;
+                                                        open_context_target(
+                                                            menu_open,
+                                                            menu_selection,
+                                                            menu_hash,
+                                                            menu_index,
+                                                            hash_for_open,
+                                                            x,
+                                                            y,
+                                                            false,
+                                                        );
+                                                    });
                                                 },
                                                 onresize: move |e: ResizeEvent| {
                                                     if row_is_filmstrip {
@@ -4249,8 +4804,50 @@ pub fn HomeView(
                                                             index: item_index,
                                                             thumb_index,
                                                         });
+                                                    } else if modifiers.contains(Modifiers::CONTROL)
+                                                        || modifiers.contains(Modifiers::META)
+                                                    {
+                                                        // Ctrl/meta+click toggles this
+                                                        // item in the shared selection
+                                                        // set (the ring shows outside
+                                                        // batch mode too) and moves the
+                                                        // Shift-range anchor here.
+                                                        click_anchor.set(Some(item_index));
+                                                        let mut guard = click_selection.write();
+                                                        toggle_index_selection(&mut guard, item_index);
+                                                    } else if modifiers.contains(Modifiers::SHIFT) {
+                                                        // Shift+click extends the
+                                                        // selection over the
+                                                        // display-ordered range from
+                                                        // the anchor (the last plain/
+                                                        // Ctrl click) through this
+                                                        // item; with no anchor yet
+                                                        // there is no range.
+                                                        if let Some(anchor_hub) = *click_anchor.read() {
+                                                            let anchor_pos = click_display
+                                                                .iter()
+                                                                .position(|&index| index == anchor_hub);
+                                                            let target_pos = click_display
+                                                                .iter()
+                                                                .position(|&index| index == item_index);
+                                                            if let (Some(anchor_pos), Some(target_pos)) =
+                                                                (anchor_pos, target_pos)
+                                                            {
+                                                                let range = range_indices(
+                                                                    anchor_pos,
+                                                                    target_pos,
+                                                                    &click_display,
+                                                                );
+                                                                click_selection.write().extend(range);
+                                                            }
+                                                        }
                                                     } else {
                                                         selected_hash.set(Some(item_hash_click.clone()));
+                                                        // Plain click keeps today's
+                                                        // single-select behavior and
+                                                        // drops any Ctrl/Shift set.
+                                                        click_selection.write().clear();
+                                                        click_anchor.set(Some(item_index));
                                                     }
                                                 },
                                                 ondoubleclick: move |e: MouseEvent| {
@@ -4306,14 +4903,15 @@ pub fn HomeView(
                                                         on_open.call((item_index, thumb));
                                                     }
                                                 },
-                                                style: format!("border:{border}; padding:4px; box-sizing:border-box; cursor:pointer; {row_wrapper_style}"),
+                                                class: "{tile_class}",
+                                                style: "{row_wrapper_style}",
                                                 match mode {
                                                     ViewMode::Thumbnail => {
                                                         if is_hovered {
                                                             rsx! {
                                                                 div {
                                                                     style: format!(
-                                                                        "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
+                                                                        "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
                                                                         (item.screens + 1) * 100
                                                                     ),
                                                                 }
@@ -4395,23 +4993,24 @@ pub fn HomeView(
                                                                 div {
                                                                     key: "film-{media_epoch}-{item.hash}",
                                                                     style: format!(
-                                                                        "width:100%; height:{FILM_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FILM_IMG_H}px; background-position-x:{film_pos_px:.2}px; background-color:#111;",
+                                                                        "width:100%; height:{FILM_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FILM_IMG_H}px; background-position-x:{film_pos_px:.2}px; background-color:var(--media-bg);",
                                                                     ),
                                                                 }
                                                             }
                                                         } else {
                                                             rsx! {
-                                                                img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), style: "width:100%; height:140px; object-fit:cover; display:block;" }
+                                                                img { key: "film-{media_epoch}-{item.hash}", src: film_url.clone(), class: "thumb-lg" }
                                                             }
                                                         }
                                                     }
                                                     ViewMode::Files => rsx! {
-                                                        div { style: "display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; font-size: 12px;",
-                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_resolution}" }
+                                                        div { style: "display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; font-size: var(--fs-sm);",
+                                                            span { class: "meta-mono", style: "flex: none;", "{files_resolution}" }
                                                             button {
                                                                 title: if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
                                                                 "aria-label": if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                                style: if files_favorite { "background: transparent; border: none; cursor: pointer; color: #ff2255; flex: none; padding: 0 2px; font-size: 12px;" } else { "background: transparent; border: none; cursor: pointer; color: #767676; flex: none; padding: 0 2px; font-size: 12px;" },
+                                                                class: if files_favorite { "icon-btn heart is-on" } else { "icon-btn heart" },
+                                                                style: "flex: none;",
                                                                 onclick: move |e: MouseEvent| {
                                                                     e.stop_propagation();
                                                                     heart_meta.call(MetaMutation::SetStars {
@@ -4421,9 +5020,9 @@ pub fn HomeView(
                                                                 },
                                                                 if files_favorite { "♥" } else { "♡" }
                                                             }
-                                                            span { style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;", "{files_title}" }
-                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_size}" }
-                                                            span { style: "font-family: monospace; font-size: 10px; flex: none;", "{files_duration}" }
+                                                            span { class: "tile-caption", style: "flex: 1; min-width: 0;", "{files_title}" }
+                                                            span { class: "meta-mono", style: "flex: none;", "{files_size}" }
+                                                            span { class: "meta-mono", style: "flex: none;", "{files_duration}" }
                                                         }
                                                     },
                                                     // Full view (Slice 10, Task 2; Angular
@@ -4463,7 +5062,8 @@ pub fn HomeView(
                                                         button {
                                                             title: if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
                                                             "aria-label": if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                            style: if full_favorite { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #ff2255; padding: 0 2px; font-size: 12px;" } else { "position: absolute; top: 4px; left: 4px; z-index: 1; background: transparent; border: none; cursor: pointer; color: #767676; padding: 0 2px; font-size: 12px;" },
+                                                            class: if full_favorite { "icon-btn heart is-on" } else { "icon-btn heart" },
+                                                            style: "position: absolute; top: 4px; left: 4px; z-index: 1;",
                                                             onclick: move |e: MouseEvent| {
                                                                 e.stop_propagation();
                                                                 full_heart_meta.call(MetaMutation::SetStars {
@@ -4510,10 +5110,11 @@ pub fn HomeView(
                                                                 } else {
                                                                     format!("-{strip_offset:.2}px")
                                                                 };
-                                                                let strip_style = format!("width:{full_computed_w:.2}px; height:{FULL_IMG_H}px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:auto {FULL_IMG_H}px; background-position-x:{strip_offset_css}; background-color:#111; cursor:pointer;");
+                                                                let strip_style = format!("width:{full_computed_w:.2}px; height:{FULL_IMG_H}px; background-image:url('{film_url}'); background-size:auto {FULL_IMG_H}px; background-position-x:{strip_offset_css};");
                                                                 rsx! {
                                                                     div {
                                                                         key: "{strip_row_val}",
+                                                                        class: "full-strip",
                                                                         style: "{strip_style}",
                                                                         onclick: move |e: MouseEvent| {
                                                                             let modifiers = e.modifiers();
@@ -4542,7 +5143,8 @@ pub fn HomeView(
                                                         // the toggle never reflows
                                                         // the prefix-sum layout.
                                                         div {
-                                                            style: format!("height:{full_title_h}px; line-height:{full_title_h}px; font-size:12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;"),
+                                                            class: "full-view",
+                                                            style: format!("height:{full_title_h}px; line-height:{full_title_h}px;"),
                                                             if show_more_info_on {
                                                                 "{full_title}"
                                                             }
@@ -4599,7 +5201,7 @@ pub fn HomeView(
                                                                     if is_hovered {
                                                                         div {
                                                                             style: format!(
-                                                                                "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:#111;",
+                                                                                "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
                                                                                 (item.screens + 1) * 100
                                                                             ),
                                                                         }
@@ -4653,7 +5255,7 @@ pub fn HomeView(
                                                     && mode != ViewMode::Details
                                                     && mode != ViewMode::Details2
                                                 {
-                                                    p { style: "margin:4px 0 0 0; font-size:12px; word-break:break-all;", "{title}" }
+                                                    p { class: "tile-caption", style: "margin:4px 0 0 0;", "{title}" }
                                                 }
                                             }
                                         }
@@ -4712,7 +5314,7 @@ pub fn HomeView(
                     }
                 }
                 div {
-                    style: "width: 320px; flex: none; border: 1px solid #999; padding: 10px; box-sizing: border-box;",
+                    class: "details-pane",
                     h3 { style: "margin-top: 0;", "詳細" }
                     match selected.as_ref() {
                         Some(item) => rsx! {
@@ -4753,7 +5355,7 @@ pub fn HomeView(
                             }
                         },
                         None => rsx! {
-                            p { "アイテムをクリックすると詳細がここに表示されます" }
+                            p { class: "meta", "アイテムをクリックすると詳細がここに表示されます" }
                         },
                     }
                     if picker_now.is_some() {
@@ -4770,7 +5372,8 @@ pub fn HomeView(
                                     style: "position: fixed; inset: 0; z-index: 40;",
                                     onclick: move |_| overlay_close.set(None),
                                     div {
-                                        style: format!("position: fixed; left: min({}px, calc(100vw - 180px)); top: {}px; z-index: 50; background: #fff; border: 1px solid #999; padding: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.3);", picker_pos_now.0, picker_pos_now.1 + 6.0),
+                                        class: "popover",
+                                        style: format!("position: fixed; left: min({}px, calc(100vw - 180px)); top: {}px; z-index: 50;", picker_pos_now.0, picker_pos_now.1 + 6.0),
                                         tabindex: "0",
                                         autofocus: true,
                                         onclick: move |e: MouseEvent| e.stop_propagation(),
@@ -4780,7 +5383,7 @@ pub fn HomeView(
                                             }
                                         },
                                         div {
-                                            style: "display: grid; grid-template-columns: repeat(3, 26px); gap: 4px;",
+                                            style: "display: grid; grid-template-columns: repeat(3, 24px); gap: var(--sp-2);",
                                             for hex in TAG_PALETTE {
                                                 {
                                                     let pick_tag = open_tag.clone();
@@ -4790,7 +5393,8 @@ pub fn HomeView(
                                                         button {
                                                             key: "{hex}",
                                                             title: "{hex}",
-                                                            style: format!("width: 26px; height: 26px; background: {hex}; border: 1px solid #999; cursor: pointer; padding: 0; margin: 0;"),
+                                                            class: "swatch",
+                                                            style: format!("background: {hex};"),
                                                             onclick: move |e: MouseEvent| {
                                                                 e.stop_propagation();
                                                                 pick_mutate.call(TagMutation::SetColor {
@@ -4805,7 +5409,8 @@ pub fn HomeView(
                                             }
                                         }
                                         button {
-                                            style: "margin-top: 6px; width: 100%;",
+                                            class: "btn",
+                                            style: "margin-top: var(--sp-3); width: 100%;",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 reset_mutate.call(TagMutation::SetColor {
@@ -4815,6 +5420,499 @@ pub fn HomeView(
                                                 reset_close.set(None);
                                             },
                                             "色をリセット"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(target) = context_now {
+                        {
+                            let mut backdrop_close = context_menu;
+                            let mut menu_close_esc = context_menu;
+                            rsx! {
+                                div {
+                                    style: "position: fixed; inset: 0; z-index: 59;",
+                                    onclick: move |_| backdrop_close.set(None),
+                                    oncontextmenu: move |e: MouseEvent| {
+                                        // The backdrop owns the secondary button
+                                        // too: a second right-click closes the menu
+                                        // (no native webview menu, no retarget).
+                                        e.prevent_default();
+                                        backdrop_close.set(None);
+                                    },
+                                }
+                                div {
+                                    class: "context-menu",
+                                    style: format!(
+                                        "left: {}px; top: {}px;",
+                                        target.x, target.y
+                                    ),
+                                    role: "menu",
+                                    tabindex: "0",
+                                    autofocus: true,
+                                    onkeydown: move |e: KeyboardEvent| {
+                                        // Esc closes only the menu and never leaks
+                                        // to the view behind it (full view, details,
+                                        // dialogs keep their own handlers).
+                                        if e.key() == Key::Escape {
+                                            e.stop_propagation();
+                                            menu_close_esc.set(None);
+                                        }
+                                    },
+                                    div {
+                                        class: "context-menu-header",
+                                        "{context_count}件を対象"
+                                    }
+                                    if let Some(item) = context_item {
+                                        {
+                                            let menu_index = item.index;
+                                            let menu_hash = item.hash.clone();
+                                            let menu_stars = item.stars;
+                                            // Bulk (Task 5): one target list for
+                                            // every group action; rename stays
+                                            // per-item and is disabled for a group.
+                                            let favorite_targets = context_targets.clone();
+                                            let rename_disabled = context_targets.len() > 1;
+                                            // The rename editor works on clean names
+                                            // (the extension is preserved by the
+                                            // submit path), so seed it exactly like
+                                            // the pane does - never the full file
+                                            // name, which would double the extension
+                                            // on an unedited Enter.
+                                            let menu_rename_seed = item.clean_name.clone();
+                                            let menu_path = full_path_for(&hub_object, &item);
+                                            // One close handle per action: every
+                                            // item closes the menu except the star
+                                            // row, which stays open for repeated
+                                            // edits (the tag section does too).
+                                            let mut close_play = context_menu;
+                                            let mut close_full = context_menu;
+                                            let mut close_details = context_menu;
+                                            let mut close_favorite = context_menu;
+                                            let mut close_rename = context_menu;
+                                            let mut close_reveal = context_menu;
+                                            let mut close_delete = context_menu;
+                                            let mut open_delete = delete_confirm;
+                                            let delete_targets = context_targets.clone();
+                                            let play_open = on_open;
+                                            let favorite_meta = on_meta_mutate;
+                                            // Navigation entries switch the global
+                                            // view mode and select the clicked item;
+                                            // the multi-selection stays intact
+                                            // (spec decision 6).
+                                            let mut full_mode = view_mode;
+                                            let mut full_hash = selected_hash;
+                                            let mut details_mode = view_mode;
+                                            let mut details_hash = selected_hash;
+                                            let full_hash_value = menu_hash.clone();
+                                            let details_hash_value = menu_hash.clone();
+                                            let rename_hash_value = menu_hash.clone();
+                                            let mut rename_action_hash = selected_hash;
+                                            let mut rename_action_wip = rename_wip;
+                                            let rename_seed = menu_rename_seed.clone();
+                                            let reveal_disabled = menu_path.is_none();
+                                            let reveal_path = menu_path.clone();
+                                            rsx! {
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_play.set(None);
+                                                        // Same call as the tile
+                                                        // double-click: photos
+                                                        // route to the photo
+                                                        // viewer inside the App.
+                                                        play_open.call((menu_index, None));
+                                                    },
+                                                    "再生"
+                                                }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_full.set(None);
+                                                        full_hash.set(Some(full_hash_value.clone()));
+                                                        full_mode.set(ViewMode::Full);
+                                                    },
+                                                    "フルビューで開く"
+                                                }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_details.set(None);
+                                                        details_hash.set(Some(details_hash_value.clone()));
+                                                        details_mode.set(ViewMode::Details);
+                                                    },
+                                                    "詳細を開く"
+                                                }
+                                                div { class: "context-menu-sep" }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    onclick: move |_| {
+                                                        close_favorite.set(None);
+                                                        // All favorite ⇒ clear the
+                                                        // group; otherwise favorite
+                                                        // every target.
+                                                        let next = favorite_next(menu_all_favorite);
+                                                        for index in favorite_targets.iter().copied() {
+                                                            favorite_meta.call(MetaMutation::SetStars {
+                                                                index,
+                                                                stars: next,
+                                                            });
+                                                        }
+                                                    },
+                                                    if menu_all_favorite {
+                                                        span { "✓" }
+                                                    }
+                                                    "お気に入り切替"
+                                                }
+                                                div { class: "context-menu-stars",
+                                                    for (button_value, threshold) in [(1.5, 1.0), (2.5, 2.0), (3.5, 3.0), (4.5, 4.0), (5.5, 5.0)] {
+                                                        {
+                                                            let lit = star_button_lit(menu_stars, threshold);
+                                                            let glyph = if lit { "★" } else { "☆" };
+                                                            let star_class = if lit { "is-lit" } else { "" };
+                                                            let click_value = button_value;
+                                                            let click_current = menu_stars;
+                                                            let star_meta = on_meta_mutate;
+                                                            let star_targets = context_targets.clone();
+                                                            rsx! {
+                                                                button {
+                                                                    key: "menu-star-{click_value}",
+                                                                    title: "{click_value}",
+                                                                    "aria-label": "スター {click_value}",
+                                                                    class: "{star_class}",
+                                                                    // Same click rule as the details
+                                                                    // pane's stars for a single item
+                                                                    // (clicking the current rating
+                                                                    // resets to 0.5); a group click
+                                                                    // sets every target to the chosen
+                                                                    // star.
+                                                                    onclick: move |_| {
+                                                                        let next = if star_targets.len() == 1 {
+                                                                            star_rating_for_click(click_current, click_value)
+                                                                        } else {
+                                                                            click_value
+                                                                        };
+                                                                        for index in star_targets.iter().copied() {
+                                                                            star_meta.call(MetaMutation::SetStars {
+                                                                                index,
+                                                                                stars: next,
+                                                                            });
+                                                                        }
+                                                                    },
+                                                                    "{glyph}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                // Tag section (Task 4): tri-state chips for
+                                                // the selection's manual-tag union plus an
+                                                // add-tag field. Unlike the other entries it
+                                                // never closes the menu (controller ruling),
+                                                // so repeated edits stay in place.
+                                                div { class: "context-menu-tags",
+                                                    for tag in menu_tags {
+                                                        {
+                                                            let tag_name = tag.clone();
+                                                            let state = tag_state(&selection_tags, &tag);
+                                                            let mark = match state {
+                                                                TagState::Checked => "✓ ",
+                                                                TagState::Mixed => "− ",
+                                                                TagState::Unchecked => "",
+                                                            };
+                                                            let chip_class = match state {
+                                                                TagState::Checked => "chip-tag is-checked",
+                                                                TagState::Mixed => "chip-tag is-mixed",
+                                                                TagState::Unchecked => "chip-tag",
+                                                            };
+                                                            let chip_title = match state {
+                                                                TagState::Checked => "クリック: 選択中から削除",
+                                                                TagState::Mixed => "クリック: 選択中すべてに追加",
+                                                                TagState::Unchecked => "クリック: 選択中すべてに追加",
+                                                            };
+                                                            let chip_all_indices = selection_indices.clone();
+                                                            let chip_tag_indices = selection_tag_indices.clone();
+                                                            let chip_item_tags = selection_tags.clone();
+                                                            let chip_tag = tag.clone();
+                                                            let chip_mutate = on_tag_mutate;
+                                                            rsx! {
+                                                                button {
+                                                                    key: "menu-tag-{tag_name}",
+                                                                    class: "{chip_class}",
+                                                                    title: "{chip_title}",
+                                                                    onclick: move |_| {
+                                                                        // Checked removes from the items that have
+                                                                        // it; Mixed/Unchecked adds to all. No close.
+                                                                        let indices = if state == TagState::Checked {
+                                                                            indices_with_tag(&chip_tag_indices, &chip_item_tags, &chip_tag)
+                                                                        } else {
+                                                                            chip_all_indices.clone()
+                                                                        };
+                                                                        if indices.is_empty() {
+                                                                            return;
+                                                                        }
+                                                                        let tag = chip_tag.clone();
+                                                                        let mutation = if state == TagState::Checked {
+                                                                            TagMutation::RemoveTag { indices, tag }
+                                                                        } else {
+                                                                            TagMutation::AddTag { indices, tag }
+                                                                        };
+                                                                        chip_mutate.call(mutation);
+                                                                    },
+                                                                    "{mark}{tag_name}"
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                {
+                                                    let menu_add_indices = selection_indices.clone();
+                                                    let menu_add_mutate = on_tag_mutate;
+                                                    let menu_tag_value = menu_tag_draft_now.clone();
+                                                    rsx! {
+                                                        div { class: "context-menu-tag-input",
+                                                            input {
+                                                                r#type: "text",
+                                                                class: "field",
+                                                                placeholder: "タグを追加",
+                                                                value: "{menu_tag_value}",
+                                                                oninput: move |e: FormEvent| {
+                                                                    menu_tag_draft_signal.set(e.value());
+                                                                },
+                                                                onkeydown: move |e: KeyboardEvent| {
+                                                                    if e.key() == Key::Enter {
+                                                                        let tag = menu_tag_draft_signal.read().trim().to_string();
+                                                                        menu_tag_draft_signal.set(String::new());
+                                                                        if !tag.is_empty() {
+                                                                            menu_add_mutate.call(TagMutation::AddTag {
+                                                                                indices: menu_add_indices.clone(),
+                                                                                tag,
+                                                                            });
+                                                                        }
+                                                                    }
+                                                                },
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    disabled: rename_disabled,
+                                                    onclick: move |_| {
+                                                        close_rename.set(None);
+                                                        rename_action_hash.set(Some(rename_hash_value.clone()));
+                                                        // Seed the pane's rename
+                                                        // editor with the current
+                                                        // clean name, then focus it
+                                                        // (autofocus does not
+                                                        // refire on an update).
+                                                        rename_action_wip.set(Some((
+                                                            menu_index,
+                                                            rename_seed.clone(),
+                                                        )));
+                                                        spawn(async move {
+                                                            focus_pane_rename(menu_index).await;
+                                                        });
+                                                    },
+                                                    "名前を変更…"
+                                                }
+                                                div { class: "context-menu-sep" }
+                                                button {
+                                                    class: "context-menu-item",
+                                                    disabled: reveal_disabled,
+                                                    onclick: move |_| {
+                                                        close_reveal.set(None);
+                                                        if let Some(path) = reveal_path.clone() {
+                                                            reveal_in_file_manager(&path);
+                                                        }
+                                                    },
+                                                    "エクスプローラーで表示"
+                                                }
+                                                div { class: "context-menu-sep" }
+                                                button {
+                                                    class: "context-menu-item is-danger",
+                                                    onclick: move |_| {
+                                                        // The confirmation owns the
+                                                        // next step; the menu closes
+                                                        // so only one dialog is up.
+                                                        close_delete.set(None);
+                                                        open_delete.set(Some(
+                                                            delete_targets.clone(),
+                                                        ));
+                                                    },
+                                                    "削除"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Delete confirmation (Task 6): a small modal over the
+                    // grid, opened from the context menu's danger item.
+                    // Confirming loops core `delete_media_file` per target
+                    // (trash by default); app.rs's `file-deleted` arm marks
+                    // the hub entry deleted and saves.
+                    if let Some(delete_targets) = delete_now.clone() {
+                        {
+                            let delete_count = delete_targets.len();
+                            let hidden_note = if delete_hidden > 0 {
+                                format!(
+                                    "（うち{delete_hidden}件は現在のフィルターで非表示）"
+                                )
+                            } else {
+                                String::new()
+                            };
+                            let single_name = delete_single_name.clone();
+                            let mut cancel_backdrop = delete_confirm;
+                            let mut cancel_button = delete_confirm;
+                            let mut esc_close = delete_confirm;
+                            let mut confirm_close = delete_confirm;
+                            let mut confirm_selection = tag_selection;
+                            let mut confirm_menu = context_menu;
+                            let mut confirm_status = status_note;
+                            let confirm_sink = sink.clone();
+                            let confirm_hub = hub_object.clone();
+                            let confirm_targets = delete_targets.clone();
+                            rsx! {
+                                div {
+                                    style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
+                                    onclick: move |_| cancel_backdrop.set(None),
+                                    div {
+                                        class: "popover",
+                                        role: "dialog",
+                                        "aria-modal": "true",
+                                        "aria-label": "動画を削除",
+                                        tabindex: "0",
+                                        autofocus: true,
+                                        style: "width: min(420px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
+                                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                                        onkeydown: move |e: KeyboardEvent| {
+                                            if e.key() == Key::Escape {
+                                                e.stop_propagation();
+                                                esc_close.set(None);
+                                            }
+                                        },
+                                        h2 { style: "margin-top: 0;", "動画を削除" }
+                                        p { "{delete_count}件の動画をゴミ箱へ移動しますか？{hidden_note}" }
+                                        if delete_count == 1 && !single_name.is_empty() {
+                                            p { class: "meta", "{single_name}" }
+                                        }
+                                        div {
+                                            style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
+                                            button {
+                                                class: "btn",
+                                                onclick: move |_| cancel_button.set(None),
+                                                "キャンセル"
+                                            }
+                                            button {
+                                                class: "btn btn-danger",
+                                                onclick: move |_| {
+                                                    // Core's `delete_media_file`
+                                                    // prints trash failures to
+                                                    // stderr and still returns
+                                                    // Ok(()), so the Err branch
+                                                    // alone can never report a
+                                                    // failed trash: the target
+                                                    // path's existence after the
+                                                    // call is the only reliable
+                                                    // success signal.
+                                                    let mut deleted_indices: Vec<usize> = Vec::new();
+                                                    let mut failed: Vec<String> = Vec::new();
+                                                    {
+                                                        let hub = &confirm_hub;
+                                                        let grid_items = map_images(hub);
+                                                        for index in confirm_targets.iter().copied() {
+                                                            let Some(grid_item) = grid_items
+                                                                .iter()
+                                                                .find(|item| item.index == index)
+                                                            else {
+                                                                continue;
+                                                            };
+                                                            let Some(json_item) = hub
+                                                                .get("images")
+                                                                .and_then(Value::as_array)
+                                                                .and_then(|images| images.get(index))
+                                                                .cloned()
+                                                            else {
+                                                                continue;
+                                                            };
+                                                            let Some(base_path) =
+                                                                source_root_for(hub, grid_item)
+                                                            else {
+                                                                failed.push(format!(
+                                                                    "{}: ソースフォルダが見つかりません",
+                                                                    grid_item.file_name
+                                                                ));
+                                                                continue;
+                                                            };
+                                                            let target = vha_core::hub::video_path(
+                                                                std::path::Path::new(base_path),
+                                                                &grid_item.partial_path,
+                                                                &grid_item.file_name,
+                                                            );
+                                                            // One item per call: core trashes the
+                                                            // file and emits `file-deleted` on
+                                                            // success.
+                                                            if let Err(error) =
+                                                                vha_core::handlers::delete_media_file(
+                                                                    &confirm_sink,
+                                                                    vec![
+                                                                        Value::String(base_path.to_string()),
+                                                                        json_item,
+                                                                        Value::Bool(false),
+                                                                    ],
+                                                                )
+                                                            {
+                                                                failed.push(format!(
+                                                                    "{}: {error}",
+                                                                    grid_item.file_name
+                                                                ));
+                                                                continue;
+                                                            }
+                                                            // The file still being there means
+                                                            // the trash did not happen (core
+                                                            // swallowed the error).
+                                                            if target.exists() {
+                                                                failed.push(format!(
+                                                                    "ファイルがゴミ箱へ移動されていません。詳細: {}",
+                                                                    target.display()
+                                                                ));
+                                                            } else {
+                                                                deleted_indices.push(index);
+                                                            }
+                                                        }
+                                                    }
+                                                    if !failed.is_empty() {
+                                                        let more = if failed.len() > 1 {
+                                                            format!("（ほか{}件）", failed.len() - 1)
+                                                        } else {
+                                                            String::new()
+                                                        };
+                                                        confirm_status.set(format!(
+                                                            "削除できませんでした: {}{more}",
+                                                            failed[0]
+                                                        ));
+                                                    }
+                                                    // Keep the failed items
+                                                    // selected (and in the hub)
+                                                    // so the user can retry;
+                                                    // only the items actually
+                                                    // trashed leave the
+                                                    // selection.
+                                                    {
+                                                        let mut selection = confirm_selection.write();
+                                                        for index in deleted_indices {
+                                                            selection.remove(&index);
+                                                        }
+                                                    }
+                                                    confirm_menu.set(None);
+                                                    confirm_close.set(None);
+                                                },
+                                                "削除"
+                                            }
                                         }
                                     }
                                 }
@@ -5156,6 +6254,72 @@ mod tests {
     }
 
     #[test]
+    fn range_indices_spans_visible_order_in_both_directions() {
+        let visible = vec![10, 30, 20, 40];
+        assert_eq!(range_indices(1, 3, &visible), vec![30, 20, 40]);
+        assert_eq!(range_indices(3, 1, &visible), vec![30, 20, 40]);
+        assert_eq!(range_indices(1, 1, &visible), vec![30]);
+        assert!(range_indices(99, 1, &visible).is_empty()); // anchor not visible
+    }
+
+    #[test]
+    fn clamp_menu_pos_flips_near_edges() {
+        assert_eq!(clamp_menu_pos(10.0, 10.0, 1000.0, 800.0), (10.0, 10.0));
+        assert_eq!(clamp_menu_pos(990.0, 790.0, 1000.0, 800.0), (700.0, 380.0)); // 300x420 menu
+        assert_eq!(clamp_menu_pos(-5.0, -5.0, 1000.0, 800.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn menu_targets_uses_the_selection_when_target_is_inside() {
+        let sel: std::collections::HashSet<usize> = [2, 0, 5].into();
+        assert_eq!(menu_targets(2, &sel), vec![0, 2, 5]);
+        assert_eq!(menu_targets(7, &sel), vec![7]);
+        assert_eq!(favorite_next(true), 0.5);
+        assert_eq!(favorite_next(false), 5.5);
+    }
+
+    #[test]
+    fn mark_deleted_flags_without_shifting_indices() {
+        let mut hub = serde_json::json!({ "images": [ {"fileName": "a.mp4"}, {"fileName": "b.mp4"} ] });
+        assert!(mark_deleted(&mut hub, 1));
+        assert_eq!(hub["images"][0]["fileName"], "a.mp4"); // index 0 unchanged
+        assert_eq!(hub["images"][1]["deleted"], true);
+        assert!(!mark_deleted(&mut hub, 9)); // out of range
+    }
+
+    #[test]
+    fn hidden_target_count_warns_about_filtered_out_selection() {
+        let visible = vec![0, 2];
+        assert_eq!(hidden_target_count(&[0, 2], &visible), 0);
+        assert_eq!(hidden_target_count(&[0, 1, 2, 5], &visible), 2);
+        assert_eq!(hidden_target_count(&[], &visible), 0);
+    }
+
+    #[test]
+    fn tag_state_checked_mixed_unchecked() {
+        let a = vec![vec!["x".to_string(), "y".to_string()]];
+        let b = vec![vec!["x".to_string()], vec!["x".to_string(), "z".to_string()]];
+        assert_eq!(tag_state(&a, "x"), TagState::Checked);
+        assert_eq!(tag_state(&a, "q"), TagState::Unchecked);
+        assert_eq!(tag_state(&b, "z"), TagState::Mixed);
+        assert_eq!(tag_state(&b, "x"), TagState::Checked);
+    }
+
+    #[test]
+    fn indices_with_tag_keeps_only_tagged_selected_items() {
+        let tags = vec![
+            vec!["x".to_string(), "y".to_string()],
+            vec!["y".to_string()],
+            vec!["z".to_string()],
+        ];
+        assert_eq!(indices_with_tag(&[5, 6, 7], &tags, "y"), vec![5, 6]);
+        assert_eq!(indices_with_tag(&[5, 6, 7], &tags, "z"), vec![7]);
+        assert!(indices_with_tag(&[5, 6, 7], &tags, "q").is_empty());
+        // Rows shorter than the index list are skipped, never mismatched.
+        assert_eq!(indices_with_tag(&[5, 6, 7], &tags[..1], "x"), vec![5]);
+    }
+
+    #[test]
     fn batch_selection_toggles_by_hub_index() {
         let mut selection = std::collections::HashSet::new();
         toggle_index_selection(&mut selection, 3);
@@ -5288,6 +6452,14 @@ mod tests {
         // 30px text rows (Angular 20px content + 5px×2 padding).
         assert_eq!(grid_geometry(ViewMode::Thumbnail), (GRID_COLUMNS, GRID_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Clips), (GRID_COLUMNS, GRID_ROW_H));
+        // Task 11 rescale (measured, 125% DPI): the tile is the 135px
+        // image plus caption line (~16.6 at fs-sm), its 4px margin,
+        // 4px tile padding per side and the 1px border = 165.6 CSS.
+        // The row is locked to the next whole 8px step and the grid
+        // pins it with `grid-auto-rows`, so spacer/offset math is
+        // exact at every row count (no fractional text metric).
+        assert_eq!(GRID_ROW_H, 168);
+        assert_eq!(GRID_ROW_H % 8, 0);
         assert_eq!(grid_geometry(ViewMode::Filmstrip), (1, FILM_ROW_H));
         assert_eq!(grid_geometry(ViewMode::Files), (1, 30));
         // Details/Details2 (Slice 11, per-mode heights since the
@@ -6000,7 +7172,7 @@ mod tests {
         assert_eq!(editor_display(&Some((3, "music".into())), 4, ""), "");
         assert_eq!(editor_display(&None, 3, ""), "");
         assert_eq!(
-            editor_display(&Some((4, "already exists".into())), 3, ""),
+            editor_display(&Some((4, "既に存在します".into())), 3, ""),
             ""
         );
     }
