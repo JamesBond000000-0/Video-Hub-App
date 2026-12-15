@@ -705,3 +705,84 @@ html, body {
   border-radius: var(--r-sm);
   cursor: pointer;
 }
+
+/* --- Context menu ------------------------------------------------------ */
+
+/* In-app right-click / keyboard menu: chrome from tokens; the clamped
+   viewport origin stays inline (only left/top). Sits above the tag-color
+   popover (z-index 50). The box matches the clamp constants in home.rs
+   (MENU_W 300 x MENU_H 420). */
+.context-menu {
+  position: fixed;
+  z-index: 60;
+  box-sizing: border-box;
+  min-width: 240px;
+  max-width: 300px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+/* One actionable row in the menu. */
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: var(--sp-1) var(--sp-3);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.context-menu-item:hover { background: var(--surface-2); }
+.context-menu-item[disabled] { opacity: 0.5; cursor: default; }
+
+/* Destructive entry (delete): danger color. */
+.context-menu-item.is-danger { color: var(--danger); }
+
+/* Thin divider between menu groups. */
+.context-menu-sep {
+  height: 1px;
+  margin: var(--sp-1) 0;
+  background: var(--border);
+}
+
+/* Non-interactive line above the items: "N件を対象". */
+.context-menu-header {
+  padding: var(--sp-1) var(--sp-3);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+/* Half-step star row: five icon buttons, lit ones in the star color. */
+.context-menu-stars {
+  display: flex;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+}
+.context-menu-stars button {
+  padding: 2px var(--sp-1);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.context-menu-stars button:hover { background: var(--surface-2); }
+.context-menu-stars button.is-lit { color: var(--star); }
+
+/* Tag section: wrapping chips inside the menu. */
+.context-menu-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
+}

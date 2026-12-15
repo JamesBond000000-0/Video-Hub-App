@@ -28,6 +28,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -898,6 +899,118 @@ fn range_indices(anchor: usize, target: usize, visible: &[usize]) -> Vec<usize> 
         (target, anchor)
     };
     visible[start..=end].to_vec()
+}
+
+/// Conservative context-menu box, matching `.context-menu`'s
+/// max-width/max-height: the clamp reserves exactly this much room.
+const MENU_W: f64 = 300.0;
+const MENU_H: f64 = 420.0;
+
+/// Clamp a context-menu origin into the viewport so the whole menu
+/// box stays on screen: near the right/bottom edges the menu flips
+/// left/up, and a window smaller than the menu pins the origin at 0
+/// (never negative). Pure: the handlers pass the pointer (or focused
+/// row) coordinates plus the measured viewport size.
+fn clamp_menu_pos(x: f64, y: f64, win_w: f64, win_h: f64) -> (f64, f64) {
+    (
+        x.clamp(0.0, (win_w - MENU_W).max(0.0)),
+        y.clamp(0.0, (win_h - MENU_H).max(0.0)),
+    )
+}
+
+/// What the open context menu targets: the hub index of the clicked
+/// (or keyboard-focused) item, the clamped viewport origin, and
+/// whether it was opened from the keyboard (Shift+F10 / Menu key).
+/// The shell only positions; the menu actions in later tasks read
+/// the index.
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // index/from_keyboard are consumed by later menu actions
+struct ContextTarget {
+    index: usize,
+    x: f64,
+    y: f64,
+    from_keyboard: bool,
+}
+
+/// JSON pair (`[f64, f64]`) out of an eval result, e.g. a viewport
+/// size or element origin; malformed results yield `None`.
+fn eval_pair(value: &Value) -> Option<(f64, f64)> {
+    let pair = value.as_array()?;
+    Some((
+        pair.first()?.as_f64()?,
+        pair.get(1)?.as_f64()?,
+    ))
+}
+
+/// Viewport size in CSS pixels (the coordinate space pointer events
+/// use), read from the webview. A failed eval falls back to a
+/// conservative desktop size so the menu still opens on screen.
+async fn viewport_size() -> (f64, f64) {
+    if let Ok(value) = document::eval("return [window.innerWidth, window.innerHeight];").await {
+        if let Some(size) = eval_pair(&value) {
+            return size;
+        }
+    }
+    (1280.0, 800.0)
+}
+
+/// Origin for a keyboard-opened menu: the focused row's top-left
+/// corner in the viewport, nudged down so the menu clears the row
+/// edge. No focused element or a failed eval yields (0, 0) - the
+/// clamp still keeps the menu on screen.
+async fn focused_row_origin() -> (f64, f64) {
+    let script = "const el = document.activeElement; \
+                  if (!el) return [0, 0]; \
+                  const r = el.getBoundingClientRect(); \
+                  return [r.left, r.top + 8];";
+    if let Ok(value) = document::eval(script).await {
+        if let Some(origin) = eval_pair(&value) {
+            return origin;
+        }
+    }
+    (0.0, 0.0)
+}
+
+/// Clamped origin for an open: pointer client coordinates when
+/// given, else the focused row's origin (keyboard route).
+async fn clamped_menu_origin(pointer: Option<(f64, f64)>) -> (f64, f64) {
+    let (win_w, win_h) = viewport_size().await;
+    let (x, y) = match pointer {
+        Some(point) => point,
+        None => focused_row_origin().await,
+    };
+    clamp_menu_pos(x, y, win_w, win_h)
+}
+
+/// Open the context menu on one hub index: replace the selection
+/// with the item when it is not already a member (the menu acts on
+/// the whole selection otherwise), point the details/per-item target
+/// at it, and store the clamped origin. Shared by the pointer
+/// (right-click) and keyboard (Shift+F10 / Menu key) routes.
+fn open_context_target(
+    mut context_menu: Signal<Option<ContextTarget>>,
+    mut tag_selection: Signal<std::collections::HashSet<usize>>,
+    mut selected_hash: Signal<Option<String>>,
+    index: usize,
+    hash: String,
+    x: f64,
+    y: f64,
+    from_keyboard: bool,
+) {
+    {
+        let mut selection = tag_selection.write();
+        if !selection.contains(&index) {
+            selection.clear();
+            selection.insert(index);
+        }
+    }
+    selected_hash.set(Some(hash));
+    context_menu.set(Some(ContextTarget {
+        index,
+        x,
+        y,
+        from_keyboard,
+    }));
 }
 
 /// Tag-filter predicate for one grid item (Phase 3 Slice 3, Task 4):
@@ -2737,6 +2850,10 @@ pub fn HomeView(
     // range extends from. Kept as a hub index (stable across
     // sort/filter changes); the range resolves its display position.
     let selection_anchor = use_signal(|| None::<usize>);
+    // In-app context menu (right-click / Shift+F10 / Menu key on a
+    // grid tile or row): the target item index, the clamped viewport
+    // origin and the keyboard-open flag; None = closed.
+    let context_menu = use_signal(|| None::<ContextTarget>);
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from
     // element-relative mouse coordinates over the fixed-width tile.
@@ -3144,6 +3261,12 @@ pub fn HomeView(
     let picker_now = picker_tag.read().clone();
     let picker_pos_now = *picker_pos.read();
     let selected_count = selection_indices.len();
+    // Context-menu shell state: `context_now` is the open target (None
+    // = closed) and the header names how many items the menu acts on
+    // (the right-clicked item is always in the selection, so 1 is the
+    // floor).
+    let context_now = *context_menu.read();
+    let context_count = selected_count.max(1);
     // Handler-specific copies for the toolbar batch toggle (exit
     // clears mode + selection in that one gesture).
     let mut batch_mode_button = batch_mode;
@@ -3999,6 +4122,20 @@ pub fn HomeView(
                                         let mut click_selection = tag_selection;
                                         let mut click_anchor = selection_anchor;
                                         let click_display = display_indices.clone();
+                                        // Context-menu open captures: the
+                                        // pointer route (right-click) and the
+                                        // keyboard route (Shift+F10 / Menu key
+                                        // in the row keydown below) share the
+                                        // same target rules.
+                                        let menu_open = context_menu;
+                                        let menu_selection = tag_selection;
+                                        let menu_hash = selected_hash;
+                                        let menu_index = item.index;
+                                        let menu_hash_value = item.hash.clone();
+                                        let key_menu = context_menu;
+                                        let mut key_menu_close = context_menu;
+                                        let key_hash = selected_hash;
+                                        let key_menu_hash = item.hash.clone();
                                         // Hover start (Slice 9, Task 2; Angular
                                         // thumbnail.ts ngOnInit/mouseLeft
                                         // defaultScreenOffset rule): a stored
@@ -4193,8 +4330,91 @@ pub fn HomeView(
                                                                 );
                                                             }
                                                         }
+                                                        // Keyboard context-menu route
+                                                        // (WAI-ARIA): Shift+F10 and the
+                                                        // Menu key open the same menu
+                                                        // at the focused row.
+                                                        Key::F10
+                                                            if e.modifiers()
+                                                                .contains(Modifiers::SHIFT) =>
+                                                        {
+                                                            e.prevent_default();
+                                                            let hash_for_open = key_menu_hash.clone();
+                                                            spawn(async move {
+                                                                let (x, y) =
+                                                                    clamped_menu_origin(None)
+                                                                        .await;
+                                                                open_context_target(
+                                                                    key_menu,
+                                                                    key_selection,
+                                                                    key_hash,
+                                                                    item_index,
+                                                                    hash_for_open,
+                                                                    x,
+                                                                    y,
+                                                                    true,
+                                                                );
+                                                            });
+                                                        }
+                                                        Key::ContextMenu => {
+                                                            e.prevent_default();
+                                                            let hash_for_open = key_menu_hash.clone();
+                                                            spawn(async move {
+                                                                let (x, y) =
+                                                                    clamped_menu_origin(None)
+                                                                        .await;
+                                                                open_context_target(
+                                                                    key_menu,
+                                                                    key_selection,
+                                                                    key_hash,
+                                                                    item_index,
+                                                                    hash_for_open,
+                                                                    x,
+                                                                    y,
+                                                                    true,
+                                                                );
+                                                            });
+                                                        }
+                                                        // Esc closes an open menu even
+                                                        // when focus stayed on this row
+                                                        // (autofocus fallback); with no
+                                                        // menu open it falls through to
+                                                        // the view's own handling.
+                                                        Key::Escape => {
+                                                            let menu_open =
+                                                                key_menu_close.read().is_some();
+                                                            if menu_open {
+                                                                e.stop_propagation();
+                                                                key_menu_close.set(None);
+                                                            }
+                                                        }
                                                         _ => {}
                                                     }
+                                                },
+                                                oncontextmenu: move |e: MouseEvent| {
+                                                    // In-app menu owns the gesture: no
+                                                    // native webview menu. The item joins
+                                                    // the selection when it is not already
+                                                    // a member, so the menu always acts on
+                                                    // a selection containing it.
+                                                    e.prevent_default();
+                                                    let point =
+                                                        (e.client_coordinates().x, e.client_coordinates().y);
+                                                    let hash_for_open = menu_hash_value.clone();
+                                                    spawn(async move {
+                                                        let (x, y) =
+                                                            clamped_menu_origin(Some(point)).await;
+                                                        open_context_target(
+                                                            menu_open,
+                                                            menu_selection,
+                                                            menu_hash,
+                                                            menu_index,
+                                                            hash_for_open,
+                                                            x,
+                                                            y,
+                                                            false,
+                                                        );
+                                                    });
                                                 },
                                                 onresize: move |e: ResizeEvent| {
                                                     if row_is_filmstrip {
@@ -4926,6 +5146,41 @@ pub fn HomeView(
                             }
                         }
                     }
+                    if let Some(target) = context_now {
+                        {
+                            let mut backdrop_close = context_menu;
+                            let mut menu_close_esc = context_menu;
+                            rsx! {
+                                div {
+                                    style: "position: fixed; inset: 0; z-index: 59;",
+                                    onclick: move |_| backdrop_close.set(None),
+                                }
+                                div {
+                                    class: "context-menu",
+                                    style: format!(
+                                        "left: {}px; top: {}px;",
+                                        target.x, target.y
+                                    ),
+                                    role: "menu",
+                                    tabindex: "0",
+                                    autofocus: true,
+                                    onkeydown: move |e: KeyboardEvent| {
+                                        // Esc closes only the menu and never leaks
+                                        // to the view behind it (full view, details,
+                                        // dialogs keep their own handlers).
+                                        if e.key() == Key::Escape {
+                                            e.stop_propagation();
+                                            menu_close_esc.set(None);
+                                        }
+                                    },
+                                    div {
+                                        class: "context-menu-header",
+                                        "{context_count}件を対象"
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -5267,6 +5522,13 @@ mod tests {
         assert_eq!(range_indices(3, 1, &visible), vec![30, 20, 40]);
         assert_eq!(range_indices(1, 1, &visible), vec![30]);
         assert!(range_indices(99, 1, &visible).is_empty()); // anchor not visible
+    }
+
+    #[test]
+    fn clamp_menu_pos_flips_near_edges() {
+        assert_eq!(clamp_menu_pos(10.0, 10.0, 1000.0, 800.0), (10.0, 10.0));
+        assert_eq!(clamp_menu_pos(990.0, 790.0, 1000.0, 800.0), (700.0, 380.0)); // 300x420 menu
+        assert_eq!(clamp_menu_pos(-5.0, -5.0, 1000.0, 800.0), (0.0, 0.0));
     }
 
     #[test]
