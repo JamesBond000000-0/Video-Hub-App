@@ -5,14 +5,16 @@
 # hub from COPIES of the two designated dioxus-spike-videos mp4s placed
 # FLAT in a fresh temp source dir. The spike folder itself is only
 # LISTED and READ (copied); listing + per-file SHA asserted
-# before/after. The app runs against a fresh temp portable settings
-# COPY via PORTABLE_EXECUTABLE_DIR (the repo's gate norm: the user's
-# real settings/hub are never written). The real
-# %APPDATA%\video-hub-app-2\playlists.json is captured (existence +
-# SHA-256) before any preflight check, backed up and hash-verified
-# before the app runs, and the finally verifies it byte-identical -
-# it never writes, restores over or removes the real file (portable
-# mode cannot touch it).
+# before/after. A SECOND hub (cross-hub leg) is imported the same way
+# from a one-video copy into its own output dir, so it has its own
+# hubPath, asset folder and thumbnail store. The app runs against a
+# fresh temp portable settings COPY via PORTABLE_EXECUTABLE_DIR (the
+# repo's gate norm: the user's real settings/hub are never written).
+# The real %APPDATA%\video-hub-app-2\playlists.json is captured
+# (existence + SHA-256) before any preflight check, backed up and
+# hash-verified before the app runs, and the finally verifies it
+# byte-identical - it never writes, restores over or removes the real
+# file (portable mode cannot touch it).
 #
 # Journey (single run, all gates recorded PASS/FAIL honestly;
 # infrastructure failures throw). Every persisted claim is verified by
@@ -24,19 +26,23 @@
 #   (3) open the panel -> the row shows 「1本」(UIA text) and disk has
 #       1 item.
 #   (4) pin -> disk pinned=true and the button flips to ピン留めを解除.
-#   (5) add a second video B from its own context menu -> disk 2 items
-#       in add order [A, B].
-#   (6) light screenshot of the panel detail (2 rows) -> clean close ->
-#       darkMode flipped in the settings COPY -> relaunch with the hub
-#       as argv -> dark screenshot; mean luma asserted (dark < 120,
-#       light - dark > 60) so a run that ignored darkMode cannot pass.
-#   (7) reorder (↓ on the first row) -> disk order [B, A].
-#   (8) ▶ -> playlist-play.pls written beside playlists.json and lists
-#       the two files in the reordered order (a cmd stub is the
-#       preferred player so no real media player opens).
-#   (9) remove one item (✕) -> disk 1 item and BOTH media files still
+#   (5) light screenshot of the panel detail (1 row) -> clean close ->
+#       hub 2 imported -> darkMode flipped in the settings COPY ->
+#       relaunch with hub 2 as argv.
+#   (6) CROSS-HUB: add one video C from hub 2's context menu -> the same
+#       playlist now holds A (hub 1) and C (hub 2): disk hubPaths differ,
+#       both per-hub thumbnail copies exist, and the panel detail shows
+#       both rows.
+#   (7) dark screenshot of the panel detail; mean luma asserted
+#       (dark < 120, light - dark > 60) so a run that ignored darkMode
+#       cannot pass.
+#   (8) reorder (↓ on the first row) -> disk order [C, A].
+#   (9) ▶ -> playlist-play.pls written beside playlists.json and lists
+#       the two files in the reordered order, both hubs mixed (a cmd
+#       stub is the preferred player so no real media player opens).
+#   (10) remove one item (✕) -> disk 1 item and BOTH media files still
 #       exist.
-#   (10) delete the playlist (🗑 -> confirmation mentions the videos are
+#   (11) delete the playlist (🗑 -> confirmation mentions the videos are
 #       kept -> 削除) -> disk 0 playlists and BOTH media files still
 #       exist.
 # Clean X exit; guarded fixture SHAs asserted before/after.
@@ -70,10 +76,13 @@ $LblRemove     = JP @(0x30D7,0x30EC,0x30A4,0x30EA,0x30B9,0x30C8,0x304B,0x3089,0x
 $BtnCancel     = JP @(0x30AD,0x30E3,0x30F3,0x30BB,0x30EB)                     # キャンセル
 $ConfirmKeep   = JP @(0x52D5,0x753B,0x30D5,0x30A1,0x30A4,0x30EB,0x306F,0x524A,0x9664,0x3055,0x308C,0x307E,0x305B,0x3093) # 動画ファイルは削除されません
 $OneItemCount  = "1$(JP @(0x672C))"                                           # 1本
-$NeedleGrid2   = 'rendering 0..2 of 2'
+$TwoItemCount  = "2$(JP @(0x672C))"                                           # 2本
+$NeedleGridHub1 = 'rendering 0..2 of 2'
+$NeedleGridHub2 = 'rendering 0..1 of 1'
 
 $SpikeDir     = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $HubName      = 'dioxus task23 hub'
+$HubName2     = 'dioxus task23 hub2'
 $WindowTitle  = 'Video Hub App 3'
 $PlaylistName = $BtnPlaylists  # default unique_name("") name of the created playlist
 
@@ -82,8 +91,11 @@ $Exe          = Join-Path $AppDir 'target\debug\vha-desktop.exe'
 $OutDir       = Join-Path $PSScriptRoot 'task23-out'
 $UiDir        = Join-Path $PSScriptRoot 'ui-redesign'
 $SrcDir       = Join-Path $env:TEMP 'opencode\dioxus-task23-src'
+$SrcDir2      = Join-Path $env:TEMP 'opencode\dioxus-task23-src2'
 $HubOut       = Join-Path $env:TEMP 'opencode\dioxus-task23-hub-out'
+$HubOut2      = Join-Path $env:TEMP 'opencode\dioxus-task23-hub-out2'
 $HubPath      = Join-Path $HubOut "$HubName.vha2"
+$HubPath2     = Join-Path $HubOut2 "$HubName2.vha2"
 $DownloadsVcHub = 'C:\Users\match\Downloads\visual-check2\gerrardon.vha2'
 $TempVcHub      = Join-Path $env:TEMP 'opencode\visual-check2\gerrardon.vha2'
 $VcHub          = if (Test-Path $DownloadsVcHub) { $DownloadsVcHub } else { $TempVcHub }
@@ -305,6 +317,18 @@ function Test-TextPresent($root, [string]$needle) {
     }
     return $null
 }
+function Find-TextMatching($root, [string]$expected) {
+    # Text element whose rendered name matches $expected (exact, or a
+    # prefix when the UI truncates long titles with an ellipsis).
+    foreach ($el in (Get-AllElements $root)) {
+        try {
+            if ($el.Current.ControlType.ProgrammaticName -ne 'ControlType.Text') { continue }
+            $n = "$($el.Current.Name)"
+            if ($n -and (Title-Matches $n $expected)) { return $n }
+        } catch {}
+    }
+    return $null
+}
 function Wait-Text($root, [string]$needle, [int]$seconds) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
@@ -438,6 +462,77 @@ function Clean-Close([string]$label) {
     $script:CurProc = $null
     $script:Hwnd = [IntPtr]::Zero
     return $exited
+}
+function New-HubViaWizard([string]$name, [string]$sourceDir, [string]$outputDir, [string]$gridNeedle, [int]$expectImages) {
+    # task17/task22 wizard flow, parameterized so the gate can build a
+    # second hub later in the same session (cross-hub leg).
+    $hubPath = Join-Path $outputDir "$name.vha2"
+    $root = Get-Root
+    if (-not (Invoke-ButtonByName $root $BtnWizard)) { throw "new-hub button not invoked ($name)" }
+    Start-Sleep -Milliseconds 1200
+    $root = Get-Root
+    $setHow = Set-EditValue $root $AriaHubName $name
+    Start-Sleep -Milliseconds 600
+    $root = Get-Root
+    # The source row shows 選択 when empty and 変更 when a previous wizard
+    # left a path behind, so accept either (the source row is the topmost).
+    $selectButtons = @(Find-ButtonsByName $root $BtnSelect)
+    $changeBefore = @(Find-ButtonsByName $root $BtnChange)
+    $sourceInvoked = $false
+    if ($selectButtons.Count -ge 1) {
+        $sortedSel = @($selectButtons | Sort-Object { $_.Current.BoundingRectangle.Y })
+        $null = Scroll-IntoView $sortedSel[0]
+        Start-Sleep -Milliseconds 300
+        $sortedSel[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $sourceInvoked = $true
+    } elseif ($changeBefore.Count -ge 1) {
+        $sortedChg = @($changeBefore | Sort-Object { $_.Current.BoundingRectangle.Y })
+        $null = Scroll-IntoView $sortedChg[0]
+        Start-Sleep -Milliseconds 300
+        $sortedChg[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $sourceInvoked = $true
+    }
+    if (-not $sourceInvoked) { throw "source folder button not found ($name)" }
+    Start-Sleep -Milliseconds 1800
+    $pick1 = Pick-FolderViaDialog $sourceDir
+    Start-Sleep -Milliseconds 1500
+    $srcText = Wait-Text (Get-Root) $sourceDir 10
+    if ($null -eq $srcText) { throw "source path not shown after folder pick ($name)" }
+    $root = Get-Root
+    $changeButtons = @(Find-ButtonsByName $root $BtnChange)
+    $outputInvoked = $false
+    if ($changeButtons.Count -ge 1) {
+        $sortedDesc = @($changeButtons | Sort-Object { $_.Current.BoundingRectangle.Y } -Descending)
+        $sortedDesc[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $outputInvoked = $true
+    } elseif (Invoke-ButtonByName $root $BtnSelect) { $outputInvoked = $true }
+    if (-not $outputInvoked) { throw "output folder button not invoked ($name)" }
+    Start-Sleep -Milliseconds 1800
+    $pick2 = Pick-FolderViaDialog $outputDir
+    Start-Sleep -Milliseconds 1500
+    $outText = Test-TextPresent (Get-Root) $outputDir
+    if ($null -eq $outText) { throw "output path not shown after folder pick ($name)" }
+    $createEnabled = $false
+    foreach ($b in (Get-Buttons (Get-Root))) { try { if ($b.Current.Name -eq $BtnCreate) { $createEnabled = [bool]$b.Current.IsEnabled } } catch {} }
+    if (-not $createEnabled) { throw "Create button not enabled after fill ($name)" }
+    [void][Win32T23]::SetForegroundWindow($script:Hwnd)
+    Start-Sleep -Milliseconds 400
+    $root = Get-Root
+    if (-not (Invoke-ButtonByName $root $BtnCreate)) { throw "create button not invoked ($name)" }
+    $grid = $null
+    for ($i = 0; $i -lt 240 -and $null -eq $grid; $i++) {
+        Start-Sleep -Milliseconds 1000
+        try { $grid = Test-TextPresent (Get-Root) $gridNeedle } catch {}
+    }
+    if ($null -eq $grid) { throw "grid [$gridNeedle] never appeared after wizard import ($name)" }
+    $imagesPoll = Poll-FileCond 60 {
+        try {
+            $j = Get-Content $hubPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            return (@($j.images).Count -eq $expectImages)
+        } catch { return $false }
+    }
+    if (-not $imagesPoll) { throw "copy hub on disk does not hold $expectImages images after wizard import ($name)" }
+    return "name=$name hubNameSet=$setHow sourcePick=$pick1 outputPick=$pick2 grid=[$grid] diskImages=$expectImages hub=$hubPath"
 }
 function Read-JsonRetry([string]$path, [int]$retrySec = 10) {
     $deadline = (Get-Date).AddSeconds($retrySec)
@@ -752,6 +847,7 @@ $gateCreateAdd   = 'FAIL-DEAD'
 $gatePanelCount  = 'FAIL-DEAD'
 $gatePin         = 'FAIL-DEAD'
 $gateSecondAdd   = 'FAIL-DEAD'
+$gateCrossHub    = 'FAIL-DEAD'
 $gateLightShot   = 'FAIL-DEAD'
 $gateDarkShot    = 'FAIL-DEAD'
 $gateReorder     = 'FAIL-DEAD'
@@ -813,8 +909,12 @@ try {
     New-Item -ItemType Directory -Path $SrcDir | Out-Null
     Copy-Item $fileA.FullName (Join-Path $SrcDir $fileA.Name)
     Copy-Item $fileB.FullName (Join-Path $SrcDir $fileB.Name)
+    # Second source dir for the second hub: ONE video copy.
+    if (Test-Path $SrcDir2) { Remove-Item $SrcDir2 -Recurse -Force }
+    New-Item -ItemType Directory -Path $SrcDir2 | Out-Null
+    Copy-Item $fileB.FullName (Join-Path $SrcDir2 $fileB.Name)
     $srcListing = @(Get-ChildItem $SrcDir -File | ForEach-Object { "$($_.Name)($($_.Length))" })
-    $note += "tempSrc=$SrcDir files=$($srcListing -join '|')"
+    $note += "tempSrc=$SrcDir files=$($srcListing -join '|') tempSrc2=$SrcDir2 files=$(@(Get-ChildItem $SrcDir2 -File | ForEach-Object { "$($_.Name)($($_.Length))" }) -join '|')"
     if (@(Get-ChildItem $SrcDir -File).Count -ne 2) { throw "temp source does not hold exactly 2 mp4 copies" }
     if (-not (Assert-SpikeShas 'after-copy' $spikeShaBefore)) { throw "spike mp4 SHA changed during temp copy (forbidden)" }
     Log-Step 'spike-layout' 'PASS' "temp source layout flat (both mp4 COPIES); spike originals untouched (listing 2 mp4s, SHAs unchanged)"
@@ -826,7 +926,9 @@ try {
     $note += "tempSettingsCopySha=$((Get-FileHash $TestSettings -Algorithm SHA256).Hash) darkMode0=$(Get-SettingToggle $TestSettings 'darkMode')"
     if (Test-Path $HubOut) { Remove-Item $HubOut -Recurse -Force }
     New-Item -ItemType Directory -Path $HubOut | Out-Null
-    $note += "hubOutFresh=$HubOut hubPath=$HubPath portable=$Portable"
+    if (Test-Path $HubOut2) { Remove-Item $HubOut2 -Recurse -Force }
+    New-Item -ItemType Directory -Path $HubOut2 | Out-Null
+    $note += "hubOutFresh=$HubOut hubPath=$HubPath hubOut2Fresh=$HubOut2 hubPath2=$HubPath2 portable=$Portable"
 
     $env:PORTABLE_EXECUTABLE_DIR = $Portable
 
@@ -835,67 +937,8 @@ try {
     $note += "launch1 hwnd=$($script:Hwnd) pid=$($proc.Id)"
     Save-FullScreenshot (Shot 'task23-00-launch.png')
 
-    $root = Get-Root
-    if (-not (Invoke-ButtonByName $root $BtnWizard)) { throw "new-hub button not invoked" }
-    Start-Sleep -Milliseconds 1200
-    $root = Get-Root
-    $setHow = Set-EditValue $root $AriaHubName $HubName
-    $note += "hubNameSet=$setHow value=$HubName"
-    Start-Sleep -Milliseconds 600
-    $root = Get-Root
-    $selectButtons = @(Find-ButtonsByName $root $BtnSelect)
-    if ($selectButtons.Count -lt 1) { throw "source folder button not found" }
-    $sortedSel = @($selectButtons | Sort-Object { $_.Current.BoundingRectangle.Y })
-    $null = Scroll-IntoView $sortedSel[0]
-    Start-Sleep -Milliseconds 300
-    $sortedSel[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    Start-Sleep -Milliseconds 1800
-    $pick1 = Pick-FolderViaDialog $SrcDir
-    $note += "sourcePick=$pick1"
-    Start-Sleep -Milliseconds 1500
-    $srcText = Wait-Text (Get-Root) $SrcDir 10
-    $note += "sourcePathShown=[$srcText]"
-    if ($null -eq $srcText) { throw "source path not shown after folder pick" }
-    $root = Get-Root
-    $changeButtons = @(Find-ButtonsByName $root $BtnChange)
-    $outputInvoked = $false
-    if ($changeButtons.Count -ge 1) {
-        $sortedDesc = @($changeButtons | Sort-Object { $_.Current.BoundingRectangle.Y } -Descending)
-        $sortedDesc[0].GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $outputInvoked = $true
-    } elseif (Invoke-ButtonByName $root $BtnSelect) { $outputInvoked = $true }
-    if (-not $outputInvoked) { throw "output folder button not invoked" }
-    Start-Sleep -Milliseconds 1800
-    $pick2 = Pick-FolderViaDialog $HubOut
-    $note += "outputPick=$pick2"
-    Start-Sleep -Milliseconds 1500
-    $outText = Test-TextPresent (Get-Root) $HubOut
-    $note += "outputPathShown=[$outText]"
-    if ($null -eq $outText) { throw "output path not shown after folder pick" }
-    $createEnabled = $false
-    foreach ($b in (Get-Buttons (Get-Root))) { try { if ($b.Current.Name -eq $BtnCreate) { $createEnabled = [bool]$b.Current.IsEnabled } } catch {} }
-    $note += "createEnabledAfterFill=$createEnabled"
-    if (-not $createEnabled) { throw "Create button not enabled after fill" }
-    [void][Win32T23]::SetForegroundWindow($script:Hwnd)
-    Start-Sleep -Milliseconds 400
-    try { Save-FullScreenshot (Shot 'task23-01-wizard-filled.png') } catch {}
-    $root = Get-Root
-    if (-not (Invoke-ButtonByName $root $BtnCreate)) { throw "create button not invoked" }
-    $grid2 = $null
-    for ($i = 0; $i -lt 240 -and $null -eq $grid2; $i++) {
-        Start-Sleep -Milliseconds 1000
-        try { $grid2 = Test-TextPresent (Get-Root) $NeedleGrid2 } catch {}
-    }
-    $note += "gridAfterWizard=[$grid2]"
-    if ($null -eq $grid2) { throw "grid with 2 items never appeared after wizard import" }
-    $hubOkPoll = Poll-FileCond 60 {
-        try {
-            $j = Get-Content $HubPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            return (@($j.images).Count -eq 2)
-        } catch { return $false }
-    }
-    $note += "diskHubImages2Poll=$hubOkPoll"
-    if (-not $hubOkPoll) { throw "copy hub on disk does not hold 2 images after wizard import" }
+    $wiz1 = New-HubViaWizard $HubName $SrcDir $HubOut $NeedleGridHub1 2
+    $note += "wizard1: $wiz1"
     Save-FullScreenshot (Shot 'task23-02-grid2-after-wizard.png')
     $hubNow = (Read-JsonRetry $HubPath 20).Json
     if ($null -eq $hubNow) { throw "copy hub .vha2 not readable after wizard import" }
@@ -909,7 +952,7 @@ try {
     $script:TitleA = Get-HubTitle $imgA
     $script:TitleB = Get-HubTitle $imgB
     $note += "hashA=$script:HashA titleA=[$script:TitleA] hashB=$script:HashB titleB=[$script:TitleB]"
-    Log-Step 'wizard-import' 'PASS' "2 videos imported from flat temp source layout; hub on disk has 2 images"
+    Log-Step 'wizard-import' 'PASS' "hub 1: 2 videos imported from flat temp source layout; hub on disk has 2 images"
 
     $tileReady = Poll-FileCond 30 { $null -ne (Get-TileButtonByTitle $script:TitleA) -and $null -ne (Get-TileButtonByTitle $script:TitleB) }
     $note += "tileButtonsReady=$tileReady"
@@ -970,25 +1013,7 @@ try {
     $closePanel1 = Close-Panel
     $note += "panelClosedAfterPin=$closePanel1"
 
-    # ================= (5) Add a second video from B's menu =================
-    $expPathB = Join-Path $SrcDir "$($imgB.fileName)"
-    $tileB = Get-TileButtonByTitle $script:TitleB
-    $open2 = Open-MenuOnTile $tileB
-    $addBRetry = Retry-Leg 4 {
-        if (@(Get-PlaylistItemPaths).Count -ge 2) { return 'already-2' }
-        if (-not (Menu-IsOpen)) { $null = Open-MenuOnTile (Get-TileButtonByTitle $script:TitleB) }
-        return (Click-MenuItemInMenu $PlaylistName)
-    } {
-        return (@(Get-PlaylistItemPaths).Count -eq 2)
-    }
-    $twoAdded = $addBRetry.Ok -and (Wait-PlaylistPaths @($expPathA, $expPathB) 10)
-    $pathsNow = @(Get-PlaylistItemPaths)
-    $gateSecondAdd = if ($twoAdded) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'second-add' $gateSecondAdd "right-click B ($open2); menu row [$PlaylistName] retry=$($addBRetry.Detail); disk items=$($pathsNow.Count) order=[$($pathsNow -join ' | ')] expected [A,B]=$twoAdded"
-    $close2 = Close-Menu
-    $note += "menuClosedAfterSecondAdd=$close2"
-
-    # ================= (6) Light screenshot of the panel detail =================
+    # ================= (5) Light screenshot of the panel detail =================
     $openPanel2 = Open-Panel
     $detail1 = Open-PlaylistDetail
     Start-Sleep -Milliseconds 1200
@@ -998,28 +1023,83 @@ try {
     $lightOk = $openPanel2.Ok -and $detail1.Ok -and (Test-Path $LightPng) -and ($lightLuma -gt 150)
     $gateLightShot = if ($lightOk) { 'PASS' } else { 'FAIL' }
     Log-Gate 'light-shot' $gateLightShot "panel opened=$($openPanel2.Ok) ($($openPanel2.Detail)); detail opened=$($detail1.Ok) ($($detail1.Detail)); saved $LightPng luma=$lightLuma (light>150 required)"
+    $closePanel2 = Close-Panel
+    $note += "panelClosedBeforeSecondHub=$closePanel2"
+
+    # ================= Second hub copy (cross-hub leg setup) =================
+    # Hub 2 is imported from a ONE-video copy (the other spike mp4) into a
+    # second output dir: a real second hub with its own hubPath, asset
+    # folder and thumbnail store, opened again by argv after the relaunch.
+    $wiz2 = New-HubViaWizard $HubName2 $SrcDir2 $HubOut2 $NeedleGridHub2 1
+    $note += "wizard2: $wiz2"
+    $hub2Now = (Read-JsonRetry $HubPath2 20).Json
+    if ($null -eq $hub2Now) { throw "second hub .vha2 not readable after wizard import" }
+    $imgC = @($hub2Now.images)[0]
+    if ($null -eq $imgC) { throw "second hub on disk carries no image" }
+    $script:HashC = "$($imgC.hash)"
+    $script:TitleC = Get-HubTitle $imgC
+    $note += "hashC=$script:HashC titleC=[$script:TitleC] hub2=$HubPath2"
+    Log-Step 'wizard-import-2' 'PASS' "hub 2: 1 video imported; second hub on disk at $HubPath2"
     [void](Clean-Close 'launch1')
     $proc = $null
     Start-Sleep -Milliseconds 1500
 
-    # ================= Dark relaunch =================
+    # ================= Dark relaunch against HUB 2 =================
     $themeHow = Set-DarkModeOnDisk $true
     $playerHow = Set-PreferredPlayerOnDisk
     $note += "launch2 settings: $themeHow $playerHow"
-    $l2 = Launch-App $HubPath; $proc = $l2.Proc; $script:CurProc = $proc
-    $note += "launch2 hwnd=$($script:Hwnd) pid=$($proc.Id)"
-    $tileReady2 = Poll-FileCond 60 { ($null -ne (Get-TileButtonByTitle $script:TitleA)) -and ($null -ne (Get-TileButtonByTitle $script:TitleB)) }
+    $l2 = Launch-App $HubPath2; $proc = $l2.Proc; $script:CurProc = $proc
+    $note += "launch2 hwnd=$($script:Hwnd) pid=$($proc.Id) hub=$HubPath2"
+    $tileReady2 = Poll-FileCond 60 { $null -ne (Get-TileButtonByTitle $script:TitleC) }
     $note += "launch2TilesReady=$tileReady2 gridTotal=$(Get-GridTotalNow)"
-    if (-not $tileReady2) { throw "tiles not back after dark relaunch (argv hub open)" }
+    if (-not $tileReady2) { throw "tiles not back after dark relaunch (argv second hub open)" }
+
+    # ================= (6) Add hub 2's video to the same playlist =================
+    $expPathC = Join-Path $SrcDir2 "$($imgC.fileName)"
+    $open2 = Open-MenuOnTile (Get-TileButtonByTitle $script:TitleC)
+    $addCRetry = Retry-Leg 4 {
+        if (@(Get-PlaylistItemPaths).Count -ge 2) { return 'already-2' }
+        if (-not (Menu-IsOpen)) { $null = Open-MenuOnTile (Get-TileButtonByTitle $script:TitleC) }
+        return (Click-MenuItemInMenu $PlaylistName)
+    } {
+        return (@(Get-PlaylistItemPaths).Count -eq 2)
+    }
+    $twoAdded = $addCRetry.Ok -and (Wait-PlaylistPaths @($expPathA, $expPathC) 10)
+    $pathsNow = @(Get-PlaylistItemPaths)
+    $gateSecondAdd = if ($twoAdded) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'second-add' $gateSecondAdd "right-click hub-2 tile C ($open2); menu row [$PlaylistName] retry=$($addCRetry.Detail); disk items=$($pathsNow.Count) order=[A=$($pathsNow[0] -eq $expPathA) C=$($pathsNow[1] -eq $expPathC)] twoAdded=$twoAdded"
+    $close2 = Close-Menu
+    $note += "menuClosedAfterSecondAdd=$close2"
+
+    # ---- (a) per-item hubPath differs: the playlist mixes both hubs ----
+    $mixed = Get-FirstPlaylist
+    $mixedItems = @($mixed.items)
+    $hubPath0 = if ($mixedItems.Count -ge 1) { "$($mixedItems[0].hubPath)" } else { '' }
+    $hubPath1 = if ($mixedItems.Count -ge 2) { "$($mixedItems[1].hubPath)" } else { '' }
+    $hub0Ok = ($hubPath0 -eq $HubPath)
+    $hub1Ok = ($hubPath1 -eq $HubPath2)
+    $hubsDiffer = ($hubPath0 -ne $hubPath1) -and $hub0Ok -and $hub1Ok
+    $thumbAFile = Join-Path $Portable "playlist-thumbs\$($script:HashA).jpg"
+    $thumbCFile = Join-Path $Portable "playlist-thumbs\$($script:HashC).jpg"
+    $thumbsOk = (Test-Path $thumbAFile) -and (Test-Path $thumbCFile)
+    $gateCrossHub = if ($hubsDiffer -and $thumbsOk) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'cross-hub' $gateCrossHub "disk item hubPaths=[$hubPath0 | $hubPath1] expected=[$HubPath | $HubPath2] hub1Ok=$hub0Ok hub2Ok=$hub1Ok differ=$hubsDiffer; per-hub thumbnail copies exist=$thumbsOk"
+
+    # ================= (6b) Dark screenshot + panel shows both hubs =================
     $openPanel3 = Open-Panel
+    $countText2 = Test-TextPresent (Get-Root) $TwoItemCount
     $detail2 = Open-PlaylistDetail
+    $bothShown = Poll-FileCond 10 {
+        $removeRows = @(Find-ButtonsByNameExact (Get-Root) $LblRemove).Count
+        return ($removeRows -eq 2) -and ($null -ne (Find-TextMatching (Get-Root) $script:TitleA)) -and ($null -ne (Find-TextMatching (Get-Root) $script:TitleC))
+    }
     Start-Sleep -Milliseconds 1200
     Ensure-Foreground
     Save-FullScreenshot $DarkPng
     $darkLuma = Get-ImageMeanLuma $DarkPng
     $lumaOk = ($lightLuma -ge 0) -and ($darkLuma -ge 0) -and (($lightLuma - $darkLuma) -gt 60) -and ($darkLuma -lt 120)
-    $gateDarkShot = if ($openPanel3.Ok -and $detail2.Ok -and (Test-Path $DarkPng) -and $lumaOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'dark-shot' $gateDarkShot "panel opened=$($openPanel3.Ok) ($($openPanel3.Detail)); detail opened=$($detail2.Ok) ($($detail2.Detail)); saved $DarkPng luma=$darkLuma; light=$lightLuma diff=$([Math]::Round($lightLuma - $darkLuma,1)) ok=$lumaOk (dark<120 and light-dark>60)"
+    $gateDarkShot = if ($openPanel3.Ok -and $detail2.Ok -and $bothShown -and (Test-Path $DarkPng) -and $lumaOk) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'dark-shot' $gateDarkShot "panel opened=$($openPanel3.Ok) ($($openPanel3.Detail)); list count 2本=[$countText2]; detail opened=$($detail2.Ok) ($($detail2.Detail)); both hub items shown=$bothShown; saved $DarkPng luma=$darkLuma; light=$lightLuma diff=$([Math]::Round($lightLuma - $darkLuma,1)) ok=$lumaOk (dark<120 and light-dark>60)"
 
     # ================= (7) Reorder: ↓ on the first row =================
     $before = @(Get-PlaylistItemPaths)
@@ -1050,6 +1130,10 @@ try {
     $plsWritten = $playRetry.Ok
     $plsLines = Get-PlsLines
     $order = @(Get-PlaylistItemPaths)
+    # (b) the .pls must carry both hubs' items: the two disk hubPaths differ
+    # and each .pls path belongs to one of them (paths are absolute).
+    $mixedAtPlay = @((Get-FirstPlaylist).items | ForEach-Object { "$($_.hubPath)" } | Select-Object -Unique)
+    $hubsAtPlayOk = ($mixedAtPlay.Count -eq 2) -and ($mixedAtPlay -contains $HubPath) -and ($mixedAtPlay -contains $HubPath2)
     $plsOk = $false
     $plsDetail = 'pls-missing'
     if ($null -ne $plsLines) {
@@ -1063,9 +1147,9 @@ try {
         $byName = ($f1v.EndsWith((Split-Path $want1 -Leaf))) -and ($f2v.EndsWith((Split-Path $want2 -Leaf)))
         $entries = @($plsLines | Where-Object { $_ -like 'File*=*' }).Count
         $plsOk = ($plsLines[0] -eq '[playlist]') -and $plsLines.Contains('NumberOfEntries=2') -and $entries -eq 2 -and $exact -and $byName -and $plsLines.Contains('Version=2')
-        $plsDetail = "lines=$($plsLines -join ' || ') file1=[$f1v] file2=[$f2v] want=[$want1 | $want2] exact=$exact byName=$byName entries=$entries"
+        $plsDetail = "lines=$($plsLines -join ' || ') file1=[$f1v] file2=[$f2v] want=[$want1 | $want2] exact=$exact byName=$byName entries=$entries hubsAtPlay=[$($mixedAtPlay -join ' | ')] hubsAtPlayOk=$hubsAtPlayOk"
     }
-    $gatePlayPls = if ($plsWritten -and $plsOk) { 'PASS' } else { 'FAIL' }
+    $gatePlayPls = if ($plsWritten -and $plsOk -and $hubsAtPlayOk) { 'PASS' } else { 'FAIL' }
     Log-Gate 'play-pls' $gatePlayPls "▶ clicked retry=$($playRetry.Detail); pls written=$plsWritten path=$PlsPath; $plsDetail"
 
     # ================= (9) Remove one item -> files intact =================
@@ -1079,7 +1163,7 @@ try {
     }
     $oneLeft = $rmRetry.Ok
     $pathsLeft = @(Get-PlaylistItemPaths)
-    $filesStill = @($expPathA, $expPathB) | ForEach-Object { Test-Path $_ }
+    $filesStill = @($expPathA, $expPathC) | ForEach-Object { Test-Path $_ }
     $filesStillOk = -not ($filesStill -contains $false)
     $gateRemoveOne = if ($oneLeft -and $filesStillOk) { 'PASS' } else { 'FAIL' }
     Log-Gate 'remove-one' $gateRemoveOne "✕ on first row retry=$($rmRetry.Detail); disk items=1=$oneLeft left=[$($pathsLeft -join ' | ')]; media files still exist=$filesStillOk ($($filesStill -join ','))"
@@ -1125,7 +1209,7 @@ try {
             }
         }
     }
-    $filesAfterDelete = @($expPathA, $expPathB) | ForEach-Object { Test-Path $_ }
+    $filesAfterDelete = @($expPathA, $expPathC) | ForEach-Object { Test-Path $_ }
     $filesAfterOk = -not ($filesAfterDelete -contains $false)
     $modalGone = Poll-FileCond 5 { @(Find-ButtonsByNameExact (Get-Root) $BtnCancel).Count -eq 0 }
     $gateDeletePl = if ($listShown -and ($null -ne $cancelEl) -and ($null -ne $modalText) -and $deleted -and $filesAfterOk) { 'PASS' } else { 'FAIL' }
@@ -1136,7 +1220,7 @@ try {
     $proc = $null
     Log-Step 'clean-close' 'PASS' "clean X exit after all legs"
 
-    $allGates = @($gateMenuSection,$gateCreateAdd,$gatePanelCount,$gatePin,$gateSecondAdd,$gateLightShot,$gateDarkShot,$gateReorder,$gatePlayPls,$gateRemoveOne,$gateDeletePl)
+    $allGates = @($gateMenuSection,$gateCreateAdd,$gatePanelCount,$gatePin,$gateSecondAdd,$gateCrossHub,$gateLightShot,$gateDarkShot,$gateReorder,$gatePlayPls,$gateRemoveOne,$gateDeletePl)
     $corePass = ($allGates -notcontains 'FAIL') -and ($allGates -notcontains 'FAIL-DEAD')
 } catch {
     try {
