@@ -2601,6 +2601,7 @@ pub fn App() -> Element {
                         div { style: "width: 100%;",
                             crate::home::HomeView {
                                 hub_object: hub_now.clone(),
+                                hub_path,
                                 on_open: on_open_item,
                                 media_epoch: *media_epoch.read(),
                                 face_index,

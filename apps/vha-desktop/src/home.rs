@@ -36,8 +36,8 @@ use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
 use crate::playlists::{
-    Playlist, PlaylistItem, PlaylistsFile, move_item, remove_item, save_playlists, sorted_indices,
-    unique_name,
+    Playlist, PlaylistItem, PlaylistsFile, add_item, contains_path, copy_thumbnail, move_item,
+    remove_item, save_playlists, sorted_indices, unique_name,
 };
 use crate::protocol::{face_crop_url, media_url};
 use crate::query::{
@@ -2752,6 +2752,10 @@ fn MetaEditor(
 #[component]
 pub fn HomeView(
     hub_object: Option<Value>,
+    /// Absolute path of the open hub (`.vha2`): playlist items store it as
+    /// `hubPath` for display, and the context menu derives the hub asset
+    /// folder from its parent plus the hub object's `hubName`.
+    hub_path: Signal<String>,
     on_open: EventHandler<(usize, Option<usize>)>,
     /// Bumped by the bridge when a scan finishes; media elements
     /// are keyed by it so thumbnails extracted after the tile
@@ -3046,6 +3050,10 @@ pub fn HomeView(
     // Draft for the context menu's add-tag input (Task 4): Enter
     // submits it to the whole selection and clears it.
     let menu_tag_draft = use_signal(String::new);
+    // Save error for the context menu's playlist section (Task 5): kept
+    // apart from the global status line so a successful add never
+    // clears an unrelated status message.
+    let playlist_menu_note = use_signal(String::new);
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from
     // element-relative mouse coordinates over the fixed-width tile.
@@ -3506,6 +3514,52 @@ pub fn HomeView(
                 .is_some_and(file_row_is_favorite)
         });
     let context_count = context_targets.len().max(1);
+    // Playlist section (Task 5) is menu-only as well: capture the target
+    // items (identity, title, hash) and the open hub's asset folder for
+    // their thumbnail copies while the menu is open. A closed menu costs
+    // nothing.
+    let (menu_playlist_items, menu_asset_folder) = if context_now.is_some() {
+        let hub_path_now = hub_path.read().clone();
+        let asset_folder = hub_asset_folder(&hub_path_now, &hub_object);
+        let added_at = unix_now();
+        let targets: Vec<PlaylistItem> = context_targets
+            .iter()
+            .filter_map(|index| {
+                let item = items.iter().find(|item| item.index == *index)?;
+                let path = full_path_for(&hub_object, item)?;
+                Some(PlaylistItem {
+                    hub_path: hub_path_now.clone(),
+                    partial_path: item.partial_path.clone(),
+                    file_name: item.file_name.clone(),
+                    hash: item.hash.clone(),
+                    path: path.to_string_lossy().to_string(),
+                    title: if item.clean_name.is_empty() {
+                        item.file_name.clone()
+                    } else {
+                        item.clean_name.clone()
+                    },
+                    kind: if item.is_photo {
+                        "photo".to_string()
+                    } else {
+                        "video".to_string()
+                    },
+                    added_at,
+                })
+            })
+            .collect();
+        (targets, asset_folder)
+    } else {
+        (Vec::new(), None)
+    };
+    // Playlists as of this render: the menu rows derive ✓ from it, and
+    // every click re-reads the Signal for the live list before saving.
+    let menu_playlists_now = if context_now.is_some() {
+        playlists.read().clone()
+    } else {
+        PlaylistsFile::default()
+    };
+    let playlists_load_failed_now = *playlists_load_failed.read();
+    let playlist_menu_note_now = playlist_menu_note.read().clone();
     // Tag section data (Task 4) is menu-only: computed while the
     // context menu is open, never for a closed menu (a select-all on a
     // large hub would otherwise rescan the whole hub every render).
@@ -5719,6 +5773,98 @@ pub fn HomeView(
                                                         }
                                                     }
                                                 }
+                                                // Playlist section (Task 5): one row
+                                                // per playlist with ✓ when every
+                                                // target is already in it (the
+                                                // click adds only the missing
+                                                // ones), plus create-and-add.
+                                                // Stays open like the tag section
+                                                // so repeated adds stay in place.
+                                                div { class: "context-menu-sep" }
+                                                div { class: "context-menu-header", "プレイリストに追加…" }
+                                                for playlist in menu_playlists_now.playlists.iter().cloned() {
+                                                    {
+                                                        let row_all_in = !menu_playlist_items.is_empty()
+                                                            && menu_playlist_items
+                                                                .iter()
+                                                                .all(|target| contains_path(&playlist.items, &target.path));
+                                                        let row_id = playlist.id.clone();
+                                                        let row_name = playlist.name.clone();
+                                                        let row_targets = menu_playlist_items.clone();
+                                                        let row_asset = menu_asset_folder.clone();
+                                                        let mut row_playlists = playlists;
+                                                        let mut row_note = playlist_menu_note;
+                                                        let row_load_failed = playlists_load_failed_now;
+                                                        rsx! {
+                                                            button {
+                                                                key: "menu-playlist-{row_id}",
+                                                                class: "context-menu-item",
+                                                                onclick: move |_| {
+                                                                    let mut next = row_playlists.read().clone();
+                                                                    let mut changed = false;
+                                                                    for target in &row_targets {
+                                                                        changed |= add_item(&mut next, &row_id, target.clone());
+                                                                    }
+                                                                    if changed {
+                                                                        persist_playlists(
+                                                                            &next,
+                                                                            &mut row_playlists,
+                                                                            row_load_failed,
+                                                                            &mut row_note,
+                                                                        );
+                                                                    }
+                                                                    copy_playlist_thumbnails(&row_targets, row_asset.as_deref());
+                                                                },
+                                                                if row_all_in { span { "✓" } }
+                                                                "{row_name}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                {
+                                                    let new_targets = menu_playlist_items.clone();
+                                                    let new_asset = menu_asset_folder.clone();
+                                                    let mut new_playlists = playlists;
+                                                    let mut new_note = playlist_menu_note;
+                                                    let new_load_failed = playlists_load_failed_now;
+                                                    rsx! {
+                                                        button {
+                                                            class: "context-menu-item",
+                                                            onclick: move |_| {
+                                                                let mut next = new_playlists.read().clone();
+                                                                let existing: Vec<String> = next
+                                                                    .playlists
+                                                                    .iter()
+                                                                    .map(|playlist| playlist.name.clone())
+                                                                    .collect();
+                                                                let existing_refs: Vec<&str> =
+                                                                    existing.iter().map(String::as_str).collect();
+                                                                let name = unique_name("", &existing_refs);
+                                                                let id = new_playlist_id(&next.playlists);
+                                                                next.playlists.push(Playlist {
+                                                                    id: id.clone(),
+                                                                    name,
+                                                                    pinned: false,
+                                                                    items: Vec::new(),
+                                                                });
+                                                                for target in &new_targets {
+                                                                    add_item(&mut next, &id, target.clone());
+                                                                }
+                                                                persist_playlists(
+                                                                    &next,
+                                                                    &mut new_playlists,
+                                                                    new_load_failed,
+                                                                    &mut new_note,
+                                                                );
+                                                                copy_playlist_thumbnails(&new_targets, new_asset.as_deref());
+                                                            },
+                                                            "＋ 新規作成"
+                                                        }
+                                                    }
+                                                }
+                                                if !playlist_menu_note_now.is_empty() {
+                                                    p { class: "playlist-note", "{playlist_menu_note_now}" }
+                                                }
                                                 button {
                                                     class: "context-menu-item",
                                                     disabled: rename_disabled,
@@ -5983,6 +6129,97 @@ fn playable_video_count(items: &[PlaylistItem]) -> usize {
         .iter()
         .filter(|item| item.kind == "video" && Path::new(&item.path).exists())
         .count()
+}
+
+/// Unix seconds for a new item's `addedAt`.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+/// Asset folder of the open hub (`<hub dir>/vha-<hubName>`), the same
+/// rule core `hub::load` uses (the output folder is the .vha2's
+/// parent). `None` while the hub path or name is unknown.
+fn hub_asset_folder(hub_path: &str, hub_object: &Value) -> Option<PathBuf> {
+    if hub_path.is_empty() {
+        return None;
+    }
+    let hub_name = hub_object.get("hubName").and_then(Value::as_str)?;
+    Path::new(hub_path)
+        .parent()
+        .map(|parent| parent.join(format!("vha-{hub_name}")))
+}
+
+/// `<config>/playlist-thumbs/<hash>.jpg`: the local thumbnail copies the
+/// context menu writes at add time, beside `playlists.json`.
+fn playlist_thumb_path(hash: &str) -> Option<PathBuf> {
+    let config = crate::app::playlists_config_path().ok()?;
+    Some(
+        config
+            .with_file_name("playlist-thumbs")
+            .join(format!("{hash}.jpg")),
+    )
+}
+
+/// Base64 (RFC 4648, `=` padded) for the inline thumbnail data URL - the
+/// one use, so no crate.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0] as u32;
+        let b = chunk.get(1).copied().unwrap_or(0) as u32;
+        let c = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (a << 16) | (b << 8) | c;
+        out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(triple >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(triple >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[triple as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Inline `data:` URL for a playlist thumbnail copy, so the panel can show
+/// it without a media-protocol route into the config dir (the protocol
+/// resolves only the open hub). `None` when the copy is missing or
+/// unreadable - the row falls back to the placeholder glyph.
+fn thumbnail_data_url(hash: &str) -> Option<String> {
+    let path = playlist_thumb_path(hash)?;
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!("data:image/jpeg;base64,{}", base64(&bytes)))
+}
+
+/// Best-effort copy of every target's hub thumbnail into the playlist
+/// thumbnail store: a missing source or a failed copy just leaves the
+/// placeholder, never blocks the add.
+fn copy_playlist_thumbnails(targets: &[PlaylistItem], asset_folder: Option<&Path>) {
+    let Some(asset_folder) = asset_folder else {
+        return;
+    };
+    let Some(config) = crate::app::playlists_config_path().ok() else {
+        return;
+    };
+    let dest = config.with_file_name("playlist-thumbs");
+    for item in targets {
+        if item.hash.is_empty() {
+            continue;
+        }
+        let source = asset_folder
+            .join("thumbnails")
+            .join(format!("{}.jpg", item.hash));
+        let _ = copy_thumbnail(&source, &dest, &item.hash);
+    }
 }
 
 /// Fresh playlist id: time-based with a numeric suffix on a collision
@@ -6544,6 +6781,7 @@ fn PlaylistItemRow(
 ) -> Element {
     let load_failed = *playlists_load_failed.read();
     let missing = !Path::new(&item.path).exists();
+    let thumb_src = thumbnail_data_url(&item.hash);
     let title = item.title.clone();
     let hub_name = hub_display_name(&item.hub_path);
     let is_photo = item.kind == "photo";
@@ -6577,8 +6815,16 @@ fn PlaylistItemRow(
                     Err(error) => launch_note.set(error),
                 }
             },
-            span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
-                if is_photo { "🖼" } else { "▶" }
+            if let Some(src) = thumb_src {
+                img {
+                    class: "playlist-thumb thumb-sm",
+                    src: "{src}",
+                    alt: "",
+                }
+            } else {
+                span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
+                    if is_photo { "🖼" } else { "▶" }
+                }
             }
             div { class: "playlist-item-text",
                 span { class: "playlist-item-title", title: "{title}", "{title}" }
@@ -7991,5 +8237,26 @@ mod tests {
         assert_eq!(playable_video_count(&items), 1);
         assert_eq!(playable_video_count(&[]), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hub_asset_folder_is_the_hub_dir_plus_the_hub_name() {
+        let hub = json!({ "hubName": "demo" });
+        assert_eq!(
+            hub_asset_folder("C:\\hubs\\demo.vha2", &hub),
+            Some(PathBuf::from("C:\\hubs\\vha-demo"))
+        );
+        // Unknown path or name: no folder to copy thumbnails from.
+        assert_eq!(hub_asset_folder("", &hub), None);
+        assert_eq!(hub_asset_folder("C:\\hubs\\demo.vha2", &json!({})), None);
+    }
+
+    #[test]
+    fn base64_pads_partial_chunks() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
     }
 }

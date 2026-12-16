@@ -130,15 +130,37 @@ pub fn add_item(file: &mut PlaylistsFile, playlist_id: &str, item: PlaylistItem)
     else {
         return false;
     };
-    if playlist
-        .items
-        .iter()
-        .any(|existing| same_path(&existing.path, &item.path))
-    {
+    if contains_path(&playlist.items, &item.path) {
         return false;
     }
     playlist.items.push(item);
     true
+}
+
+/// Whether `items` already holds `path` (case-insensitive, the model's
+/// item identity). The context menu's ✓ state and `add_item` share it.
+pub fn contains_path(items: &[PlaylistItem], path: &str) -> bool {
+    items.iter().any(|item| same_path(&item.path, path))
+}
+
+/// Copy `source` into `dest_dir` as `<hash>.jpg`: the playlist panel's
+/// local thumbnail store. The destination directory is created on
+/// demand, and an existing copy is kept (the same hash names the same
+/// image). A missing source is an error even when a stale copy
+/// already exists, so a caller can tell "nothing to copy" from
+/// "already there". Returns the destination path.
+pub fn copy_thumbnail(source: &Path, dest_dir: &Path, hash: &str) -> Result<PathBuf, String> {
+    if !source.is_file() {
+        return Err(format!("サムネイルが見つかりません: {}", source.display()));
+    }
+    let dest = dest_dir.join(format!("{hash}.jpg"));
+    if dest.exists() {
+        return Ok(dest);
+    }
+    fs::create_dir_all(dest_dir)
+        .map_err(|error| format!("サムネイルを保存できませんでした: {error}"))?;
+    fs::copy(source, &dest).map_err(|error| format!("サムネイルを保存できませんでした: {error}"))?;
+    Ok(dest)
 }
 
 /// Remove the item at `path` (case-insensitive) from the playlist
@@ -428,6 +450,27 @@ mod tests {
         assert_eq!(value["playlists"][0]["pinned"], true);
         let back: PlaylistsFile = serde_json::from_value(value).unwrap();
         assert_eq!(back, file);
+    }
+
+    #[test]
+    fn contains_path_matches_case_insensitively() {
+        let items = vec![item_with_path("C:\\v\\One.mp4")];
+        assert!(contains_path(&items, "c:\\v\\one.MP4"));
+        assert!(!contains_path(&items, "C:\\v\\two.mp4"));
+        assert!(!contains_path(&[], "C:\\v\\one.mp4"));
+    }
+
+    #[test]
+    fn copy_thumbnail_writes_under_the_dest_dir() {
+        let dir = std::env::temp_dir().join("vha-playlist-thumb");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("s.jpg");
+        std::fs::write(&src, b"x").unwrap();
+        let dest = dir.join("out");
+        let p = copy_thumbnail(&src, &dest, "abc").unwrap();
+        assert_eq!(p, dest.join("abc.jpg"));
+        assert!(p.exists());
+        assert!(copy_thumbnail(&dir.join("missing.jpg"), &dest, "abc").is_err());
     }
 
     #[test]
