@@ -14,6 +14,9 @@
 *.js
 *.js.map
 *.log
+# The vendored Dioxus desktop fork include_str!s this file at build
+# time (src/document.rs), so it must be tracked despite *.js.
+!third_party/dioxus-desktop/src/js/native_eval.js
 
 .DS_Store
 Thumbs.db
