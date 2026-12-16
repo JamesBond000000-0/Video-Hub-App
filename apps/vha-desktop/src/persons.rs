@@ -1015,7 +1015,7 @@ pub fn PersonsView(
 
     rsx! {
         div {
-            style: "width: 100%; height: calc(100vh - 170px); overflow-y: auto; text-align: left; box-sizing: border-box;",
+            style: "width: 100%; flex: 1; min-height: 0; overflow-y: auto; text-align: left; box-sizing: border-box;",
             onkeydown: move |e: KeyboardEvent| {
                 if e.key() == Key::Escape && editing_person_id.read().is_empty() {
                     on_navigate_home.call(());

@@ -48,7 +48,7 @@
   --r-pill: 999px;
 
   /* type */
-  --fs-xs: 11px;
+  --fs-xs: 12px;
   --fs-sm: 12px;
   --fs-md: 14px;
   --fs-lg: 16px;
@@ -106,6 +106,11 @@ html, body {
    override it locally. */
 body { line-height: 1.6; }
 
+/* Headings on the type scale: h2 is a screen title, h3 a section title.
+   Margins stay the user agent's - only the type is set here. */
+h2 { font-size: var(--fs-xl); line-height: 1.25; }
+h3 { font-size: var(--fs-lg); }
+
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 ::selection { background: var(--accent-weak); }
@@ -125,12 +130,20 @@ body { line-height: 1.6; }
    dark tokens reach html/body through the html:has([data-theme="dark"])
    arm of the dark block above (data-theme lives on this element). */
 .app {
+  display: flex;
+  flex-direction: column;
   min-height: 100vh;
   padding: var(--sp-5);
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
 }
+
+/* The persons screen hands the remaining viewport height to main so the
+   persons list scrolls inside it instead of the page. Other screens keep
+   main at its content height. */
+.main-fill { flex: 1; min-height: 0; }
+.app:has(> .main-fill) { height: 100vh; }
 
 .app-header {
   display: flex;
@@ -148,13 +161,16 @@ body { line-height: 1.6; }
 
 .toolbar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-5);
+  row-gap: var(--sp-2);
 }
 
 /* One padding rhythm and radius for every button in the app. */
 .btn {
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
@@ -166,6 +182,7 @@ body { line-height: 1.6; }
   font-family: inherit;
   font-size: var(--fs-md);
   line-height: 1.4;
+  white-space: nowrap;
   cursor: pointer;
   transition: background var(--t-fast), border-color var(--t-fast), filter var(--t-fast);
 }
@@ -313,6 +330,7 @@ body { line-height: 1.6; }
 
 .photo-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-2);
@@ -453,6 +471,7 @@ body { line-height: 1.6; }
 /* Heading inside a panel. */
 .panel-title {
   margin-bottom: var(--sp-4);
+  font-size: var(--fs-lg);
   font-weight: 700;
 }
 
@@ -564,10 +583,23 @@ body { line-height: 1.6; }
 
 /* --- Home -------------------------------------------------------------- */
 
-/* Person filter rail beside the grid: fixed width, scrolls on its own. */
+/* The Home screen hands the remaining viewport height to the grid so the
+   thumbnail scroller is sized from a measured viewport instead of the page:
+   the app becomes exactly one viewport tall, main flexes, and the row is
+   bounded so the side rails scroll inside it rather than stretching the page.
+   Below one grid row the page scrolls again (accepted). */
+.app:has(.home-fill) { height: 100vh; }
+main:has(.home-fill) { flex: 1 1 auto; }
+/* app.rs wraps the Home view in a plain `width:100%` div; it must flex too or
+   the grid column has no bounded height to fill. */
+main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+
+/* Person filter rail beside the grid: clamped width (16vw between the
+   160px and 220px rails), scrolls on its own. The clamp stays literal
+   (controller ruling): a token cannot hold a responsive clamp cleanly. */
 .sidebar {
   flex: none;
-  width: 220px;
+  width: clamp(160px, 16vw, 220px);
   overflow-y: auto;
   padding: var(--sp-4);
   border-right: 1px solid var(--border);
@@ -626,6 +658,7 @@ body { line-height: 1.6; }
    which supplies the padding, border and focus ring). */
 .search-input {
   flex: 1;
+  min-width: 0;
   max-width: 420px;
 }
 
@@ -714,13 +747,23 @@ body { line-height: 1.6; }
 /* The ⌃ glyph on the up tile keeps its full 48px size. */
 .up-glyph { font-size: 48px; }
 
-/* Details pane beside the grid: fixed rail width, own left divider and
-   inner padding. The grid column takes the remaining width. */
+/* Details pane beside the grid: clamped rail width (26vw between 240px
+   and 320px), own left divider and inner padding. The grid column takes
+   the remaining width. The clamp stays literal (controller ruling).
+   It scrolls itself (tall MetaEditor content must not stretch the page)
+   and collapses below a narrow window: sidebar 160 + grid 320 + details
+   240 + the 12px row gap + main/app padding add up to roughly 800 CSS
+   px, so 900 is the conservative width above which all three fit. */
 .details-pane {
   flex: none;
-  width: 320px;
+  width: clamp(240px, 26vw, 320px);
+  min-height: 0;
+  overflow-y: auto;
   padding: var(--sp-4);
   border-left: 1px solid var(--border);
+}
+@media (max-width: 900px) {
+  .details-pane { display: none; }
 }
 
 /* Full-view title line under the strip rows: single-line ellipsis. The
