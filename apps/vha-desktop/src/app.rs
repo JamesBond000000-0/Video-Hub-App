@@ -1019,14 +1019,15 @@ pub(crate) fn playlists_config_path() -> Result<std::path::PathBuf, String> {
 /// (photos and missing files are skipped), write them as a UTF-8
 /// `playlist-play.pls` beside `playlists.json`, and hand that file to
 /// the external player through [`launch_media_path`] (launch-only: no
-/// play counters, no hub save). The brief's `Result<(), String>` has
-/// no success payload, so a launch that went through but skipped
-/// items returns the informational skip note as `Err`; the caller
-/// shows it in its note line.
+/// play counters, no hub save). `Ok(None)` is a clean launch;
+/// `Ok(Some(note))` is a successful launch that skipped items (the
+/// note counts every skipped item - photos and missing files - so it
+/// covers all of them); `Err` is a real failure (nothing playable,
+/// .pls write or launch failure).
 pub(crate) fn play_playlist(
     playlist: &crate::playlists::Playlist,
     settings: &Value,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let paths: Vec<String> = playlist
         .items
         .iter()
@@ -1045,9 +1046,9 @@ pub(crate) fn play_playlist(
     let template = video_player_args_template(settings);
     launch_media_path(settings, &pls_path.to_string_lossy(), &template)?;
     if skipped > 0 {
-        return Err(format!("{skipped}件の動画をスキップしました"));
+        return Ok(Some(format!("{skipped}件をスキップしました")));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[component]
@@ -3039,5 +3040,32 @@ mod tests {
         assert!(!initial_show_folders(
             &json!({ "buttonSettings": { "showFolders": { "toggled": "yes" } } })
         ));
+    }
+
+    #[test]
+    fn play_playlist_fails_before_launching_when_nothing_is_playable() {
+        // A photo-only playlist has no playable video, so the call
+        // fails before any .pls write or player launch - a pure unit
+        // test of the Err shape (the Ok(None)/Ok(Some(note)) shapes
+        // need a real launch and are covered by the gate instead).
+        let playlist = crate::playlists::Playlist {
+            id: "a".into(),
+            name: "A".into(),
+            pinned: false,
+            items: vec![crate::playlists::PlaylistItem {
+                hub_path: "h".into(),
+                partial_path: String::new(),
+                file_name: "p.jpg".into(),
+                hash: "k".into(),
+                path: "C:\\no-such-dir\\p.jpg".into(),
+                title: "p.jpg".into(),
+                kind: "photo".into(),
+                added_at: 0,
+            }],
+        };
+        assert_eq!(
+            play_playlist(&playlist, &json!({})).unwrap_err(),
+            "再生できる動画がありません"
+        );
     }
 }
