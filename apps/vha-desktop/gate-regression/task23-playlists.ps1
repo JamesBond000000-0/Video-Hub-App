@@ -7,11 +7,12 @@
 # LISTED and READ (copied); listing + per-file SHA asserted
 # before/after. The app runs against a fresh temp portable settings
 # COPY via PORTABLE_EXECUTABLE_DIR (the repo's gate norm: the user's
-# real settings/hub are never written), and the real
-# %APPDATA%\video-hub-app-2\playlists.json is backed up first and
-# restored byte-identically in finally (the plan's requirement - with
-# the portable copy it is never touched, so the restore is also
-# asserted to be a no-op).
+# real settings/hub are never written). The real
+# %APPDATA%\video-hub-app-2\playlists.json is captured (existence +
+# SHA-256) before any preflight check, backed up and hash-verified
+# before the app runs, and the finally verifies it byte-identical -
+# it never writes, restores over or removes the real file (portable
+# mode cannot touch it).
 #
 # Journey (single run, all gates recorded PASS/FAIL honestly;
 # infrastructure failures throw). Every persisted claim is verified by
@@ -251,6 +252,18 @@ function Invoke-Or-Click($el) {
     } catch {
         return (Click-ElementCenter $el)
     }
+}
+function Retry-Leg([int]$attempts, [scriptblock]$action, [scriptblock]$done) {
+    # One click can be lost to a rerender (observed once on the delete
+    # confirm): run the action, poll the disk, retry until it lands. The
+    # action scriptblocks are written to be idempotent (they check the
+    # current state first), so a retry can never undo a landed step.
+    $details = @()
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+        try { $details += (& $action) } catch { $details += "action-error=$_" }
+        if (Poll-FileCond 6 $done) { return @{ Ok = $true; Detail = "attempt=$attempt details=[$($details -join '; ')]" } }
+    }
+    return @{ Ok = $false; Detail = "FAILED attempts=$attempts details=[$($details -join '; ')]" }
 }
 function Scroll-IntoView($el) {
     try {
@@ -603,14 +616,19 @@ function Get-PlsLines {
 }
 # ---- panel helpers ----
 function Open-Panel {
-    $btn = @(Find-ButtonsByNameExact (Get-Root) $BtnPlaylists)
-    if ($btn.Count -lt 1) { return "FAILED no top-bar playlist button" }
-    $how = Click-ElementCenter $btn[0]
-    $opened = Poll-FileCond 15 {
-        (@(Find-ButtonsByNameExact (Get-Root) $LblPin).Count -ge 1) -or
-        (@(Find-ButtonsByNameExact (Get-Root) $LblUnpin).Count -ge 1)
+    # Click the top-bar playlist button until a panel row (pin button) is
+    # visible; a lost click means the panel was still closed, so retrying
+    # the click is safe.
+    $details = @()
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        $btn = @(Find-ButtonsByNameExact (Get-Root) $BtnPlaylists)
+        if ($btn.Count -lt 1) { return @{ Ok = $false; Detail = 'FAILED no top-bar playlist button' } }
+        $how = Click-ElementCenter $btn[0]
+        $opened = Poll-FileCond 8 { $null -ne (Get-PanelPinButton) }
+        $details += "$how opened=$opened"
+        if ($opened) { return @{ Ok = $true; Detail = "attempt=$attempt $($details -join '; ')" } }
     }
-    return "open=$opened $how"
+    return @{ Ok = $false; Detail = "FAILED attempts=4 $($details -join '; ')" }
 }
 function Close-Panel {
     Ensure-Foreground
@@ -635,14 +653,20 @@ function Get-PanelPinButton {
     return $null
 }
 function Open-PlaylistDetail {
-    $pin = Get-PanelPinButton
-    if ($null -eq $pin) { return "FAILED no pin button in panel" }
-    $r = $pin.Current.BoundingRectangle
-    # Click the row body (name area) right of the pin; the row's own
-    # onclick opens the detail (task5 harness position).
-    Mouse-Click ([int]($r.Right + 50)) ([int]($r.Y + $r.Height / 2))
-    $opened = Poll-FileCond 15 { $null -ne (Test-TextPresent (Get-Root) $BtnBack) }
-    return "detailOpen=$opened at=$([int]($r.Right + 50)),$([int]($r.Y + $r.Height / 2))"
+    $details = @()
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        $pin = Get-PanelPinButton
+        if ($null -eq $pin) { return @{ Ok = $false; Detail = 'FAILED no pin button in panel' } }
+        $r = $pin.Current.BoundingRectangle
+        # Click the row body (name area) right of the pin; the row's own
+        # onclick opens the detail (task5 harness position).
+        $x = [int]($r.Right + 50); $y = [int]($r.Y + $r.Height / 2)
+        Mouse-Click $x $y
+        $opened = Poll-FileCond 8 { $null -ne (Test-TextPresent (Get-Root) $BtnBack) }
+        $details += "click=$x,$y opened=$opened"
+        if ($opened) { return @{ Ok = $true; Detail = "attempt=$attempt $($details -join '; ')" } }
+    }
+    return @{ Ok = $false; Detail = "FAILED attempts=4 $($details -join '; ')" }
 }
 function Get-PanelButtonsSorted([string]$name) {
     return @(Find-ButtonsByNameExact (Get-Root) $name | Sort-Object { $_.Current.BoundingRectangle.Y })
@@ -719,6 +743,8 @@ function Assert-SpikeShas([string]$when, $beforeMap) {
 $pass = $false
 $corePass = $false
 $realRestoreOk = $false
+$realBackupOk = $false
+$realTouched = $false
 $guardOk = $false
 $spikeFinalOk = $false
 $gateMenuSection = 'FAIL-DEAD'
@@ -741,20 +767,33 @@ $realPlaylistsExisted = $false
 $spikeShaBefore = @{}
 $proc = $null
 $prevPortable = $env:PORTABLE_EXECUTABLE_DIR
+
+# ---- real APPDATA config: existence + hash captured BEFORE any preflight
+# throw (a missing exe/fixture must never make the finally believe the real
+# file was absent). The backup is verified here, before the app runs. The
+# app under test runs in portable mode, so $realTouched stays false and the
+# finally never writes (or removes) anything at the real path.
+$realPlaylistsExisted = Test-Path $RealPlaylists
+if ($realPlaylistsExisted) {
+    $realPlaylistsShaBefore = (Get-FileHash $RealPlaylists -Algorithm SHA256).Hash
+    try {
+        Copy-Item $RealPlaylists $RealBackup -Force -ErrorAction Stop
+    } catch {
+        throw "real playlists.json backup failed (aborting before the app runs): $_"
+    }
+    if (-not (Test-Path $RealBackup)) { throw "real playlists.json backup missing: $RealBackup" }
+    $backupSha = (Get-FileHash $RealBackup -Algorithm SHA256).Hash
+    if ($backupSha -ne $realPlaylistsShaBefore) { throw "real playlists.json backup hash mismatch: $backupSha vs $realPlaylistsShaBefore" }
+    $realBackupOk = $true
+}
+if (Test-Path $RealSettings) { $realSettingsShaBefore = (Get-FileHash $RealSettings -Algorithm SHA256).Hash }
+$note += "realPlaylistsPath=$RealPlaylists existed=$realPlaylistsExisted shaBefore=$realPlaylistsShaBefore backupOk=$realBackupOk realSettingsShaBefore=$realSettingsShaBefore"
+
 try {
     if (-not (Test-Path $Exe)) { throw "exe not found: $Exe (rebuild first)" }
     foreach ($f in @($VcHub, $VcSettings, $SpikeDir)) {
         if (-not (Test-Path $f)) { throw "guard/source path missing: $f" }
     }
-
-    # ---- real APPDATA playlists.json: backed up FIRST, restored in finally ----
-    $realPlaylistsExisted = Test-Path $RealPlaylists
-    if ($realPlaylistsExisted) {
-        Copy-Item $RealPlaylists $RealBackup -Force
-        $realPlaylistsShaBefore = (Get-FileHash $RealPlaylists -Algorithm SHA256).Hash
-    }
-    if (Test-Path $RealSettings) { $realSettingsShaBefore = (Get-FileHash $RealSettings -Algorithm SHA256).Hash }
-    $note += "realPlaylistsPath=$RealPlaylists existed=$realPlaylistsExisted shaBefore=$realPlaylistsShaBefore realSettingsShaBefore=$realSettingsShaBefore"
 
     # ---- spike listed/read only; SHAs asserted before/after ----
     $spikeMp4s = Assert-SpikeListing 'before'
@@ -909,28 +948,43 @@ try {
     $countText = Test-TextPresent (Get-Root) $OneItemCount
     $diskItems1 = @(Get-PlaylistItemPaths).Count
     try { Save-FullScreenshot (Shot 'task23-04-panel-one-item.png') } catch {}
-    $gatePanelCount = if (($null -ne $countText) -and ($diskItems1 -eq 1)) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'panel-row-count' $gatePanelCount "top-bar プレイリスト ($openPanel); row count text=[$countText] expected [$OneItemCount]; disk items=$diskItems1 (screenshot task23-04-panel-one-item.png)"
+    $gatePanelCount = if ($openPanel.Ok -and ($null -ne $countText) -and ($diskItems1 -eq 1)) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'panel-row-count' $gatePanelCount "top-bar プレイリスト ($($openPanel.Detail)); row count text=[$countText] expected [$OneItemCount]; disk items=$diskItems1 (screenshot task23-04-panel-one-item.png)"
     if ($null -eq (Get-PanelPinButton)) { $null = Dump-UIA 'panel-no-pin'; throw "playlist row (pin button) not found in panel" }
 
     # ================= (4) Pin =================
-    $pinBtn = Get-PanelPinButton
-    $pinClick = Click-ElementCenter $pinBtn
-    $pinned = Poll-FileCond 15 { $pl = Get-FirstPlaylist; return ($null -ne $pl -and $pl.pinned -eq $true) }
+    $pinRetry = Retry-Leg 4 {
+        $pl = Get-FirstPlaylist
+        if ($null -ne $pl -and $pl.pinned -eq $true) { return 'already-pinned' }
+        $pinBtn = Get-PanelPinButton
+        if ($null -eq $pinBtn) { return 'no-pin-button' }
+        return (Invoke-Or-Click $pinBtn)
+    } {
+        $pl = Get-FirstPlaylist
+        return ($null -ne $pl -and $pl.pinned -eq $true)
+    }
+    $pinned = $pinRetry.Ok
     $unpinShown = Poll-FileCond 10 { @(Find-ButtonsByNameExact (Get-Root) $LblUnpin).Count -ge 1 }
     $gatePin = if ($pinned -and $unpinShown) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'pin' $gatePin "clicked ピン留め ($pinClick); disk pinned=$pinned; button now ピン留めを解除=$unpinShown"
+    Log-Gate 'pin' $gatePin "clicked ピン留め retry=$($pinRetry.Detail); disk pinned=$pinned; button now ピン留めを解除=$unpinShown"
     $closePanel1 = Close-Panel
     $note += "panelClosedAfterPin=$closePanel1"
 
     # ================= (5) Add a second video from B's menu =================
+    $expPathB = Join-Path $SrcDir "$($imgB.fileName)"
     $tileB = Get-TileButtonByTitle $script:TitleB
     $open2 = Open-MenuOnTile $tileB
-    $addB = Click-MenuItemInMenu $PlaylistName
-    $twoAdded = Wait-PlaylistPaths @($expPathA, (Join-Path $SrcDir "$($imgB.fileName)")) 25
+    $addBRetry = Retry-Leg 4 {
+        if (@(Get-PlaylistItemPaths).Count -ge 2) { return 'already-2' }
+        if (-not (Menu-IsOpen)) { $null = Open-MenuOnTile (Get-TileButtonByTitle $script:TitleB) }
+        return (Click-MenuItemInMenu $PlaylistName)
+    } {
+        return (@(Get-PlaylistItemPaths).Count -eq 2)
+    }
+    $twoAdded = $addBRetry.Ok -and (Wait-PlaylistPaths @($expPathA, $expPathB) 10)
     $pathsNow = @(Get-PlaylistItemPaths)
     $gateSecondAdd = if ($twoAdded) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'second-add' $gateSecondAdd "right-click B ($open2); clicked menu row [$PlaylistName] ($addB); disk items=$($pathsNow.Count) order=[$($pathsNow -join ' | ')] expected [A,B]=$twoAdded"
+    Log-Gate 'second-add' $gateSecondAdd "right-click B ($open2); menu row [$PlaylistName] retry=$($addBRetry.Detail); disk items=$($pathsNow.Count) order=[$($pathsNow -join ' | ')] expected [A,B]=$twoAdded"
     $close2 = Close-Menu
     $note += "menuClosedAfterSecondAdd=$close2"
 
@@ -941,9 +995,9 @@ try {
     Ensure-Foreground
     Save-FullScreenshot $LightPng
     $lightLuma = Get-ImageMeanLuma $LightPng
-    $lightOk = (Test-Path $LightPng) -and ($lightLuma -ge 0)
+    $lightOk = $openPanel2.Ok -and $detail1.Ok -and (Test-Path $LightPng) -and ($lightLuma -gt 150)
     $gateLightShot = if ($lightOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'light-shot' $gateLightShot "panel ($openPanel2) detail ($detail1); saved $LightPng luma=$lightLuma"
+    Log-Gate 'light-shot' $gateLightShot "panel opened=$($openPanel2.Ok) ($($openPanel2.Detail)); detail opened=$($detail1.Ok) ($($detail1.Detail)); saved $LightPng luma=$lightLuma (light>150 required)"
     [void](Clean-Close 'launch1')
     $proc = $null
     Start-Sleep -Milliseconds 1500
@@ -964,23 +1018,36 @@ try {
     Save-FullScreenshot $DarkPng
     $darkLuma = Get-ImageMeanLuma $DarkPng
     $lumaOk = ($lightLuma -ge 0) -and ($darkLuma -ge 0) -and (($lightLuma - $darkLuma) -gt 60) -and ($darkLuma -lt 120)
-    $gateDarkShot = if ((Test-Path $DarkPng) -and $lumaOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'dark-shot' $gateDarkShot "panel ($openPanel3) detail ($detail2); saved $DarkPng luma=$darkLuma; light=$lightLuma diff=$([Math]::Round($lightLuma - $darkLuma,1)) ok=$lumaOk (dark<120 and light-dark>60)"
+    $gateDarkShot = if ($openPanel3.Ok -and $detail2.Ok -and (Test-Path $DarkPng) -and $lumaOk) { 'PASS' } else { 'FAIL' }
+    Log-Gate 'dark-shot' $gateDarkShot "panel opened=$($openPanel3.Ok) ($($openPanel3.Detail)); detail opened=$($detail2.Ok) ($($detail2.Detail)); saved $DarkPng luma=$darkLuma; light=$lightLuma diff=$([Math]::Round($lightLuma - $darkLuma,1)) ok=$lumaOk (dark<120 and light-dark>60)"
 
     # ================= (7) Reorder: ↓ on the first row =================
     $before = @(Get-PlaylistItemPaths)
-    $downs = @(Get-PanelButtonsSorted $LblDown)
-    $downClick = if ($downs.Count -ge 1) { Click-ElementCenter $downs[0] } else { 'FAILED no ↓' }
-    $reordered = Wait-PlaylistPaths @($before[1], $before[0]) 15
+    if ($before.Count -ne 2) { throw "reorder leg needs 2 disk items, has $($before.Count)" }
+    $reorderRetry = Retry-Leg 4 {
+        $now = @(Get-PlaylistItemPaths)
+        if ($now.Count -eq 2 -and $now[0] -eq $before[1] -and $now[1] -eq $before[0]) { return 'already-swapped' }
+        $downs = @(Get-PanelButtonsSorted $LblDown)
+        if ($downs.Count -lt 1) { return 'no-down-button' }
+        return (Invoke-Or-Click $downs[0])
+    } {
+        $now = @(Get-PlaylistItemPaths)
+        return ($now.Count -eq 2 -and $now[0] -eq $before[1] -and $now[1] -eq $before[0])
+    }
+    $reordered = $reorderRetry.Ok
     $after = @(Get-PlaylistItemPaths)
     $gateReorder = if ($reordered) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'reorder' $gateReorder "↓ on first row ($downClick downs=$($downs.Count)); disk before=[$($before -join ' | ')] after=[$($after -join ' | ')] swapped=$reordered"
+    Log-Gate 'reorder' $gateReorder "↓ on first row retry=$($reorderRetry.Detail); disk before=[$($before -join ' | ')] after=[$($after -join ' | ')] swapped=$reordered"
 
     # ================= (8) ▶ -> playlist-play.pls in disk order =================
     if (Test-Path $PlsPath) { Remove-Item $PlsPath -Force }
-    $playBtn = @(Find-ButtonsByNameExact (Get-Root) $BtnPlay)
-    $playClick = if ($playBtn.Count -ge 1) { Click-ElementCenter $playBtn[0] } else { 'FAILED no ▶' }
-    $plsWritten = Poll-FileCond 15 { Test-Path $PlsPath }
+    $playRetry = Retry-Leg 4 {
+        if (Test-Path $PlsPath) { return 'already-written' }
+        $playBtn = @(Find-ButtonsByNameExact (Get-Root) $BtnPlay)
+        if ($playBtn.Count -lt 1) { return 'no-play-button' }
+        return (Invoke-Or-Click $playBtn[0])
+    } { Test-Path $PlsPath }
+    $plsWritten = $playRetry.Ok
     $plsLines = Get-PlsLines
     $order = @(Get-PlaylistItemPaths)
     $plsOk = $false
@@ -999,17 +1066,23 @@ try {
         $plsDetail = "lines=$($plsLines -join ' || ') file1=[$f1v] file2=[$f2v] want=[$want1 | $want2] exact=$exact byName=$byName entries=$entries"
     }
     $gatePlayPls = if ($plsWritten -and $plsOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'play-pls' $gatePlayPls "▶ clicked ($playClick); pls written=$plsWritten path=$PlsPath; $plsDetail"
+    Log-Gate 'play-pls' $gatePlayPls "▶ clicked retry=$($playRetry.Detail); pls written=$plsWritten path=$PlsPath; $plsDetail"
 
     # ================= (9) Remove one item -> files intact =================
-    $rmBtns = @(Get-PanelButtonsSorted $LblRemove)
-    $rmClick = if ($rmBtns.Count -ge 1) { Click-ElementCenter $rmBtns[0] } else { 'FAILED no ✕' }
-    $oneLeft = Poll-FileCond 15 { @(Get-PlaylistItemPaths).Count -eq 1 }
+    $rmRetry = Retry-Leg 4 {
+        if (@(Get-PlaylistItemPaths).Count -eq 1) { return 'already-1' }
+        $rmBtns = @(Get-PanelButtonsSorted $LblRemove)
+        if ($rmBtns.Count -lt 1) { return 'no-remove-button' }
+        return (Invoke-Or-Click $rmBtns[0])
+    } {
+        return (@(Get-PlaylistItemPaths).Count -eq 1)
+    }
+    $oneLeft = $rmRetry.Ok
     $pathsLeft = @(Get-PlaylistItemPaths)
-    $filesStill = @($expPathA, (Join-Path $SrcDir "$($imgB.fileName)")) | ForEach-Object { Test-Path $_ }
+    $filesStill = @($expPathA, $expPathB) | ForEach-Object { Test-Path $_ }
     $filesStillOk = -not ($filesStill -contains $false)
     $gateRemoveOne = if ($oneLeft -and $filesStillOk) { 'PASS' } else { 'FAIL' }
-    Log-Gate 'remove-one' $gateRemoveOne "✕ on first row ($rmClick rows=$($rmBtns.Count)); disk items=1=$oneLeft left=[$($pathsLeft -join ' | ')]; media files still exist=$filesStillOk ($($filesStill -join ','))"
+    Log-Gate 'remove-one' $gateRemoveOne "✕ on first row retry=$($rmRetry.Detail); disk items=1=$oneLeft left=[$($pathsLeft -join ' | ')]; media files still exist=$filesStillOk ($($filesStill -join ','))"
 
     # ================= (10) Delete the playlist -> files intact =================
     $backBtn = @(Find-ButtonsByName (Get-Root) $BtnBack)
@@ -1052,7 +1125,7 @@ try {
             }
         }
     }
-    $filesAfterDelete = @($expPathA, (Join-Path $SrcDir "$($imgB.fileName)")) | ForEach-Object { Test-Path $_ }
+    $filesAfterDelete = @($expPathA, $expPathB) | ForEach-Object { Test-Path $_ }
     $filesAfterOk = -not ($filesAfterDelete -contains $false)
     $modalGone = Poll-FileCond 5 { @(Find-ButtonsByNameExact (Get-Root) $BtnCancel).Count -eq 0 }
     $gateDeletePl = if ($listShown -and ($null -ne $cancelEl) -and ($null -ne $modalText) -and $deleted -and $filesAfterOk) { 'PASS' } else { 'FAIL' }
@@ -1084,20 +1157,26 @@ try {
             }
         } catch {}
     }
-    # ---- restore the real playlists.json byte-identically ----
+    # ---- real playlists.json: never written by this gate ----
+    # The app runs with PORTABLE_EXECUTABLE_DIR set, so it cannot touch the
+    # real config path ($realTouched stays false): verify byte-identity
+    # instead of writing anything back. The restore/remove branches exist
+    # only for a future non-portable variant that sets $realTouched.
     try {
-        if ($realPlaylistsExisted) {
-            Copy-Item $RealBackup $RealPlaylists -Force
+        if (-not $realTouched) {
+            $shaNow = if (Test-Path $RealPlaylists) { (Get-FileHash $RealPlaylists -Algorithm SHA256).Hash } else { 'ABSENT' }
+            $realRestoreOk = ($shaNow -eq $realPlaylistsShaBefore)
+            $note += "realPlaylistsUntouched verified sha=$shaNow expected=$realPlaylistsShaBefore ok=$realRestoreOk"
+        } elseif ($realPlaylistsExisted) {
+            if (-not $realBackupOk) { throw "real playlists.json existed but no verified backup is available" }
+            Copy-Item $RealBackup $RealPlaylists -Force -ErrorAction Stop
             $shaNow = (Get-FileHash $RealPlaylists -Algorithm SHA256).Hash
             $realRestoreOk = ($shaNow -eq $realPlaylistsShaBefore)
             $note += "realPlaylistsRestored sha=$shaNow expected=$realPlaylistsShaBefore ok=$realRestoreOk"
         } else {
-            if (Test-Path $RealPlaylists) {
-                Remove-Item $RealPlaylists -Force
-                $note += "realPlaylistsWasAbsent: removed one created during the run"
-            }
+            if (Test-Path $RealPlaylists) { Remove-Item $RealPlaylists -Force -ErrorAction Stop }
             $realRestoreOk = -not (Test-Path $RealPlaylists)
-            $note += "realPlaylistsAbsentBeforeAndAfter=$realRestoreOk"
+            $note += "realPlaylistsCreatedByRunRemoved ok=$realRestoreOk"
         }
     } catch {
         $realRestoreOk = $false
