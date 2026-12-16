@@ -216,6 +216,23 @@ pub fn unique_name(wanted: &str, existing: &[&str]) -> String {
     }
 }
 
+/// Contents of a `.pls` playlist for `paths`, in order: the
+/// `[playlist]` header, the entry count, one `FileN=` line per path
+/// (1-based, the order preserved) and `Version=2`, joined with CRLF.
+/// The caller writes the result as UTF-8; paths are embedded verbatim,
+/// so non-ASCII (e.g. Japanese) file names survive the round trip.
+pub fn pls_contents(paths: &[String]) -> String {
+    let mut lines = vec![
+        "[playlist]".to_string(),
+        format!("NumberOfEntries={}", paths.len()),
+    ];
+    for (index, path) in paths.iter().enumerate() {
+        lines.push(format!("File{}={}", index + 1, path));
+    }
+    lines.push("Version=2".to_string());
+    lines.join("\r\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,5 +434,25 @@ mod tests {
     fn playlists_path_sits_beside_settings() {
         let dir = PathBuf::from("C:\\config");
         assert_eq!(playlists_path(&dir), dir.join("playlists.json"));
+    }
+
+    #[test]
+    fn pls_contents_keeps_japanese_paths_in_order() {
+        let s = pls_contents(&["C:\\動画\\あ.mp4".to_string(), "D:\\b.mp4".to_string()]);
+        assert!(s.starts_with("[playlist]"));
+        assert!(s.contains("NumberOfEntries=2"));
+        assert!(s.contains("File1=C:\\動画\\あ.mp4"));
+        assert!(s.contains("File2=D:\\b.mp4"));
+        assert!(s.contains("Version=2"));
+    }
+
+    #[test]
+    fn pls_contents_is_crlf_in_header_file_version_order() {
+        let s = pls_contents(&["a".to_string()]);
+        assert_eq!(s, "[playlist]\r\nNumberOfEntries=1\r\nFile1=a\r\nVersion=2");
+        assert_eq!(
+            pls_contents(&[]),
+            "[playlist]\r\nNumberOfEntries=0\r\nVersion=2"
+        );
     }
 }
