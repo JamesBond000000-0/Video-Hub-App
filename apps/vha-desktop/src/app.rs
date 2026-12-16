@@ -1051,6 +1051,26 @@ pub(crate) fn play_playlist(
     Ok(None)
 }
 
+/// Launch one playlist item (the detail row click): a video through
+/// [`launch_media_path`] with the settings' player-args template
+/// (preferred player when configured, else the OS handler); a photo
+/// always takes the OS handler, since the preferred player is a video
+/// player - empty settings select that branch. Launch-only like ▶: no
+/// play counters and no hub save.
+pub(crate) fn launch_playlist_item(
+    item: &crate::playlists::PlaylistItem,
+    settings: &Value,
+) -> Result<(), String> {
+    let no_player = Value::Null;
+    let settings = if item.kind == "photo" {
+        &no_player
+    } else {
+        settings
+    };
+    let template = video_player_args_template(settings);
+    launch_media_path(settings, &item.path, &template)
+}
+
 #[component]
 pub fn App() -> Element {
     // Shared state + event bridge, provided by `main` via LaunchBuilder
@@ -1106,8 +1126,10 @@ pub fn App() -> Element {
     });
     let playlists = use_signal(|| initial_playlists.0.clone());
     let playlists_load_failed = use_signal(|| initial_playlists.1);
-    // Top-bar playlist panel visibility (toggled in home.rs).
+    // Top-bar playlist panel visibility (toggled in home.rs) and the
+    // playlist shown in its detail view (None = the playlist list).
     let playlist_panel_open = use_signal(|| false);
+    let open_playlist = use_signal(|| None::<String>);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -2592,6 +2614,8 @@ pub fn App() -> Element {
                                 playlists,
                                 playlists_load_failed,
                                 playlist_panel_open,
+                                open_playlist,
+                                settings,
                                 tag_union,
                                 tag_intersection,
                                 tag_exclusion,

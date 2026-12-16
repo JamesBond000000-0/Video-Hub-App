@@ -935,3 +935,75 @@ body { line-height: 1.6; }
   padding-top: var(--sp-1);
   border-top: 1px solid var(--border);
 }
+
+/* Playlist detail (one playlist open): back row, name and the ▶ button
+   above the item rows. */
+.playlist-detail-header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--border);
+}
+.playlist-detail-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+/* One item in the detail: thumbnail, text column, ↑ ↓ ✕. The whole row
+   is the launch target; the buttons stop propagation. */
+.playlist-item-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.playlist-item-row:hover { background: var(--surface-2); }
+/* Missing media dims the row (the path no longer exists); the note beside it
+   says why. The item stays removable. */
+.playlist-item-row.is-missing { opacity: 0.6; }
+
+/* Text column: title over the hub name (+ the missing note). */
+.playlist-item-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.playlist-item-title,
+.playlist-item-hub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Thumbnail slot: .thumb-sm supplies size and background; the glyph is
+   the placeholder until real thumbnail copies exist. */
+.playlist-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+/* 「見つかりません」 note beside the hub name. */
+.playlist-missing {
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+/* Play/launch result line (incl. the skipped-items note, which is not an
+   error). */
+.playlist-note {
+  margin: var(--sp-1) var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
