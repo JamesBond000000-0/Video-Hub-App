@@ -13,6 +13,7 @@ mod close_state;
 mod home;
 mod persons;
 mod photo_viewer;
+mod playlists;
 mod protocol;
 mod query;
 mod settings;
