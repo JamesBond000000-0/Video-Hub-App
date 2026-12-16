@@ -35,6 +35,10 @@ use serde_json::Value;
 use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
+use crate::playlists::{
+    Playlist, PlaylistItem, PlaylistsFile, add_item, contains_path, copy_thumbnail, move_item,
+    remove_item, save_playlists, sorted_indices, unique_name,
+};
 use crate::protocol::{face_crop_url, media_url};
 use crate::query::{
     DupMode, FolderItem, GridRow, RangeState, SortMode, TokenMode, apply_duplicate_filter,
@@ -2748,6 +2752,10 @@ fn MetaEditor(
 #[component]
 pub fn HomeView(
     hub_object: Option<Value>,
+    /// Absolute path of the open hub (`.vha2`): playlist items store it as
+    /// `hubPath` for display, and the context menu derives the hub asset
+    /// folder from its parent plus the hub object's `hubName`.
+    hub_path: Signal<String>,
     on_open: EventHandler<(usize, Option<usize>)>,
     /// Bumped by the bridge when a scan finishes; media elements
     /// are keyed by it so thumbnails extracted after the tile
@@ -2779,6 +2787,23 @@ pub fn HomeView(
     /// Open the hub file picker (the same handler as the header's
     /// 「ハブを開く」 button); used by the no-hub empty state.
     on_open_hub: EventHandler<()>,
+    /// App-owned cross-hub playlists (loaded once at startup beside
+    /// settings). The panel mutates and persists them through
+    /// `persist_playlists`.
+    playlists: Signal<crate::playlists::PlaylistsFile>,
+    /// True when `playlists.json` failed to load: every playlist save is
+    /// refused so a malformed file is never overwritten.
+    playlists_load_failed: Signal<bool>,
+    /// App-owned playlist panel visibility (the top-bar button toggles
+    /// it; Esc or the backdrop closes it).
+    playlist_panel_open: Signal<bool>,
+    /// App-owned playlist shown in the panel's detail view (`None` =
+    /// the playlist list). The back row clears it.
+    open_playlist: Signal<Option<String>>,
+    /// App-owned settings object: the playlist detail reads it once per
+    /// gesture to launch an item or the whole playlist (preferred player
+    /// and its args template) - the only part of HomeView that does.
+    settings: Signal<Value>,
     // Tag props (Phase 3 Slice 3): the editor (Task 3) and the
     // filter/batch UI (Task 4) consume these Signals, callbacks,
     // and toggle bools. The blurbs below pin each prop's meaning.
@@ -3025,6 +3050,10 @@ pub fn HomeView(
     // Draft for the context menu's add-tag input (Task 4): Enter
     // submits it to the whole selection and clears it.
     let menu_tag_draft = use_signal(String::new);
+    // Save error for the context menu's playlist section (Task 5): kept
+    // apart from the global status line so a successful add never
+    // clears an unrelated status message.
+    let playlist_menu_note = use_signal(String::new);
     let mut hovered = use_signal(|| None::<String>);
     // Scrub fraction (0..1) for the hovered Thumbnail tile, from
     // element-relative mouse coordinates over the fixed-width tile.
@@ -3110,6 +3139,7 @@ pub fn HomeView(
                     onclick: move |_| on_open_hub.call(()),
                     "ハブを開く"
                 }
+                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings }
             }
         };
     };
@@ -3484,6 +3514,52 @@ pub fn HomeView(
                 .is_some_and(file_row_is_favorite)
         });
     let context_count = context_targets.len().max(1);
+    // Playlist section (Task 5) is menu-only as well: capture the target
+    // items (identity, title, hash) and the open hub's asset folder for
+    // their thumbnail copies while the menu is open. A closed menu costs
+    // nothing.
+    let (menu_playlist_items, menu_asset_folder) = if context_now.is_some() {
+        let hub_path_now = hub_path.read().clone();
+        let asset_folder = hub_asset_folder(&hub_path_now, &hub_object);
+        let added_at = unix_now();
+        let targets: Vec<PlaylistItem> = context_targets
+            .iter()
+            .filter_map(|index| {
+                let item = items.iter().find(|item| item.index == *index)?;
+                let path = full_path_for(&hub_object, item)?;
+                Some(PlaylistItem {
+                    hub_path: hub_path_now.clone(),
+                    partial_path: item.partial_path.clone(),
+                    file_name: item.file_name.clone(),
+                    hash: item.hash.clone(),
+                    path: path.to_string_lossy().to_string(),
+                    title: if item.clean_name.is_empty() {
+                        item.file_name.clone()
+                    } else {
+                        item.clean_name.clone()
+                    },
+                    kind: if item.is_photo {
+                        "photo".to_string()
+                    } else {
+                        "video".to_string()
+                    },
+                    added_at,
+                })
+            })
+            .collect();
+        (targets, asset_folder)
+    } else {
+        (Vec::new(), None)
+    };
+    // Playlists as of this render: the menu rows derive ✓ from it, and
+    // every click re-reads the Signal for the live list before saving.
+    let menu_playlists_now = if context_now.is_some() {
+        playlists.read().clone()
+    } else {
+        PlaylistsFile::default()
+    };
+    let playlists_load_failed_now = *playlists_load_failed.read();
+    let playlist_menu_note_now = playlist_menu_note.read().clone();
     // Tag section data (Task 4) is menu-only: computed while the
     // context menu is open, never for a closed menu (a select-all on a
     // large hub would otherwise rescan the whole hub every render).
@@ -3862,6 +3938,7 @@ pub fn HomeView(
                     },
                     "フォルダ"
                 }
+                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings }
             }
             if !union_now.is_empty()
                 || !intersection_now.is_empty()
@@ -5696,6 +5773,98 @@ pub fn HomeView(
                                                         }
                                                     }
                                                 }
+                                                // Playlist section (Task 5): one row
+                                                // per playlist with ✓ when every
+                                                // target is already in it (the
+                                                // click adds only the missing
+                                                // ones), plus create-and-add.
+                                                // Stays open like the tag section
+                                                // so repeated adds stay in place.
+                                                div { class: "context-menu-sep" }
+                                                div { class: "context-menu-header", "プレイリストに追加…" }
+                                                for playlist in menu_playlists_now.playlists.iter().cloned() {
+                                                    {
+                                                        let row_all_in = !menu_playlist_items.is_empty()
+                                                            && menu_playlist_items
+                                                                .iter()
+                                                                .all(|target| contains_path(&playlist.items, &target.path));
+                                                        let row_id = playlist.id.clone();
+                                                        let row_name = playlist.name.clone();
+                                                        let row_targets = menu_playlist_items.clone();
+                                                        let row_asset = menu_asset_folder.clone();
+                                                        let mut row_playlists = playlists;
+                                                        let mut row_note = playlist_menu_note;
+                                                        let row_load_failed = playlists_load_failed_now;
+                                                        rsx! {
+                                                            button {
+                                                                key: "menu-playlist-{row_id}",
+                                                                class: "context-menu-item",
+                                                                onclick: move |_| {
+                                                                    let mut next = row_playlists.read().clone();
+                                                                    let mut changed = false;
+                                                                    for target in &row_targets {
+                                                                        changed |= add_item(&mut next, &row_id, target.clone());
+                                                                    }
+                                                                    if changed {
+                                                                        persist_playlists(
+                                                                            &next,
+                                                                            &mut row_playlists,
+                                                                            row_load_failed,
+                                                                            &mut row_note,
+                                                                        );
+                                                                    }
+                                                                    copy_playlist_thumbnails(&row_targets, row_asset.as_deref());
+                                                                },
+                                                                if row_all_in { span { "✓" } }
+                                                                "{row_name}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                {
+                                                    let new_targets = menu_playlist_items.clone();
+                                                    let new_asset = menu_asset_folder.clone();
+                                                    let mut new_playlists = playlists;
+                                                    let mut new_note = playlist_menu_note;
+                                                    let new_load_failed = playlists_load_failed_now;
+                                                    rsx! {
+                                                        button {
+                                                            class: "context-menu-item",
+                                                            onclick: move |_| {
+                                                                let mut next = new_playlists.read().clone();
+                                                                let existing: Vec<String> = next
+                                                                    .playlists
+                                                                    .iter()
+                                                                    .map(|playlist| playlist.name.clone())
+                                                                    .collect();
+                                                                let existing_refs: Vec<&str> =
+                                                                    existing.iter().map(String::as_str).collect();
+                                                                let name = unique_name("", &existing_refs);
+                                                                let id = new_playlist_id(&next.playlists);
+                                                                next.playlists.push(Playlist {
+                                                                    id: id.clone(),
+                                                                    name,
+                                                                    pinned: false,
+                                                                    items: Vec::new(),
+                                                                });
+                                                                for target in &new_targets {
+                                                                    add_item(&mut next, &id, target.clone());
+                                                                }
+                                                                persist_playlists(
+                                                                    &next,
+                                                                    &mut new_playlists,
+                                                                    new_load_failed,
+                                                                    &mut new_note,
+                                                                );
+                                                                copy_playlist_thumbnails(&new_targets, new_asset.as_deref());
+                                                            },
+                                                            "＋ 新規作成"
+                                                        }
+                                                    }
+                                                }
+                                                if !playlist_menu_note_now.is_empty() {
+                                                    p { class: "playlist-note", "{playlist_menu_note_now}" }
+                                                }
                                                 button {
                                                     class: "context-menu-item",
                                                     disabled: rename_disabled,
@@ -5920,6 +6089,859 @@ pub fn HomeView(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Confirmation copy for deleting a playlist: the media files are kept.
+fn playlist_delete_confirm(name: &str) -> String {
+    format!("プレイリスト『{name}』を削除しますか？（動画ファイルは削除されません）")
+}
+
+/// Index of `path` among `items`, compared case-insensitively like the
+/// model's item identity (`playlists::remove_item`). Reorder derives
+/// the index from the path at click time, never from the rendered
+/// position.
+fn playlist_item_index(items: &[PlaylistItem], path: &str) -> Option<usize> {
+    let wanted = path.to_lowercase();
+    items
+        .iter()
+        .position(|item| item.path.to_lowercase() == wanted)
+}
+
+/// Display name of an item's source hub: the file stem of `hubPath`
+/// (`C:\hubs\a.vha2` -> `a`). Split on both separators so the helper
+/// behaves the same on every test host.
+fn hub_display_name(hub_path: &str) -> String {
+    let file = hub_path.rsplit(['\\', '/']).next().unwrap_or(hub_path);
+    match file.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+        _ => file.to_string(),
+    }
+}
+
+/// Items ▶ can queue: videos whose absolute path still exists (photos
+/// and missing files are skipped by `play_playlist` too), so ▶ is
+/// disabled exactly when this is 0.
+fn playable_video_count(items: &[PlaylistItem]) -> usize {
+    items
+        .iter()
+        .filter(|item| item.kind == "video" && Path::new(&item.path).exists())
+        .count()
+}
+
+/// Unix seconds for a new item's `addedAt`.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+/// Asset folder of the open hub (`<hub dir>/vha-<hubName>`), the same
+/// rule core `hub::load` uses (the output folder is the .vha2's
+/// parent). `None` while the hub path or name is unknown.
+fn hub_asset_folder(hub_path: &str, hub_object: &Value) -> Option<PathBuf> {
+    if hub_path.is_empty() {
+        return None;
+    }
+    let hub_name = hub_object.get("hubName").and_then(Value::as_str)?;
+    Path::new(hub_path)
+        .parent()
+        .map(|parent| parent.join(format!("vha-{hub_name}")))
+}
+
+/// `<config>/playlist-thumbs/<hash>.jpg`: the local thumbnail copies the
+/// context menu writes at add time, beside `playlists.json`.
+fn playlist_thumb_path(hash: &str) -> Option<PathBuf> {
+    let config = crate::app::playlists_config_path().ok()?;
+    Some(
+        config
+            .with_file_name("playlist-thumbs")
+            .join(format!("{hash}.jpg")),
+    )
+}
+
+/// Base64 (RFC 4648, `=` padded) for the inline thumbnail data URL - the
+/// one use, so no crate.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let a = chunk[0] as u32;
+        let b = chunk.get(1).copied().unwrap_or(0) as u32;
+        let c = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (a << 16) | (b << 8) | c;
+        out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
+        out.push(ALPHABET[(triple >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(triple >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[triple as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Inline `data:` URL for a playlist thumbnail copy, so the panel can show
+/// it without a media-protocol route into the config dir (the protocol
+/// resolves only the open hub). `None` when the copy is missing or
+/// unreadable - the row falls back to the placeholder glyph.
+fn thumbnail_data_url(hash: &str) -> Option<String> {
+    let path = playlist_thumb_path(hash)?;
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!("data:image/jpeg;base64,{}", base64(&bytes)))
+}
+
+/// Store a freshly loaded thumbnail data URL in the render cache. Only a
+/// hit is inserted: a persistent miss leaves the map unchanged, and the
+/// row takes the write guard only when this can insert, so a miss can
+/// never re-mark the row scope and spin it.
+fn remember_thumbnail(
+    cache: &mut std::collections::HashMap<String, String>,
+    hash: &str,
+    loaded: Option<String>,
+) -> Option<String> {
+    if let Some(url) = &loaded {
+        cache.insert(hash.to_string(), url.clone());
+    }
+    loaded
+}
+
+/// Best-effort copy of every target's hub thumbnail into the playlist
+/// thumbnail store: a missing source or a failed copy just leaves the
+/// placeholder, never blocks the add.
+fn copy_playlist_thumbnails(targets: &[PlaylistItem], asset_folder: Option<&Path>) {
+    let Some(asset_folder) = asset_folder else {
+        return;
+    };
+    let Some(config) = crate::app::playlists_config_path().ok() else {
+        return;
+    };
+    let dest = config.with_file_name("playlist-thumbs");
+    for item in targets {
+        if item.hash.is_empty() {
+            continue;
+        }
+        let source = asset_folder
+            .join("thumbnails")
+            .join(format!("{}.jpg", item.hash));
+        let _ = copy_thumbnail(&source, &dest, &item.hash);
+    }
+}
+
+/// Fresh playlist id: time-based with a numeric suffix on a collision
+/// with an existing id (same-nanosecond creates).
+fn new_playlist_id(existing: &[Playlist]) -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let mut candidate = format!("pl-{stamp}");
+    let mut suffix = 2;
+    while existing.iter().any(|playlist| playlist.id == candidate) {
+        candidate = format!("pl-{stamp}-{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+/// Persist one playlist mutation: mirror it into the in-memory Signal
+/// first, then save `playlists.json` unless the startup load failed (a
+/// malformed file must never be overwritten). A failed save keeps the
+/// in-memory state and surfaces the error in the panel note.
+fn persist_playlists(
+    file: &PlaylistsFile,
+    playlists: &mut Signal<PlaylistsFile>,
+    load_failed: bool,
+    error_note: &mut Signal<String>,
+) {
+    playlists.set(file.clone());
+    if load_failed {
+        error_note.set("playlists.json を読み込めなかったため保存できません".to_string());
+        return;
+    }
+    let result = match crate::app::playlists_config_path() {
+        Ok(path) => save_playlists(&path, file),
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(()) => error_note.set(String::new()),
+        Err(error) => error_note.set(error),
+    }
+}
+
+/// Apply `change` to a copy of the in-memory playlists and persist it
+/// through `persist_playlists` (the one save path every panel action
+/// uses).
+fn apply_playlist_change(
+    change: impl FnOnce(&mut PlaylistsFile),
+    mut playlists: Signal<PlaylistsFile>,
+    load_failed: bool,
+    mut error_note: Signal<String>,
+) {
+    let mut next = playlists.read().clone();
+    change(&mut next);
+    persist_playlists(&next, &mut playlists, load_failed, &mut error_note);
+}
+
+/// Rename one playlist: trims, ignores an empty name (the rename
+/// reverts), and suffixes a duplicate (`unique_name` over the other
+/// playlists).
+fn commit_playlist_rename(
+    id: &str,
+    draft: &str,
+    playlists: Signal<PlaylistsFile>,
+    load_failed: bool,
+    error_note: Signal<String>,
+) {
+    let wanted = draft.trim().to_string();
+    if wanted.is_empty() {
+        return;
+    }
+    apply_playlist_change(
+        move |file| {
+            let existing: Vec<String> = file
+                .playlists
+                .iter()
+                .filter(|other| other.id != id)
+                .map(|other| other.name.clone())
+                .collect();
+            let existing_refs: Vec<&str> = existing.iter().map(String::as_str).collect();
+            let name = unique_name(&wanted, &existing_refs);
+            if let Some(target) = file.playlists.iter_mut().find(|other| other.id == id) {
+                target.name = name;
+            }
+        },
+        playlists,
+        load_failed,
+        error_note,
+    );
+}
+
+/// Top-bar 「プレイリスト」 button plus the popover panel it toggles: one
+/// row per playlist (sorted pinned-first), create footer, and the
+/// load/save note - or, while a playlist is open, its detail view
+/// (`PlaylistDetail`). Anchored under the button with the context
+/// menu's clamp helper; Esc or the backdrop closes it.
+#[component]
+fn PlaylistPanel(
+    playlists: Signal<PlaylistsFile>,
+    playlists_load_failed: Signal<bool>,
+    playlist_panel_open: Signal<bool>,
+    open_playlist: Signal<Option<String>>,
+    settings: Signal<Value>,
+) -> Element {
+    let mut playlist_panel_open = playlist_panel_open;
+    let mut open_playlist = open_playlist;
+    // Transient panel state (never persisted, local to this view): the
+    // last load/save/play error or note and the clamped anchor point.
+    let playlist_error = use_signal(String::new);
+    let mut playlist_anchor = use_signal(|| (0.0f64, 0.0f64));
+    // Render cache for the detail rows' thumbnail data URLs, keyed by hash:
+    // any PlaylistsFile mutation re-renders every visible row, but the file
+    // read + base64 encode happen once per hash. No eviction in v1 - the
+    // set is bounded by the user's playlist items.
+    let thumb_cache = use_signal(std::collections::HashMap::<String, String>::new);
+
+    let open_now = *playlist_panel_open.read();
+    let open_id_now = open_playlist.read().clone();
+    let load_failed_now = *playlists_load_failed.read();
+    let note_now = playlist_error.read().clone();
+    let note_display = if !note_now.is_empty() {
+        note_now
+    } else if load_failed_now {
+        "playlists.json を読み込めなかったため保存できません".to_string()
+    } else {
+        String::new()
+    };
+
+    rsx! {
+        button {
+            class: "btn",
+            "aria-label": "プレイリスト",
+            onclick: move |e: MouseEvent| {
+                let open = *playlist_panel_open.read();
+                if open {
+                    playlist_panel_open.set(false);
+                    open_playlist.set(None);
+                    return;
+                }
+                let point = (e.client_coordinates().x, e.client_coordinates().y);
+                // Keyboard activation reports (0, 0): fall back to the
+                // focused button's origin so the panel still opens under it.
+                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
+                    None
+                } else {
+                    Some(point)
+                };
+                spawn(async move {
+                    let (x, y) = clamped_menu_origin(pointer).await;
+                    playlist_anchor.set((x, y + 24.0));
+                    playlist_panel_open.set(true);
+                });
+            },
+            "プレイリスト"
+        }
+        if open_now {
+            {
+                let file = playlists.read().clone();
+                let order = sorted_indices(&file.playlists);
+                let (anchor_x, anchor_y) = *playlist_anchor.read();
+                let mut backdrop_close = playlist_panel_open;
+                let mut backdrop_detail = open_playlist;
+                let mut esc_close = playlist_panel_open;
+                let mut esc_detail = open_playlist;
+                let create_playlists = playlists;
+                let create_note = playlist_error;
+                // Detail only while the open id still names a playlist: a
+                // deleted or hand-edited file falls back to the list.
+                let detail_id = open_id_now
+                    .clone()
+                    .filter(|id| file.playlists.iter().any(|playlist| &playlist.id == id));
+                rsx! {
+                    div {
+                        style: "position: fixed; inset: 0; z-index: 40;",
+                        onclick: move |_| {
+                            backdrop_close.set(false);
+                            backdrop_detail.set(None);
+                        },
+                    }
+                    div {
+                        class: "playlist-panel popover",
+                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50;",
+                        tabindex: "0",
+                        autofocus: true,
+                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                        onkeydown: move |e: KeyboardEvent| {
+                            if e.key() == Key::Escape {
+                                e.stop_propagation();
+                                esc_close.set(false);
+                                esc_detail.set(None);
+                            }
+                        },
+                        if let Some(id) = detail_id {
+                            PlaylistDetail {
+                                key: "{id}",
+                                playlist_id: id,
+                                playlists,
+                                playlists_load_failed,
+                                error_note: playlist_error,
+                                open_playlist,
+                                settings,
+                                thumb_cache,
+                            }
+                        } else {
+                            div { class: "playlist-header", "プレイリスト" }
+                            if file.playlists.is_empty() {
+                                p { class: "playlist-empty", "まだプレイリストがありません" }
+                            }
+                            for index in order {
+                                {
+                                    let row = file.playlists[index].clone();
+                                    rsx! {
+                                        PlaylistRow {
+                                            key: "{row.id}",
+                                            playlist: row,
+                                            playlists,
+                                            playlists_load_failed,
+                                            error_note: playlist_error,
+                                            open_playlist,
+                                        }
+                                    }
+                                }
+                            }
+                            if !note_display.is_empty() {
+                                p { class: "playlist-empty", "{note_display}" }
+                            }
+                            div { class: "playlist-create",
+                                button {
+                                    class: "btn",
+                                    "aria-label": "新しいプレイリスト",
+                                    onclick: move |_| {
+                                        apply_playlist_change(
+                                            |file| {
+                                                let existing: Vec<String> = file
+                                                    .playlists
+                                                    .iter()
+                                                    .map(|playlist| playlist.name.clone())
+                                                    .collect();
+                                                let existing_refs: Vec<&str> =
+                                                    existing.iter().map(String::as_str).collect();
+                                                let name = unique_name("", &existing_refs);
+                                                let id = new_playlist_id(&file.playlists);
+                                                file.playlists.push(Playlist {
+                                                    id,
+                                                    name,
+                                                    pinned: false,
+                                                    items: Vec::new(),
+                                                });
+                                            },
+                                            create_playlists,
+                                            load_failed_now,
+                                            create_note,
+                                        );
+                                    },
+                                    "＋ 新しいプレイリスト"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One playlist row inside the panel: pin toggle, name (inline rename),
+/// item count, rename/delete actions, and the delete confirmation modal.
+/// Clicking the row opens the playlist detail.
+#[component]
+fn PlaylistRow(
+    playlist: Playlist,
+    playlists: Signal<PlaylistsFile>,
+    playlists_load_failed: Signal<bool>,
+    error_note: Signal<String>,
+    open_playlist: Signal<Option<String>>,
+) -> Element {
+    let load_failed = *playlists_load_failed.read();
+    let mut renaming = use_signal(|| false);
+    let mut draft = use_signal(|| playlist.name.clone());
+    let confirming_delete = use_signal(|| false);
+
+    let id = playlist.id.clone();
+    let name = playlist.name.clone();
+    let pinned = playlist.pinned;
+    let item_count = playlist.items.len();
+    let renaming_now = *renaming.read();
+    let draft_now = draft.read().clone();
+    let confirming_now = *confirming_delete.read();
+
+    let mut open_row = open_playlist;
+    let open_row_id = id.clone();
+    let pin_playlists = playlists;
+    let pin_note = error_note;
+    let pin_id = id.clone();
+    let name_for_open = name.clone();
+    let mut cancel_rename = renaming;
+    let mut rename_enter = renaming;
+    let rename_enter_playlists = playlists;
+    let rename_enter_note = error_note;
+    let rename_enter_id = id.clone();
+    let mut rename_ok = renaming;
+    let rename_ok_playlists = playlists;
+    let rename_ok_note = error_note;
+    let rename_ok_id = id.clone();
+    let mut open_confirm = confirming_delete;
+    let mut cancel_backdrop = confirming_delete;
+    let mut cancel_button = confirming_delete;
+    let mut esc_confirm = confirming_delete;
+    let mut close_confirm = confirming_delete;
+    let confirm_playlists = playlists;
+    let confirm_note = error_note;
+    let confirm_id = id.clone();
+    let confirm_name = name.clone();
+    let confirm_text = playlist_delete_confirm(&confirm_name);
+
+    rsx! {
+        div {
+            class: if pinned { "playlist-row is-pinned" } else { "playlist-row" },
+            onclick: move |_| open_row.set(Some(open_row_id.clone())),
+            button {
+                class: "btn btn-icon playlist-pin",
+                title: if pinned { "ピン留めを解除" } else { "ピン留め" },
+                "aria-label": if pinned { "ピン留めを解除" } else { "ピン留め" },
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    apply_playlist_change(
+                        |file| {
+                            if let Some(target) =
+                                file.playlists.iter_mut().find(|other| other.id == pin_id)
+                            {
+                                target.pinned = !target.pinned;
+                            }
+                        },
+                        pin_playlists,
+                        load_failed,
+                        pin_note,
+                    );
+                },
+                "📌"
+            }
+            if renaming_now {
+                input {
+                    class: "field",
+                    style: "flex: 1; min-width: 0;",
+                    "aria-label": "プレイリスト名",
+                    value: "{draft_now}",
+                    autofocus: true,
+                    onclick: move |e: MouseEvent| e.stop_propagation(),
+                    oninput: move |e: FormEvent| draft.set(e.value()),
+                    onkeydown: move |e: KeyboardEvent| {
+                        match e.key() {
+                            Key::Enter => {
+                                e.prevent_default();
+                                let wanted = draft.read().clone();
+                                commit_playlist_rename(
+                                    &rename_enter_id,
+                                    &wanted,
+                                    rename_enter_playlists,
+                                    load_failed,
+                                    rename_enter_note,
+                                );
+                                rename_enter.set(false);
+                            }
+                            Key::Escape => {
+                                e.stop_propagation();
+                                cancel_rename.set(false);
+                            }
+                            _ => {}
+                        }
+                    },
+                }
+                button {
+                    class: "btn btn-icon",
+                    title: "決定",
+                    "aria-label": "決定",
+                    onclick: move |e: MouseEvent| {
+                        e.stop_propagation();
+                        let wanted = draft.read().clone();
+                        commit_playlist_rename(
+                            &rename_ok_id,
+                            &wanted,
+                            rename_ok_playlists,
+                            load_failed,
+                            rename_ok_note,
+                        );
+                        rename_ok.set(false);
+                    },
+                    "✓"
+                }
+            } else {
+                span { class: "playlist-name", "{name}" }
+                span { class: "meta", "{item_count}本" }
+                button {
+                    class: "btn btn-icon",
+                    title: "名前を変更",
+                    "aria-label": "名前を変更",
+                    onclick: move |e: MouseEvent| {
+                        e.stop_propagation();
+                        draft.set(name_for_open.clone());
+                        renaming.set(true);
+                    },
+                    "✎"
+                }
+                button {
+                    class: "btn btn-icon btn-danger",
+                    title: "削除",
+                    "aria-label": "削除",
+                    onclick: move |e: MouseEvent| {
+                        e.stop_propagation();
+                        open_confirm.set(true);
+                    },
+                    "🗑"
+                }
+            }
+        }
+        if confirming_now {
+            div {
+                style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
+                onclick: move |_| cancel_backdrop.set(false),
+                div {
+                    class: "popover",
+                    role: "dialog",
+                    "aria-modal": "true",
+                    "aria-label": "プレイリストを削除",
+                    tabindex: "0",
+                    autofocus: true,
+                    style: "width: min(460px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
+                    onclick: move |e: MouseEvent| e.stop_propagation(),
+                    onkeydown: move |e: KeyboardEvent| {
+                        if e.key() == Key::Escape {
+                            e.stop_propagation();
+                            esc_confirm.set(false);
+                        }
+                    },
+                    h2 { style: "margin-top: 0;", "プレイリストを削除" }
+                    p { "{confirm_text}" }
+                    div {
+                        style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
+                        button {
+                            class: "btn",
+                            onclick: move |_| cancel_button.set(false),
+                            "キャンセル"
+                        }
+                        button {
+                            class: "btn btn-danger",
+                            onclick: move |_| {
+                                apply_playlist_change(
+                                    |file| file.playlists.retain(|other| other.id != confirm_id),
+                                    confirm_playlists,
+                                    load_failed,
+                                    confirm_note,
+                                );
+                                close_confirm.set(false);
+                            },
+                            "削除"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Playlist detail inside the panel: the back row 「‹ 一覧へ」, the name,
+/// the ▶ button (disabled when no playable video exists) and one row
+/// per item. Everything renders from the stored item data, so switching
+/// hubs while the panel is open changes nothing here.
+#[component]
+fn PlaylistDetail(
+    playlist_id: String,
+    playlists: Signal<PlaylistsFile>,
+    playlists_load_failed: Signal<bool>,
+    error_note: Signal<String>,
+    open_playlist: Signal<Option<String>>,
+    settings: Signal<Value>,
+    thumb_cache: Signal<std::collections::HashMap<String, String>>,
+) -> Element {
+    let playlist_now = {
+        let file = playlists.read();
+        file.playlists
+            .iter()
+            .find(|playlist| playlist.id == playlist_id)
+            .cloned()
+    };
+    let name = playlist_now
+        .as_ref()
+        .map(|playlist| playlist.name.clone())
+        .unwrap_or_default();
+    let items = playlist_now
+        .as_ref()
+        .map(|playlist| playlist.items.clone())
+        .unwrap_or_default();
+    let count = items.len();
+    let playable = playable_video_count(&items);
+    let note = error_note.read().clone();
+
+    let mut back = open_playlist;
+    let play_target = playlist_now.clone();
+    let play_settings = settings;
+    let mut play_note = error_note;
+
+    rsx! {
+        div { class: "playlist-detail-header",
+            button {
+                class: "btn",
+                title: "一覧へ戻る",
+                "aria-label": "一覧へ戻る",
+                onclick: move |_| back.set(None),
+                "‹ 一覧へ"
+            }
+            span { class: "playlist-detail-name", "{name}" }
+            button {
+                class: "btn btn-icon",
+                title: "再生",
+                "aria-label": "再生",
+                disabled: playable == 0,
+                onclick: move |_| {
+                    let Some(playlist) = play_target.clone() else { return };
+                    let settings_now = play_settings.read().clone();
+                    match crate::app::play_playlist(&playlist, &settings_now) {
+                        Ok(None) => play_note.set(String::new()),
+                        Ok(Some(note)) => play_note.set(note),
+                        Err(error) => play_note.set(error),
+                    }
+                },
+                "▶"
+            }
+        }
+        if !note.is_empty() {
+            p { class: "playlist-note", "{note}" }
+        }
+        if playlist_now.is_none() {
+            p { class: "playlist-empty", "プレイリストが見つかりません" }
+        }
+        for (index, item) in items.into_iter().enumerate() {
+            PlaylistItemRow {
+                key: "{item.path}",
+                item,
+                playlist_id: playlist_id.clone(),
+                index,
+                count,
+                playlists,
+                playlists_load_failed,
+                error_note,
+                settings,
+                thumb_cache,
+            }
+        }
+    }
+}
+
+/// One item row in the playlist detail: the copied thumbnail (placeholder
+/// glyph when no copy exists), title, hub name, a missing note, and ↑ ↓ ✕.
+/// The row click launches the stored absolute path; reorder and remove
+/// resolve the item by `path`, never by the rendered index.
+#[component]
+fn PlaylistItemRow(
+    item: PlaylistItem,
+    playlist_id: String,
+    index: usize,
+    count: usize,
+    playlists: Signal<PlaylistsFile>,
+    playlists_load_failed: Signal<bool>,
+    error_note: Signal<String>,
+    settings: Signal<Value>,
+    thumb_cache: Signal<std::collections::HashMap<String, String>>,
+) -> Element {
+    let load_failed = *playlists_load_failed.read();
+    let missing = !Path::new(&item.path).exists();
+    // Cache hit: the stored data URL, no file read. Miss: read + encode
+    // once, then store it only when a URL exists. `peek` keeps this render
+    // from subscribing to the cache, and the write guard is taken only when
+    // there is something to insert - dioxus marks subscribers dirty on any
+    // write guard drop, so an unconditional write on a persistent miss
+    // (no copied thumbnail) would re-render the row forever.
+    let cached = thumb_cache.peek().get(&item.hash).cloned();
+    let thumb_src = match cached {
+        Some(url) => Some(url),
+        None => {
+            let loaded = thumbnail_data_url(&item.hash);
+            if loaded.is_some() {
+                let mut cache = thumb_cache.write();
+                remember_thumbnail(&mut cache, &item.hash, loaded)
+            } else {
+                None
+            }
+        }
+    };
+    let title = item.title.clone();
+    let hub_name = hub_display_name(&item.hub_path);
+    let is_photo = item.kind == "photo";
+    let path = item.path.clone();
+    let first = index == 0;
+    let last = index + 1 >= count;
+
+    let launch_settings = settings;
+    let launch_item = item.clone();
+    let mut launch_note = error_note;
+    let up_id = playlist_id.clone();
+    let up_path = path.clone();
+    let up_playlists = playlists;
+    let up_note = error_note;
+    let down_id = playlist_id.clone();
+    let down_path = path.clone();
+    let down_playlists = playlists;
+    let down_note = error_note;
+    let remove_id = playlist_id.clone();
+    let remove_path = path.clone();
+    let remove_playlists = playlists;
+    let remove_note = error_note;
+
+    rsx! {
+        div {
+            class: if missing { "playlist-item-row is-missing" } else { "playlist-item-row" },
+            onclick: move |_| {
+                let settings_now = launch_settings.read().clone();
+                match crate::app::launch_playlist_item(&launch_item, &settings_now) {
+                    Ok(()) => launch_note.set(String::new()),
+                    Err(error) => launch_note.set(error),
+                }
+            },
+            if let Some(src) = thumb_src {
+                img {
+                    class: "playlist-thumb thumb-sm",
+                    src: "{src}",
+                    alt: "",
+                }
+            } else {
+                span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
+                    if is_photo { "🖼" } else { "▶" }
+                }
+            }
+            div { class: "playlist-item-text",
+                span { class: "playlist-item-title", title: "{title}", "{title}" }
+                span { class: "playlist-item-hub meta",
+                    "{hub_name}"
+                    if missing {
+                        span { class: "playlist-missing", " ・見つかりません" }
+                    }
+                }
+            }
+            button {
+                class: "btn btn-icon",
+                title: "上へ移動",
+                "aria-label": "上へ移動",
+                disabled: first,
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    apply_playlist_change(
+                        |file| {
+                            let index = file
+                                .playlists
+                                .iter()
+                                .find(|other| other.id == up_id)
+                                .and_then(|playlist| playlist_item_index(&playlist.items, &up_path));
+                            if let Some(index) = index {
+                                move_item(file, &up_id, index, -1);
+                            }
+                        },
+                        up_playlists,
+                        load_failed,
+                        up_note,
+                    );
+                },
+                "↑"
+            }
+            button {
+                class: "btn btn-icon",
+                title: "下へ移動",
+                "aria-label": "下へ移動",
+                disabled: last,
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    apply_playlist_change(
+                        |file| {
+                            let index = file
+                                .playlists
+                                .iter()
+                                .find(|other| other.id == down_id)
+                                .and_then(|playlist| playlist_item_index(&playlist.items, &down_path));
+                            if let Some(index) = index {
+                                move_item(file, &down_id, index, 1);
+                            }
+                        },
+                        down_playlists,
+                        load_failed,
+                        down_note,
+                    );
+                },
+                "↓"
+            }
+            button {
+                class: "btn btn-icon",
+                title: "プレイリストから外す",
+                "aria-label": "プレイリストから外す",
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    apply_playlist_change(
+                        |file| {
+                            remove_item(file, &remove_id, &remove_path);
+                        },
+                        remove_playlists,
+                        load_failed,
+                        remove_note,
+                    );
+                },
+                "✕"
             }
         }
     }
@@ -7164,7 +8186,7 @@ mod tests {
 
     #[test]
     fn tag_wip_display_is_index_keyed_like_other_editors() {
-        // Slice 11, Task 2: tag_input/tag_note share the
+        // Slice 11, Task 2: tag_input/tag_note share the same
         // index-keyed WIP pattern — an editor derives only its
         // own item's in-progress text/note (empty stored fallback),
         // never a sibling row's or the pane's draft.
@@ -7175,5 +8197,130 @@ mod tests {
             editor_display(&Some((4, "既に存在します".into())), 3, ""),
             ""
         );
+    }
+
+    #[test]
+    fn playlist_delete_confirm_names_the_playlist_and_keeps_the_videos() {
+        assert_eq!(
+            playlist_delete_confirm("旅行動画"),
+            "プレイリスト『旅行動画』を削除しますか？（動画ファイルは削除されません）"
+        );
+    }
+
+    #[test]
+    fn new_playlist_id_is_unique_against_existing_ids() {
+        let existing = vec![Playlist {
+            id: "pl-1".into(),
+            name: "A".into(),
+            pinned: false,
+            items: vec![],
+        }];
+        let first = new_playlist_id(&existing);
+        assert!(!existing.iter().any(|playlist| playlist.id == first));
+        let mut more = existing;
+        more.push(Playlist {
+            id: first.clone(),
+            name: "B".into(),
+            pinned: false,
+            items: vec![],
+        });
+        let second = new_playlist_id(&more);
+        assert_ne!(first, second);
+    }
+
+    fn item_at(path: &str, kind: &str) -> PlaylistItem {
+        PlaylistItem {
+            hub_path: "C:\\hubs\\a.vha2".into(),
+            partial_path: "v".into(),
+            file_name: "x.mp4".into(),
+            hash: "k".into(),
+            path: path.into(),
+            title: path.into(),
+            kind: kind.into(),
+            added_at: 0,
+        }
+    }
+
+    #[test]
+    fn playlist_item_index_matches_the_path_case_insensitively() {
+        let items = vec![item_at("C:\\v\\one.mp4", "video"), item_at("C:\\v\\two.mp4", "video")];
+        assert_eq!(playlist_item_index(&items, "c:\\v\\TWO.MP4"), Some(1));
+        assert_eq!(playlist_item_index(&items, "C:\\v\\missing.mp4"), None);
+        assert_eq!(playlist_item_index(&[], "C:\\v\\one.mp4"), None);
+    }
+
+    #[test]
+    fn hub_display_name_is_the_hub_file_stem() {
+        assert_eq!(hub_display_name("C:\\hubs\\旅行.vha2"), "旅行");
+        assert_eq!(hub_display_name("D:/other/my hub.vha2"), "my hub");
+        assert_eq!(hub_display_name("plain"), "plain");
+    }
+
+    #[test]
+    fn playable_video_count_keeps_only_existing_videos() {
+        let dir = std::env::temp_dir()
+            .join("opencode")
+            .join(format!("vha-playable-count-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("present.mp4");
+        std::fs::write(&present, b"x").unwrap();
+        let present = present.to_string_lossy().to_string();
+        let missing = dir.join("missing.mp4").to_string_lossy().to_string();
+        let photo = dir.join("photo.jpg");
+        std::fs::write(&photo, b"x").unwrap();
+        let photo = photo.to_string_lossy().to_string();
+        let items = vec![
+            item_at(&present, "video"),
+            item_at(&missing, "video"),
+            item_at(&photo, "photo"),
+        ];
+        assert_eq!(playable_video_count(&items), 1);
+        assert_eq!(playable_video_count(&[]), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hub_asset_folder_is_the_hub_dir_plus_the_hub_name() {
+        let hub = json!({ "hubName": "demo" });
+        assert_eq!(
+            hub_asset_folder("C:\\hubs\\demo.vha2", &hub),
+            Some(PathBuf::from("C:\\hubs\\vha-demo"))
+        );
+        // Unknown path or name: no folder to copy thumbnails from.
+        assert_eq!(hub_asset_folder("", &hub), None);
+        assert_eq!(hub_asset_folder("C:\\hubs\\demo.vha2", &json!({})), None);
+    }
+
+    #[test]
+    fn base64_pads_partial_chunks() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn remember_thumbnail_stores_hits_and_never_a_miss() {
+        let mut cache = std::collections::HashMap::new();
+        // A loaded URL is stored and returned.
+        assert_eq!(
+            remember_thumbnail(&mut cache, "abc", Some("data:image/jpeg;base64,eA==".into()))
+                .as_deref(),
+            Some("data:image/jpeg;base64,eA==")
+        );
+        assert_eq!(
+            cache.get("abc").map(String::as_str),
+            Some("data:image/jpeg;base64,eA==")
+        );
+        // A persistent miss (no copied thumbnail) inserts nothing: the
+        // cache stays byte-for-byte unchanged, so the row's guarded write
+        // can never re-mark the scope and spin it.
+        let before = cache.clone();
+        assert_eq!(remember_thumbnail(&mut cache, "gone", None), None);
+        assert_eq!(remember_thumbnail(&mut cache, "gone", None), None);
+        assert_eq!(cache, before);
+        assert!(!cache.contains_key("gone"));
     }
 }

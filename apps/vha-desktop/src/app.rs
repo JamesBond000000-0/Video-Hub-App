@@ -801,6 +801,84 @@ fn preferred_player_args(
     }
 }
 
+/// The configured preferred video player: settings
+/// `appState.preferredVideoPlayer` with the root-level fallback,
+/// "" when unset. Shared by `open_hub_item` (seek args) and
+/// [`launch_media_path`] (which branch to take).
+fn preferred_video_player(settings: &Value) -> String {
+    settings
+        .pointer("/appState/preferredVideoPlayer")
+        .or_else(|| settings.get("preferredVideoPlayer"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The configured preferred-player args template
+/// (`appState.videoPlayerArgs`, root fallback), "" when unset.
+fn video_player_args_template(settings: &Value) -> String {
+    settings
+        .pointer("/appState/videoPlayerArgs")
+        .or_else(|| settings.get("videoPlayerArgs"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Sink for [`launch_media_path`]: core's open handlers report a
+/// missing media file or an unstartable player only through a
+/// `file-not-found` emission, and the helper's signature carries no
+/// sink, so the emission is recorded here and surfaced as its `Err`
+/// (the callers show that in the status note / error dialog).
+#[derive(Default)]
+struct LaunchSink {
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl vha_core::EventSink for LaunchSink {
+    fn emit(&self, channel: &str, _args: Vec<Value>) {
+        if channel == "file-not-found" {
+            self.failed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// Launch one absolute media path (or a playlist file) through the
+/// preferred player when `appState.preferredVideoPlayer` is set,
+/// else the OS default handler. `args_template` is the already
+/// resolved player-args string (the hub path includes the seek token).
+/// Launch-only: no play counter, hub or settings mutation here; the
+/// hub play counter stays in `open_hub_item`.
+pub(crate) fn launch_media_path(
+    settings: &Value,
+    path: &str,
+    args_template: &str,
+) -> Result<(), String> {
+    let sink_state = Arc::new(LaunchSink::default());
+    let sink: Arc<dyn vha_core::EventSink> = sink_state.clone();
+    let preferred = preferred_video_player(settings);
+    let result = if preferred.is_empty() {
+        vha_core::handlers::open_media_file(&sink, vec![Value::String(path.to_string())])
+    } else {
+        vha_core::handlers::open_media_at_timestamp(
+            &sink,
+            vec![
+                Value::String(preferred),
+                Value::String(path.to_string()),
+                Value::String(args_template.to_string()),
+            ],
+        )
+    };
+    result?;
+    if sink_state
+        .failed
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return Err("ファイルが見つかりませんでした".to_string());
+    }
+    Ok(())
+}
+
 /// Open one hub item (double-click / Play button). Photos are
 /// routed FIRST to the photo viewer (no increment, no save, no
 /// player — see the branch inside); videos mirror the
@@ -827,7 +905,6 @@ fn open_hub_item(
     mut error_dialog: Signal<Option<ErrorDialog>>,
     mut status_note: Signal<String>,
     mut photo_viewer_open: Signal<Option<usize>>,
-    sink: &Arc<dyn vha_core::EventSink>,
     snapshot: &Arc<Mutex<CloseSnapshot>>,
 ) {
     let Some(hub) = hub_object.read().clone() else {
@@ -893,7 +970,9 @@ fn open_hub_item(
         ));
     }
 
-    // Launch.
+    // Launch through the shared absolute-path helper (preferred
+    // player when configured, else the OS handler). Playlist
+    // playback uses the same helper; only the args differ.
     let Some(full_path) = full_path else {
         error_dialog.set(Some(ErrorDialog {
             title: "エラー".to_string(),
@@ -903,40 +982,93 @@ fn open_hub_item(
         return;
     };
     let settings_now = settings.read().clone();
-    let preferred = settings_now
-        .pointer("/appState/preferredVideoPlayer")
-        .or_else(|| settings_now.get("preferredVideoPlayer"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let preferred = preferred_video_player(&settings_now);
+    let template = video_player_args_template(&settings_now);
+    let t_secs = crate::home::seek_time_for_thumb(item.duration, item.screens, thumb);
+    let open_at_timestamp =
+        crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
+    let player_args = preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
     let full_path_string = full_path.to_string_lossy().to_string();
-    let result = if !preferred.is_empty() {
-        let template = settings_now
-            .pointer("/appState/videoPlayerArgs")
-            .or_else(|| settings_now.get("videoPlayerArgs"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let t_secs =
-            crate::home::seek_time_for_thumb(item.duration, item.screens, thumb);
-        let open_at_timestamp =
-            crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
-        let player_args =
-            preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
-        vha_core::handlers::open_media_at_timestamp(
-            sink,
-            vec![
-                Value::String(preferred),
-                Value::String(full_path_string),
-                Value::String(player_args),
-            ],
-        )
-    } else {
-        vha_core::handlers::open_media_file(sink, vec![Value::String(full_path_string)])
-    };
-    if let Err(error) = result {
+    if let Err(error) = launch_media_path(&settings_now, &full_path_string, &player_args) {
+        error_dialog.set(Some(ErrorDialog {
+            title: "エラー".to_string(),
+            content: "ファイルが見つかりませんでした".to_string(),
+            details: error.clone(),
+        }));
         status_note.set(format!("open failed: {error}"));
     }
+}
+
+/// `playlists.json` path beside `settings.json`: resolve the settings
+/// directory exactly like `VhaState::new` (portable env var first, else
+/// the OS config dir under `video-hub-app-2`). Shared by the startup
+/// load below and the save path in `home.rs`, so both always hit the
+/// same file.
+pub(crate) fn playlists_config_path() -> Result<std::path::PathBuf, String> {
+    let directory = if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
+        std::path::PathBuf::from(portable)
+    } else {
+        dirs::config_dir()
+            .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())?
+            .join("video-hub-app-2")
+    };
+    Ok(crate::playlists::playlists_path(&directory))
+}
+
+/// Play a whole playlist: collect the video paths that still exist
+/// (photos and missing files are skipped), write them as a UTF-8
+/// `playlist-play.pls` beside `playlists.json`, and hand that file to
+/// the external player through [`launch_media_path`] (launch-only: no
+/// play counters, no hub save). `Ok(None)` is a clean launch;
+/// `Ok(Some(note))` is a successful launch that skipped items (the
+/// note counts every skipped item - photos and missing files - so it
+/// covers all of them); `Err` is a real failure (nothing playable,
+/// .pls write or launch failure).
+pub(crate) fn play_playlist(
+    playlist: &crate::playlists::Playlist,
+    settings: &Value,
+) -> Result<Option<String>, String> {
+    let paths: Vec<String> = playlist
+        .items
+        .iter()
+        .filter(|item| item.kind == "video")
+        .map(|item| item.path.clone())
+        .filter(|path| std::path::Path::new(path).exists())
+        .collect();
+    if paths.is_empty() {
+        return Err("再生できる動画がありません".to_string());
+    }
+    let skipped = playlist.items.len() - paths.len();
+    let config = playlists_config_path()?;
+    let pls_path = config.with_file_name("playlist-play.pls");
+    std::fs::write(&pls_path, crate::playlists::pls_contents(&paths))
+        .map_err(|error| format!("playlist-play.pls を書き込めませんでした: {error}"))?;
+    let template = video_player_args_template(settings);
+    launch_media_path(settings, &pls_path.to_string_lossy(), &template)?;
+    if skipped > 0 {
+        return Ok(Some(format!("{skipped}件をスキップしました")));
+    }
+    Ok(None)
+}
+
+/// Launch one playlist item (the detail row click): a video through
+/// [`launch_media_path`] with the settings' player-args template
+/// (preferred player when configured, else the OS handler); a photo
+/// always takes the OS handler, since the preferred player is a video
+/// player - empty settings select that branch. Launch-only like ▶: no
+/// play counters and no hub save.
+pub(crate) fn launch_playlist_item(
+    item: &crate::playlists::PlaylistItem,
+    settings: &Value,
+) -> Result<(), String> {
+    let no_player = Value::Null;
+    let settings = if item.kind == "photo" {
+        &no_player
+    } else {
+        settings
+    };
+    let template = video_player_args_template(settings);
+    launch_media_path(settings, &item.path, &template)
 }
 
 #[component]
@@ -980,6 +1112,24 @@ pub fn App() -> Element {
     let settings_load_failed = use_signal(|| initial_load_failed);
     let settings_load_error =
         use_signal(|| initial_load_error.clone().unwrap_or_default());
+    // Startup playlists load (once): `playlists.json` beside
+    // `settings.json` (the same directory resolution as `VhaState`).
+    // A failed load keeps the default and sets the load-failed flag
+    // that blocks every later save (a malformed file is never
+    // overwritten); the panel shows the error.
+    let initial_playlists = use_hook(|| match playlists_config_path() {
+        Ok(path) => match crate::playlists::load_playlists(&path) {
+            Ok(file) => (file, false),
+            Err(_) => (crate::playlists::PlaylistsFile::default(), true),
+        },
+        Err(_) => (crate::playlists::PlaylistsFile::default(), true),
+    });
+    let playlists = use_signal(|| initial_playlists.0.clone());
+    let playlists_load_failed = use_signal(|| initial_playlists.1);
+    // Top-bar playlist panel visibility (toggled in home.rs) and the
+    // playlist shown in its detail view (None = the playlist list).
+    let playlist_panel_open = use_signal(|| false);
+    let open_playlist = use_signal(|| None::<String>);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -1566,7 +1716,6 @@ pub fn App() -> Element {
     });
 
     // Open-item callback for the Home grid/details Play button.
-    let open_sink = sink.clone();
     let open_snapshot = snapshot.clone();
     let on_open_item = EventHandler::new(move |(image_index, thumb): (usize, Option<usize>)| {
         open_hub_item(
@@ -1578,7 +1727,6 @@ pub fn App() -> Element {
             error_dialog,
             status_note,
             photo_viewer_open,
-            &open_sink,
             &open_snapshot,
         );
     });
@@ -2453,6 +2601,7 @@ pub fn App() -> Element {
                         div { style: "width: 100%;",
                             crate::home::HomeView {
                                 hub_object: hub_now.clone(),
+                                hub_path,
                                 on_open: on_open_item,
                                 media_epoch: *media_epoch.read(),
                                 face_index,
@@ -2463,6 +2612,11 @@ pub fn App() -> Element {
                                 reduced_motion_on: *reduced_motion.read(),
                                 on_view_persons,
                                 on_open_hub,
+                                playlists,
+                                playlists_load_failed,
+                                playlist_panel_open,
+                                open_playlist,
+                                settings,
                                 tag_union,
                                 tag_intersection,
                                 tag_exclusion,
@@ -2911,5 +3065,32 @@ mod tests {
         assert!(!initial_show_folders(
             &json!({ "buttonSettings": { "showFolders": { "toggled": "yes" } } })
         ));
+    }
+
+    #[test]
+    fn play_playlist_fails_before_launching_when_nothing_is_playable() {
+        // A photo-only playlist has no playable video, so the call
+        // fails before any .pls write or player launch - a pure unit
+        // test of the Err shape (the Ok(None)/Ok(Some(note)) shapes
+        // need a real launch and are covered by the gate instead).
+        let playlist = crate::playlists::Playlist {
+            id: "a".into(),
+            name: "A".into(),
+            pinned: false,
+            items: vec![crate::playlists::PlaylistItem {
+                hub_path: "h".into(),
+                partial_path: String::new(),
+                file_name: "p.jpg".into(),
+                hash: "k".into(),
+                path: "C:\\no-such-dir\\p.jpg".into(),
+                title: "p.jpg".into(),
+                kind: "photo".into(),
+                added_at: 0,
+            }],
+        };
+        assert_eq!(
+            play_playlist(&playlist, &json!({})).unwrap_err(),
+            "再生できる動画がありません"
+        );
     }
 }
