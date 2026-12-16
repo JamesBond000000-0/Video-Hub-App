@@ -6200,22 +6200,19 @@ fn thumbnail_data_url(hash: &str) -> Option<String> {
     Some(format!("data:image/jpeg;base64,{}", base64(&bytes)))
 }
 
-/// Data URL for `hash` through the render cache: a hit returns the stored
-/// URL without touching the file, a miss runs `load` once and caches a hit
-/// (a miss stays uncached so a thumbnail appearing later is picked up).
-/// Any playlists mutation re-renders every visible row, so this keeps the
-/// file read + base64 encode to one per hash instead of one per render.
-fn cached_thumbnail(
+/// Store a freshly loaded thumbnail data URL in the render cache. Only a
+/// hit is inserted: a persistent miss leaves the map unchanged, and the
+/// row takes the write guard only when this can insert, so a miss can
+/// never re-mark the row scope and spin it.
+fn remember_thumbnail(
     cache: &mut std::collections::HashMap<String, String>,
     hash: &str,
-    load: impl FnOnce(&str) -> Option<String>,
+    loaded: Option<String>,
 ) -> Option<String> {
-    if let Some(url) = cache.get(hash) {
-        return Some(url.clone());
+    if let Some(url) = &loaded {
+        cache.insert(hash.to_string(), url.clone());
     }
-    let url = load(hash)?;
-    cache.insert(hash.to_string(), url.clone());
-    Some(url)
+    loaded
 }
 
 /// Best-effort copy of every target's hub thumbnail into the playlist
@@ -6808,15 +6805,22 @@ fn PlaylistItemRow(
     let load_failed = *playlists_load_failed.read();
     let missing = !Path::new(&item.path).exists();
     // Cache hit: the stored data URL, no file read. Miss: read + encode
-    // once, then store it (the write is taken only on a miss so a hit
-    // render never marks the cache dirty). A miss stays uncached so a
-    // thumbnail copied later shows up.
-    let cached = thumb_cache.read().get(&item.hash).cloned();
+    // once, then store it only when a URL exists. `peek` keeps this render
+    // from subscribing to the cache, and the write guard is taken only when
+    // there is something to insert - dioxus marks subscribers dirty on any
+    // write guard drop, so an unconditional write on a persistent miss
+    // (no copied thumbnail) would re-render the row forever.
+    let cached = thumb_cache.peek().get(&item.hash).cloned();
     let thumb_src = match cached {
         Some(url) => Some(url),
         None => {
-            let mut cache = thumb_cache.write();
-            cached_thumbnail(&mut cache, &item.hash, thumbnail_data_url)
+            let loaded = thumbnail_data_url(&item.hash);
+            if loaded.is_some() {
+                let mut cache = thumb_cache.write();
+                remember_thumbnail(&mut cache, &item.hash, loaded)
+            } else {
+                None
+            }
         }
     };
     let title = item.title.clone();
@@ -8298,30 +8302,25 @@ mod tests {
     }
 
     #[test]
-    fn cached_thumbnail_reads_once_per_hash() {
-        use std::cell::Cell;
+    fn remember_thumbnail_stores_hits_and_never_a_miss() {
         let mut cache = std::collections::HashMap::new();
-        let loads = Cell::new(0);
-        let load = |_: &str| {
-            loads.set(loads.get() + 1);
-            Some("data:image/jpeg;base64,eA==".to_string())
-        };
+        // A loaded URL is stored and returned.
         assert_eq!(
-            cached_thumbnail(&mut cache, "abc", load).as_deref(),
+            remember_thumbnail(&mut cache, "abc", Some("data:image/jpeg;base64,eA==".into()))
+                .as_deref(),
             Some("data:image/jpeg;base64,eA==")
         );
-        // Second call for the same hash must not run the loader again.
-        let load = |_: &str| {
-            loads.set(loads.get() + 1);
-            Some("data:image/jpeg;base64,eQ==".to_string())
-        };
         assert_eq!(
-            cached_thumbnail(&mut cache, "abc", load).as_deref(),
+            cache.get("abc").map(String::as_str),
             Some("data:image/jpeg;base64,eA==")
         );
-        assert_eq!(loads.get(), 1);
-        // A miss that loads nothing stays a miss and is not cached.
-        assert_eq!(cached_thumbnail(&mut cache, "gone", |_| None), None);
+        // A persistent miss (no copied thumbnail) inserts nothing: the
+        // cache stays byte-for-byte unchanged, so the row's guarded write
+        // can never re-mark the scope and spin it.
+        let before = cache.clone();
+        assert_eq!(remember_thumbnail(&mut cache, "gone", None), None);
+        assert_eq!(remember_thumbnail(&mut cache, "gone", None), None);
+        assert_eq!(cache, before);
         assert!(!cache.contains_key("gone"));
     }
 }
