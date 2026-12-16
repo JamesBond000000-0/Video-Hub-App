@@ -939,6 +939,22 @@ fn open_hub_item(
     }
 }
 
+/// `playlists.json` path beside `settings.json`: resolve the settings
+/// directory exactly like `VhaState::new` (portable env var first, else
+/// the OS config dir under `video-hub-app-2`). Shared by the startup
+/// load below and the save path in `home.rs`, so both always hit the
+/// same file.
+pub(crate) fn playlists_config_path() -> Result<std::path::PathBuf, String> {
+    let directory = if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
+        std::path::PathBuf::from(portable)
+    } else {
+        dirs::config_dir()
+            .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())?
+            .join("video-hub-app-2")
+    };
+    Ok(crate::playlists::playlists_path(&directory))
+}
+
 #[component]
 pub fn App() -> Element {
     // Shared state + event bridge, provided by `main` via LaunchBuilder
@@ -980,6 +996,22 @@ pub fn App() -> Element {
     let settings_load_failed = use_signal(|| initial_load_failed);
     let settings_load_error =
         use_signal(|| initial_load_error.clone().unwrap_or_default());
+    // Startup playlists load (once): `playlists.json` beside
+    // `settings.json` (the same directory resolution as `VhaState`).
+    // A failed load keeps the default and sets the load-failed flag
+    // that blocks every later save (a malformed file is never
+    // overwritten); the panel shows the error.
+    let initial_playlists = use_hook(|| match playlists_config_path() {
+        Ok(path) => match crate::playlists::load_playlists(&path) {
+            Ok(file) => (file, false),
+            Err(_) => (crate::playlists::PlaylistsFile::default(), true),
+        },
+        Err(_) => (crate::playlists::PlaylistsFile::default(), true),
+    });
+    let playlists = use_signal(|| initial_playlists.0.clone());
+    let playlists_load_failed = use_signal(|| initial_playlists.1);
+    // Top-bar playlist panel visibility (toggled in home.rs).
+    let playlist_panel_open = use_signal(|| false);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -2463,6 +2495,9 @@ pub fn App() -> Element {
                                 reduced_motion_on: *reduced_motion.read(),
                                 on_view_persons,
                                 on_open_hub,
+                                playlists,
+                                playlists_load_failed,
+                                playlist_panel_open,
                                 tag_union,
                                 tag_intersection,
                                 tag_exclusion,
