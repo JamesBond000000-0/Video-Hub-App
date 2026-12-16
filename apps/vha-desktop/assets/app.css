@@ -985,7 +985,7 @@ body { line-height: 1.6; }
 }
 
 /* Thumbnail slot: .thumb-sm supplies size and background; the glyph is
-   the placeholder until real thumbnail copies exist. */
+   the fallback when no copied thumbnail exists. */
 .playlist-thumb {
   display: inline-flex;
   align-items: center;

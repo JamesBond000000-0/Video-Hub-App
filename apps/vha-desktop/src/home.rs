@@ -6200,6 +6200,24 @@ fn thumbnail_data_url(hash: &str) -> Option<String> {
     Some(format!("data:image/jpeg;base64,{}", base64(&bytes)))
 }
 
+/// Data URL for `hash` through the render cache: a hit returns the stored
+/// URL without touching the file, a miss runs `load` once and caches a hit
+/// (a miss stays uncached so a thumbnail appearing later is picked up).
+/// Any playlists mutation re-renders every visible row, so this keeps the
+/// file read + base64 encode to one per hash instead of one per render.
+fn cached_thumbnail(
+    cache: &mut std::collections::HashMap<String, String>,
+    hash: &str,
+    load: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(url) = cache.get(hash) {
+        return Some(url.clone());
+    }
+    let url = load(hash)?;
+    cache.insert(hash.to_string(), url.clone());
+    Some(url)
+}
+
 /// Best-effort copy of every target's hub thumbnail into the playlist
 /// thumbnail store: a missing source or a failed copy just leaves the
 /// placeholder, never blocks the add.
@@ -6330,6 +6348,11 @@ fn PlaylistPanel(
     // last load/save/play error or note and the clamped anchor point.
     let playlist_error = use_signal(String::new);
     let mut playlist_anchor = use_signal(|| (0.0f64, 0.0f64));
+    // Render cache for the detail rows' thumbnail data URLs, keyed by hash:
+    // any PlaylistsFile mutation re-renders every visible row, but the file
+    // read + base64 encode happen once per hash. No eviction in v1 - the
+    // set is bounded by the user's playlist items.
+    let thumb_cache = use_signal(std::collections::HashMap::<String, String>::new);
 
     let open_now = *playlist_panel_open.read();
     let open_id_now = open_playlist.read().clone();
@@ -6416,6 +6439,7 @@ fn PlaylistPanel(
                                 error_note: playlist_error,
                                 open_playlist,
                                 settings,
+                                thumb_cache,
                             }
                         } else {
                             div { class: "playlist-header", "プレイリスト" }
@@ -6689,6 +6713,7 @@ fn PlaylistDetail(
     error_note: Signal<String>,
     open_playlist: Signal<Option<String>>,
     settings: Signal<Value>,
+    thumb_cache: Signal<std::collections::HashMap<String, String>>,
 ) -> Element {
     let playlist_now = {
         let file = playlists.read();
@@ -6758,16 +6783,16 @@ fn PlaylistDetail(
                 playlists_load_failed,
                 error_note,
                 settings,
+                thumb_cache,
             }
         }
     }
 }
 
-/// One item row in the playlist detail: placeholder thumbnail (the real
-/// thumbnail copy lands with the context-menu slice), title, hub name, a
-/// missing note, and ↑ ↓ ✕. The row click launches the stored absolute
-/// path; reorder and remove resolve the item by `path`, never by the
-/// rendered index.
+/// One item row in the playlist detail: the copied thumbnail (placeholder
+/// glyph when no copy exists), title, hub name, a missing note, and ↑ ↓ ✕.
+/// The row click launches the stored absolute path; reorder and remove
+/// resolve the item by `path`, never by the rendered index.
 #[component]
 fn PlaylistItemRow(
     item: PlaylistItem,
@@ -6778,10 +6803,22 @@ fn PlaylistItemRow(
     playlists_load_failed: Signal<bool>,
     error_note: Signal<String>,
     settings: Signal<Value>,
+    thumb_cache: Signal<std::collections::HashMap<String, String>>,
 ) -> Element {
     let load_failed = *playlists_load_failed.read();
     let missing = !Path::new(&item.path).exists();
-    let thumb_src = thumbnail_data_url(&item.hash);
+    // Cache hit: the stored data URL, no file read. Miss: read + encode
+    // once, then store it (the write is taken only on a miss so a hit
+    // render never marks the cache dirty). A miss stays uncached so a
+    // thumbnail copied later shows up.
+    let cached = thumb_cache.read().get(&item.hash).cloned();
+    let thumb_src = match cached {
+        Some(url) => Some(url),
+        None => {
+            let mut cache = thumb_cache.write();
+            cached_thumbnail(&mut cache, &item.hash, thumbnail_data_url)
+        }
+    };
     let title = item.title.clone();
     let hub_name = hub_display_name(&item.hub_path);
     let is_photo = item.kind == "photo";
@@ -8258,5 +8295,33 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn cached_thumbnail_reads_once_per_hash() {
+        use std::cell::Cell;
+        let mut cache = std::collections::HashMap::new();
+        let loads = Cell::new(0);
+        let load = |_: &str| {
+            loads.set(loads.get() + 1);
+            Some("data:image/jpeg;base64,eA==".to_string())
+        };
+        assert_eq!(
+            cached_thumbnail(&mut cache, "abc", load).as_deref(),
+            Some("data:image/jpeg;base64,eA==")
+        );
+        // Second call for the same hash must not run the loader again.
+        let load = |_: &str| {
+            loads.set(loads.get() + 1);
+            Some("data:image/jpeg;base64,eQ==".to_string())
+        };
+        assert_eq!(
+            cached_thumbnail(&mut cache, "abc", load).as_deref(),
+            Some("data:image/jpeg;base64,eA==")
+        );
+        assert_eq!(loads.get(), 1);
+        // A miss that loads nothing stays a miss and is not cached.
+        assert_eq!(cached_thumbnail(&mut cache, "gone", |_| None), None);
+        assert!(!cache.contains_key("gone"));
     }
 }
