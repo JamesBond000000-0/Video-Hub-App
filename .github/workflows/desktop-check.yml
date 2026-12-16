@@ -1,0 +1,42 @@
+name: Desktop Check (build + test)
+
+# Builds and tests the Dioxus desktop app at apps/vha-desktop.
+# The release workflow (desktop-release.yml) only runs on version tags;
+# this keeps every push and PR honest. No ffmpeg/ORT download needed:
+# the unit tests do not touch media or the face engine.
+
+on:
+  push:
+    branches:
+      - dioxus-migration-wip
+    paths:
+      - 'apps/vha-desktop/**'
+      - 'crates/vha-core/**'
+      - 'third_party/dioxus-desktop/**'
+      - '.github/workflows/desktop-check.yml'
+  pull_request:
+    paths:
+      - 'apps/vha-desktop/**'
+      - 'crates/vha-core/**'
+      - 'third_party/dioxus-desktop/**'
+      - '.github/workflows/desktop-check.yml'
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          # apps/vha-desktop is its own workspace root.
+          workspaces: apps/vha-desktop
+
+      - name: Build and test the desktop app
+        run: cargo test --manifest-path apps/vha-desktop/Cargo.toml
