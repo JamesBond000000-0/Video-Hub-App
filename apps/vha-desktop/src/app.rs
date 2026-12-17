@@ -301,6 +301,8 @@ fn handle_event(
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
     mut transcript_version: Signal<u64>,
+    mut transcript_index: Signal<std::collections::HashMap<String, String>>,
+    mut transcript_tokens: Signal<Vec<String>>,
     mut asr_download: Signal<Value>,
     mut photo_viewer_open: Signal<Option<usize>>,
     mut folder_union: Signal<Vec<String>>,
@@ -396,6 +398,12 @@ fn handle_event(
                 Some(hub) => connected_source_set(hub),
                 None => std::collections::HashSet::new(),
             };
+            // Transcript search index for the incoming hub, computed
+            // before the hub value moves into its Signal. `None` means
+            // no hub object at all (empty index).
+            let transcript_index_result = hub_value
+                .as_ref()
+                .map(|hub| crate::home::transcript_index_for(&path, hub));
             hub_object.set(hub_value);
             if !path.is_empty() {
                 hub_path.set(path.clone());
@@ -465,6 +473,21 @@ fn handle_event(
             file_intersection.set(Vec::new());
             file_exclusion.set(Vec::new());
             notes_tokens.set(Vec::new());
+            // Transcript state is hub-scoped too: the filter tokens clear
+            // and the search index rebuilds from the new hub's sidecars.
+            // A failed index load leaves an empty index and says so in the
+            // status note (replacing the "hub opened" line on purpose).
+            transcript_tokens.set(Vec::new());
+            match transcript_index_result {
+                Some(Ok(index)) => transcript_index.set(index),
+                Some(Err(error)) => {
+                    transcript_index.set(std::collections::HashMap::new());
+                    status_note.set(format!(
+                        "文字起こしインデックスを読み込めませんでした: {error}"
+                    ));
+                }
+                None => transcript_index.set(std::collections::HashMap::new()),
+            }
             duration_range.set(new_ranges[0]);
             size_range.set(new_ranges[1]);
             times_played_range.set(new_ranges[2]);
@@ -628,11 +651,22 @@ fn handle_event(
             }));
         }
         // args: [hash]; one queued video finished and its sidecar is
-        // saved. Bumping the version reloads the details-pane viewer.
+        // saved. Bumping the version reloads the details-pane viewer,
+        // and the hash's search-index entry refreshes so the transcript
+        // filter and Magic search see the new text without a reopen.
         "transcription-done" => {
             {
                 let mut version = transcript_version.write();
                 *version += 1;
+            }
+            let hash = arg_text(&args, 0);
+            if !hash.is_empty() {
+                let hub_now = hub_object.read().clone();
+                if let Some(hub) = hub_now {
+                    let hub_path_now = hub_path.read().clone();
+                    let mut index = transcript_index.write();
+                    crate::home::refresh_transcript_index(&mut index, &hub_path_now, &hub, &hash);
+                }
             }
             let progress = transcription_progress.read().clone();
             let next = crate::home::transcription_item_finished(&progress);
@@ -1586,6 +1620,12 @@ pub fn App() -> Element {
     // `face-download-progress` events whose pack is "asr").
     let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
     let transcript_version = use_signal(|| 0u64);
+    // Transcript search index + filter tokens (Task 6): the index maps
+    // hash -> lowercased full text for the open hub (rebuilt on hub open,
+    // refreshed per finished transcription), and the token set backs the
+    // Home transcript filter row (hub-scoped like the other token sets).
+    let transcript_index = use_signal(std::collections::HashMap::<String, String>::new);
+    let transcript_tokens = use_signal(Vec::<String>::new);
     let asr_download = use_signal(|| Value::Null);
     // Lazily loaded ASR engine shared by every transcription run:
     // loading the weights is expensive, so the first run creates it and
@@ -1697,6 +1737,8 @@ pub fn App() -> Element {
                         face_index_version,
                         transcription_progress,
                         transcript_version,
+                        transcript_index,
+                        transcript_tokens,
                         asr_download,
                         photo_viewer_open,
                         folder_union,
@@ -2933,6 +2975,7 @@ pub fn App() -> Element {
     let mut file_intersection_for_dispatch = file_intersection;
     let mut file_exclusion_for_dispatch = file_exclusion;
     let mut notes_for_dispatch = notes_tokens;
+    let mut transcript_tokens_for_dispatch = transcript_tokens;
     let mut magic_for_dispatch = magic_string;
     let mut regex_for_dispatch = regex_query;
     let mut fuzzy_for_dispatch = fuzzy_query;
@@ -3139,6 +3182,7 @@ pub fn App() -> Element {
                         file_intersection_for_dispatch.set(Vec::new());
                         file_exclusion_for_dispatch.set(Vec::new());
                         notes_for_dispatch.set(Vec::new());
+                        transcript_tokens_for_dispatch.set(Vec::new());
                         magic_for_dispatch.set(String::new());
                         regex_for_dispatch.set(String::new());
                         fuzzy_for_dispatch.set(String::new());
@@ -3484,6 +3528,8 @@ pub fn App() -> Element {
                                 on_open_at,
                                 on_transcribe,
                                 transcript_version,
+                                transcript_index,
+                                transcript_tokens,
                                 media_epoch: *media_epoch.read(),
                                 face_index,
                                 person_filter: face_person_filter,

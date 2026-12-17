@@ -694,6 +694,25 @@ pub(crate) fn token_set_substring_matches(
     }
 }
 
+/// Transcript token filter (AND): every token must occur, as a
+/// case-insensitive substring, in the transcript full text. An empty
+/// token list matches everything; an item without a transcript
+/// matches nothing while tokens are present. The index stores the
+/// text already lowercased, and lowercasing again is idempotent, so
+/// callers may pass either form.
+pub(crate) fn transcript_matches(transcript: Option<&str>, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return true;
+    }
+    let Some(text) = transcript else {
+        return false;
+    };
+    let text = text.to_lowercase();
+    tokens
+        .iter()
+        .all(|token| text.contains(&token.to_lowercase()))
+}
+
 /// Folder token-set match including the Angular shortcut: when the
 /// first token starts with `/`, it is a case-sensitive prefix match
 /// against `partial_path` regardless of mode or remaining tokens.
@@ -712,13 +731,15 @@ pub(crate) fn folder_token_matches(
 
 /// Angular `magicSearchPipe` predicate: empty needle matches all;
 /// otherwise any of partial path, file name, manual tags (joined
-/// with `,` like the pipe's `tags.join()`), or person display names
-/// contains the needle, case-insensitively.
+/// with `,` like the pipe's `tags.join()`), person display names, or
+/// the transcript full text contains the needle,
+/// case-insensitively.
 pub(crate) fn magic_matches(
     partial_path: &str,
     file_name: &str,
     tags: &[String],
     person_names: &[String],
+    transcript: Option<&str>,
     needle: &str,
 ) -> bool {
     if needle.is_empty() {
@@ -731,6 +752,7 @@ pub(crate) fn magic_matches(
         || person_names
             .iter()
             .any(|name| name.to_lowercase().contains(&needle_lower))
+        || transcript.is_some_and(|text| text.to_lowercase().contains(&needle_lower))
 }
 
 /// Angular `startsWithSearchPipe` predicate: some whitespace-split
@@ -1299,7 +1321,14 @@ mod tests {
         let tags = strs(&["Live", "Raw"]);
         let persons = strs(&["Alice Smith"]);
         let check = |needle: &str| {
-            magic_matches("/Music/", "Jeremy Song.mp4", &tags, &persons, needle)
+            magic_matches(
+                "/Music/",
+                "Jeremy Song.mp4",
+                &tags,
+                &persons,
+                Some("the quiet part"),
+                needle,
+            )
         };
         assert!(check(""));
         assert!(check("music")); // partialPath
@@ -1308,8 +1337,25 @@ mod tests {
         assert!(check("live")); // manual tag
         assert!(check("alice")); // person display name
         assert!(check("SMITH"));
+        assert!(check("QUIET")); // transcript full text
         assert!(!check("nope"));
-        assert!(!magic_matches("/Music/", "Jeremy Song.mp4", &[], &[], "live"));
+        assert!(!magic_matches("/Music/", "Jeremy Song.mp4", &[], &[], None, "live"));
+        // A missing transcript never matches transcript-only needles.
+        assert!(!magic_matches("", "", &[], &[], None, "quiet"));
+    }
+
+    #[test]
+    fn transcript_matches_requires_every_token_case_insensitively() {
+        let tokens = strs(&["Hello", "WORLD"]);
+        assert!(transcript_matches(Some("hello big world"), &tokens));
+        assert!(!transcript_matches(Some("hello there"), &tokens), "AND");
+        assert!(!transcript_matches(None, &tokens), "no transcript");
+        // Empty token set passes everything, transcript or not.
+        assert!(transcript_matches(None, &[]));
+        assert!(transcript_matches(Some("anything"), &[]));
+        // Empty tokens are harmless (a substring test always matches).
+        assert!(transcript_matches(Some("anything"), &strs(&[""])));
+        assert!(!transcript_matches(None, &strs(&[""])));
     }
 
     #[test]
