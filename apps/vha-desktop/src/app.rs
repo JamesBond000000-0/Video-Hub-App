@@ -67,6 +67,16 @@ fn arg_text(args: &[Value], index: usize) -> String {
     }
 }
 
+/// Unsigned integer form of `args[index]` (numbers and numeric
+/// strings), 0 when missing or not a number.
+fn arg_u64(args: &[Value], index: usize) -> u64 {
+    match args.get(index) {
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0),
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// Append one scanned element to the in-memory hub object's
 /// `images` (scan-time accumulation; the on-disk .vha2 is written
 /// later by core's save path). Re-emissions of the same item are
@@ -289,6 +299,11 @@ fn handle_event(
     mut face_faces_person: Signal<String>,
     mut face_download: Signal<Value>,
     mut face_index_version: Signal<u64>,
+    mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
+    mut transcript_version: Signal<u64>,
+    mut transcript_index: Signal<std::collections::HashMap<String, String>>,
+    mut transcript_tokens: Signal<Vec<String>>,
+    mut asr_download: Signal<Value>,
     mut photo_viewer_open: Signal<Option<usize>>,
     mut folder_union: Signal<Vec<String>>,
     mut folder_intersection: Signal<Vec<String>>,
@@ -383,6 +398,12 @@ fn handle_event(
                 Some(hub) => connected_source_set(hub),
                 None => std::collections::HashSet::new(),
             };
+            // Transcript search index for the incoming hub, computed
+            // before the hub value moves into its Signal. `None` means
+            // no hub object at all (empty index).
+            let transcript_index_result = hub_value
+                .as_ref()
+                .map(|hub| crate::home::transcript_index_for(&path, hub));
             hub_object.set(hub_value);
             if !path.is_empty() {
                 hub_path.set(path.clone());
@@ -452,6 +473,21 @@ fn handle_event(
             file_intersection.set(Vec::new());
             file_exclusion.set(Vec::new());
             notes_tokens.set(Vec::new());
+            // Transcript state is hub-scoped too: the filter tokens clear
+            // and the search index rebuilds from the new hub's sidecars.
+            // A failed index load leaves an empty index and says so in the
+            // status note (replacing the "hub opened" line on purpose).
+            transcript_tokens.set(Vec::new());
+            match transcript_index_result {
+                Some(Ok(index)) => transcript_index.set(index),
+                Some(Err(error)) => {
+                    transcript_index.set(std::collections::HashMap::new());
+                    status_note.set(format!(
+                        "文字起こしインデックスを読み込めませんでした: {error}"
+                    ));
+                }
+                None => transcript_index.set(std::collections::HashMap::new()),
+            }
             duration_range.set(new_ranges[0]);
             size_range.set(new_ranges[1]);
             times_played_range.set(new_ranges[2]);
@@ -464,6 +500,10 @@ fn handle_event(
             // hub's photos (Task 2 render validation is the second
             // belt; this clear is the first).
             photo_viewer_open.set(None);
+            // A running transcription belongs to the previous hub:
+            // the worker stops on the generation change, and its
+            // progress row must not survive the switch.
+            transcription_progress.set(None);
             // Folder navigation path is hub-scoped too (Slice 8):
             // a stale prefix from the previous hub would filter the
             // new grid to an empty folder view. Cleared here on
@@ -593,7 +633,60 @@ fn handle_event(
         }
         // args: [progress]
         "face-download-progress" => {
-            face_download.set(args.into_iter().next().unwrap_or(Value::Null));
+            let payload = args.into_iter().next().unwrap_or(Value::Null);
+            // Face packs and the speech model share this channel; the
+            // speech model's "asr" pack feeds the transcription section.
+            if crate::settings::is_asr_download(&payload) {
+                asr_download.set(payload);
+            } else {
+                face_download.set(payload);
+            }
+        }
+        // args: [done, total, fileName]; the item at `done` is starting.
+        "transcription-progress" => {
+            transcription_progress.set(Some(crate::home::TranscriptionProgress {
+                done: arg_u64(&args, 0),
+                total: arg_u64(&args, 1),
+                file_name: arg_text(&args, 2),
+            }));
+        }
+        // args: [hash]; one queued video finished and its sidecar is
+        // saved. Bumping the version reloads the details-pane viewer,
+        // and the hash's search-index entry refreshes so the transcript
+        // filter and Magic search see the new text without a reopen.
+        "transcription-done" => {
+            {
+                let mut version = transcript_version.write();
+                *version += 1;
+            }
+            let hash = arg_text(&args, 0);
+            if !hash.is_empty() {
+                let hub_now = hub_object.read().clone();
+                if let Some(hub) = hub_now {
+                    let hub_path_now = hub_path.read().clone();
+                    let mut index = transcript_index.write();
+                    crate::home::refresh_transcript_index(&mut index, &hub_path_now, &hub, &hash);
+                }
+            }
+            let progress = transcription_progress.read().clone();
+            let next = crate::home::transcription_item_finished(&progress);
+            if next.is_none() && progress.is_some() {
+                status_note.set("文字起こしが完了しました".to_string());
+            }
+            transcription_progress.set(next);
+        }
+        // args: [hash, message]; the queue continues with the next
+        // video, so only the row/status are updated.
+        "transcription-error" => {
+            let hash = arg_text(&args, 0);
+            let message = arg_text(&args, 1);
+            status_note.set(if hash.is_empty() {
+                format!("文字起こしに失敗しました: {message}")
+            } else {
+                format!("文字起こしに失敗しました ({hash}): {message}")
+            });
+            let progress = transcription_progress.read().clone();
+            transcription_progress.set(crate::home::transcription_item_finished(&progress));
         }
         // Core notifies a completed scan (face_infer worker) with no
         // args; re-request the index through the sink like Angular's
@@ -954,6 +1047,35 @@ fn smart_bin_settings_toggles(filter: &FilterSnapshot) -> [(&'static str, bool);
     ]
 }
 
+/// Start a transcription run and mirror it in the header: the progress
+/// row appears as soon as the job is queued (the `transcription-*`
+/// events update it later), or the status note carries the failure.
+fn start_transcription_run(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    engine: &Arc<Mutex<vha_core::transcription::TranscriptionEngine>>,
+    model_dir: &std::path::Path,
+    language: &str,
+    paths: Vec<(String, std::path::PathBuf)>,
+    progress: &mut Signal<Option<crate::home::TranscriptionProgress>>,
+    status: &mut Signal<String>,
+) {
+    let total = paths.len() as u64;
+    match vha_core::transcription::start_transcription_job(
+        state, sink, engine, model_dir, language, paths,
+    ) {
+        Ok(()) => {
+            status.set("文字起こしを開始しました".to_string());
+            progress.set(Some(crate::home::TranscriptionProgress {
+                done: 0,
+                total,
+                file_name: String::new(),
+            }));
+        }
+        Err(error) => status.set(format!("文字起こしを開始できません: {error}")),
+    }
+}
+
 /// Connected input-source numbers of a hub object for the
 /// hide-offline stage: core `hub::connected_sources` returns
 /// `(index: u64, path: String)` for each `inputDirs` entry whose
@@ -966,6 +1088,31 @@ fn connected_source_set(hub: &Value) -> std::collections::HashSet<i64> {
         .into_iter()
         .map(|(index, _path)| index as i64)
         .collect()
+}
+
+/// Where an open request seeks in the media.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OpenSeek {
+    /// The clicked thumbnail position (time derived from thumb/screens).
+    Thumb(Option<usize>),
+    /// An exact time in seconds (transcript timestamp click).
+    Seconds(f64),
+}
+
+/// Seconds an open seeks to: the thumbnail position derives the time
+/// exactly as before; an explicit timestamp passes through with
+/// negative/non-finite values clamped to 0.
+fn seek_seconds_for_open(seek: OpenSeek, duration: f64, screens: u64) -> f64 {
+    match seek {
+        OpenSeek::Thumb(thumb) => crate::home::seek_time_for_thumb(duration, screens, thumb),
+        OpenSeek::Seconds(seconds) => {
+            if seconds.is_finite() && seconds > 0.0 {
+                seconds
+            } else {
+                0.0
+            }
+        }
+    }
 }
 
 /// Args string for a preferred-player hub launch (Slice 12):
@@ -1084,7 +1231,7 @@ pub(crate) fn launch_media_path(
 #[allow(clippy::too_many_arguments)]
 fn open_hub_item(
     image_index: usize,
-    thumb: Option<usize>,
+    seek: OpenSeek,
     mut hub_object: Signal<Option<Value>>,
     hub_path: Signal<String>,
     settings: Signal<Value>,
@@ -1170,9 +1317,11 @@ fn open_hub_item(
     let settings_now = settings.read().clone();
     let preferred = preferred_video_player(&settings_now);
     let template = video_player_args_template(&settings_now);
-    let t_secs = crate::home::seek_time_for_thumb(item.duration, item.screens, thumb);
-    let open_at_timestamp =
-        crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
+    let t_secs = seek_seconds_for_open(seek, item.duration, item.screens);
+    // A transcript timestamp always seeks; the thumbnail path keeps
+    // the openAtTimestamp toggle gate.
+    let open_at_timestamp = matches!(seek, OpenSeek::Seconds(_))
+        || crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
     let player_args = preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
     let full_path_string = full_path.to_string_lossy().to_string();
     if let Err(error) = launch_media_path(&settings_now, &full_path_string, &player_args) {
@@ -1494,6 +1643,32 @@ pub fn App() -> Element {
     // Bumped on every face-index-returning receipt (and hub open);
     // PersonsView keys its two-click-arm resets off this version.
     let face_index_version = use_signal(|| 0u64);
+    // Transcription Signals (Task 5): the running job's progress row
+    // (None = no job), the viewer reload counter bumped by every saved
+    // transcript, and the speech-model download payload (routed from
+    // `face-download-progress` events whose pack is "asr").
+    let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
+    // True while the first-run speech model load runs on a background
+    // thread; the toolbar handler turns a second click into a note
+    // instead of a parallel load.
+    let transcription_loading = use_signal(|| false);
+    let transcript_version = use_signal(|| 0u64);
+    // Transcript search index + filter tokens (Task 6): the index maps
+    // hash -> lowercased full text for the open hub (rebuilt on hub open,
+    // refreshed per finished transcription), and the token set backs the
+    // Home transcript filter row (hub-scoped like the other token sets).
+    let transcript_index = use_signal(std::collections::HashMap::<String, String>::new);
+    let transcript_tokens = use_signal(Vec::<String>::new);
+    let asr_download = use_signal(|| Value::Null);
+    // Lazily loaded ASR engine shared by every transcription run:
+    // loading the weights is expensive, so the first run creates it and
+    // later runs reuse it (the worker serializes access through the
+    // inner mutex).
+    let transcription_engine = use_hook(|| {
+        Arc::new(Mutex::new(
+            None::<Arc<Mutex<vha_core::transcription::TranscriptionEngine>>>,
+        ))
+    });
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
     // Shortcut-dispatch state (Phase 3 Slice 6, Task 2), App-owned
     // so the root keydown dispatcher can write it from anywhere:
@@ -1593,6 +1768,11 @@ pub fn App() -> Element {
                         face_faces_person,
                         face_download,
                         face_index_version,
+                        transcription_progress,
+                        transcript_version,
+                        transcript_index,
+                        transcript_tokens,
+                        asr_download,
                         photo_viewer_open,
                         folder_union,
                         folder_intersection,
@@ -1987,7 +2167,7 @@ pub fn App() -> Element {
     let on_open_item = EventHandler::new(move |(image_index, thumb): (usize, Option<usize>)| {
         open_hub_item(
             image_index,
-            thumb,
+            OpenSeek::Thumb(thumb),
             hub_object,
             hub_path,
             settings,
@@ -1996,6 +2176,179 @@ pub fn App() -> Element {
             photo_viewer_open,
             &open_snapshot,
         );
+    });
+
+    // Open-at-time callback for the transcript viewer: same open path
+    // and play counter as the thumbnail open, seeking to the clicked
+    // segment's start regardless of the openAtTimestamp toggle.
+    let open_at_snapshot = snapshot.clone();
+    let on_open_at = EventHandler::new(move |(image_index, seconds): (usize, f64)| {
+        open_hub_item(
+            image_index,
+            OpenSeek::Seconds(seconds),
+            hub_object,
+            hub_path,
+            settings,
+            error_dialog,
+            status_note,
+            photo_viewer_open,
+            &open_at_snapshot,
+        );
+    });
+
+    // Transcription start (Home toolbar): the model, the enabled
+    // setting and the saved language are validated synchronously so
+    // every click ends in either a queued job or a clear status note
+    // (never a crash). The first run loads the model on a background
+    // thread (the status shows "読み込み中…") and starts the queue once
+    // it is ready; later runs reuse the cached engine.
+    let state_for_transcribe = state.clone();
+    let sink_for_transcribe = sink.clone();
+    let engine_for_transcribe = transcription_engine.clone();
+    let settings_for_transcribe = settings;
+    let mut loading_for_transcribe = transcription_loading;
+    let mut progress_for_transcribe = transcription_progress;
+    let mut status_for_transcribe = status_note;
+    let on_transcribe = EventHandler::new(move |paths: Vec<(String, std::path::PathBuf)>| {
+        if paths.is_empty() {
+            status_for_transcribe.set("文字起こし: 対象がありません".to_string());
+            return;
+        }
+        if *loading_for_transcribe.read() {
+            status_for_transcribe.set("文字起こし: モデルを読み込み中です…".to_string());
+            return;
+        }
+        if progress_for_transcribe.read().is_some() {
+            status_for_transcribe
+                .set("文字起こしは実行中です。完了するかキャンセルしてください。".to_string());
+            return;
+        }
+        if !crate::settings::transcription_enabled(&settings_for_transcribe.read()) {
+            status_for_transcribe.set(
+                "文字起こしは設定で無効です。設定画面の「文字起こし」を有効にしてください。"
+                    .to_string(),
+            );
+            return;
+        }
+        let model_dir = match vha_core::model_download::asr_model_dir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                status_for_transcribe
+                    .set(format!("文字起こし: モデルフォルダを特定できません: {error}"));
+                return;
+            }
+        };
+        let missing: Vec<&str> = vha_core::model_download::asr_model_files()
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| !model_dir.join(name).is_file())
+            .collect();
+        if !missing.is_empty() {
+            status_for_transcribe.set(format!(
+                "文字起こし: 音声認識モデルが未ダウンロードです（{}）。設定画面からダウンロードしてください。",
+                missing.join("、")
+            ));
+            return;
+        }
+        let language = crate::settings::transcription_language(&settings_for_transcribe.read());
+        let cached = match engine_for_transcribe.lock() {
+            Ok(cache) => cache.as_ref().cloned(),
+            Err(_) => {
+                status_for_transcribe
+                    .set("文字起こし: エンジン状態を利用できません".to_string());
+                return;
+            }
+        };
+        let Some(engine) = cached else {
+            // First run: load the weights off the UI thread and start
+            // the queued job from the async completion. The loading flag
+            // turns a second click into a note instead of a parallel load.
+            loading_for_transcribe.set(true);
+            status_for_transcribe.set("文字起こし: モデルを読み込み中…".to_string());
+            let generation = vha_core::transcription::transcribe_cancel_flag(&state_for_transcribe);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let model_dir_for_load = model_dir.clone();
+            std::thread::spawn(move || {
+                let result =
+                    vha_core::transcription::TranscriptionEngine::load(&model_dir_for_load);
+                let _ = tx.send(result);
+            });
+            let cache_for_load = engine_for_transcribe.clone();
+            let state_for_load = state_for_transcribe.clone();
+            let sink_for_load = sink_for_transcribe.clone();
+            let mut progress_for_load = progress_for_transcribe;
+            let mut status_for_load = status_for_transcribe;
+            spawn(async move {
+                let result = rx.await;
+                loading_for_transcribe.set(false);
+                let loaded = match result {
+                    Ok(Ok(loaded)) => loaded,
+                    Ok(Err(error)) => {
+                        status_for_load.set(format!("文字起こし: {error}"));
+                        return;
+                    }
+                    Err(_) => {
+                        status_for_load
+                            .set("文字起こし: モデルの読み込み結果を受け取れませんでした"
+                                .to_string());
+                        return;
+                    }
+                };
+                let engine = match cache_for_load.lock() {
+                    Ok(mut cache) => {
+                        let engine = Arc::new(Mutex::new(loaded));
+                        *cache = Some(engine.clone());
+                        engine
+                    }
+                    Err(_) => {
+                        status_for_load
+                            .set("文字起こし: エンジン状態を利用できません".to_string());
+                        return;
+                    }
+                };
+                // A hub switch or cancel during the load invalidates the
+                // queued paths: drop the run instead of transcribing them
+                // into the new hub.
+                if !state_for_load.background_work_is_current(generation) {
+                    status_for_load
+                        .set("文字起こし: 読み込み中に対象が変わったため中止しました".to_string());
+                    return;
+                }
+                start_transcription_run(
+                    &state_for_load,
+                    &sink_for_load,
+                    &engine,
+                    &model_dir,
+                    &language,
+                    paths,
+                    &mut progress_for_load,
+                    &mut status_for_load,
+                );
+            });
+            return;
+        };
+        start_transcription_run(
+            &state_for_transcribe,
+            &sink_for_transcribe,
+            &engine,
+            &model_dir,
+            &language,
+            paths,
+            &mut progress_for_transcribe,
+            &mut status_for_transcribe,
+        );
+    });
+
+    // Transcription cancel (App progress row, same pattern as the
+    // import cancel): invalidate the worker's background generation so
+    // it stops at the next item boundary, and clear the row.
+    let state_for_transcribe_cancel = state.clone();
+    let mut progress_for_transcribe_cancel = transcription_progress;
+    let mut status_for_transcribe_cancel = status_note;
+    let on_transcribe_cancel = EventHandler::new(move |_: ()| {
+        state_for_transcribe_cancel.cancel_background_work();
+        progress_for_transcribe_cancel.set(None);
+        status_for_transcribe_cancel.set("文字起こしをキャンセルしました".to_string());
     });
 
     // Tag mutation callback (Phase 3 Slice 3, Task 2): clone the hub
@@ -2331,6 +2684,7 @@ pub fn App() -> Element {
     let mut file_intersection_for_bin_apply = file_intersection;
     let mut file_exclusion_for_bin_apply = file_exclusion;
     let mut notes_for_bin_apply = notes_tokens;
+    let mut transcript_tokens_for_bin_apply = transcript_tokens;
     let mut magic_for_bin_apply = magic_string;
     let mut regex_for_bin_apply = regex_query;
     let mut fuzzy_for_bin_apply = fuzzy_query;
@@ -2358,6 +2712,7 @@ pub fn App() -> Element {
         file_intersection_for_bin_apply.set(filter.file_intersection);
         file_exclusion_for_bin_apply.set(filter.file_exclusion);
         notes_for_bin_apply.set(filter.notes_tokens);
+        transcript_tokens_for_bin_apply.set(filter.transcript_tokens);
         magic_for_bin_apply.set(filter.magic);
         regex_for_bin_apply.set(filter.regex);
         fuzzy_for_bin_apply.set(filter.fuzzy);
@@ -2484,6 +2839,7 @@ pub fn App() -> Element {
     let status_now = status_note.read().clone();
     let hub_now = hub_object.read().clone();
     let importing_now = *importing.read();
+    let transcription_progress_now = transcription_progress.read().clone();
     let settings_now = settings.read().clone();
     // Shell theme from buttonSettings.darkMode.toggled: flips the
     // whole window immediately when the settings toggle saves.
@@ -2644,6 +3000,7 @@ pub fn App() -> Element {
         file_intersection: file_intersection.read().clone(),
         file_exclusion: file_exclusion.read().clone(),
         notes_tokens: notes_tokens.read().clone(),
+        transcript_tokens: transcript_tokens.read().clone(),
         duration_range: range_snapshot(*duration_range.read()),
         size_range: range_snapshot(*size_range.read()),
         times_played_range: range_snapshot(*times_played_range.read()),
@@ -2704,6 +3061,7 @@ pub fn App() -> Element {
     let mut file_intersection_for_dispatch = file_intersection;
     let mut file_exclusion_for_dispatch = file_exclusion;
     let mut notes_for_dispatch = notes_tokens;
+    let mut transcript_tokens_for_dispatch = transcript_tokens;
     let mut magic_for_dispatch = magic_string;
     let mut regex_for_dispatch = regex_query;
     let mut fuzzy_for_dispatch = fuzzy_query;
@@ -2910,6 +3268,7 @@ pub fn App() -> Element {
                         file_intersection_for_dispatch.set(Vec::new());
                         file_exclusion_for_dispatch.set(Vec::new());
                         notes_for_dispatch.set(Vec::new());
+                        transcript_tokens_for_dispatch.set(Vec::new());
                         magic_for_dispatch.set(String::new());
                         regex_for_dispatch.set(String::new());
                         fuzzy_for_dispatch.set(String::new());
@@ -3220,6 +3579,16 @@ pub fn App() -> Element {
                     }
                 }
             }
+            if let Some(progress) = transcription_progress_now.clone() {
+                div { class: "toolbar-row",
+                    p { class: "meta", "{crate::home::transcription_progress_text(&progress)}" }
+                    button {
+                        class: "btn",
+                        onclick: move |_| on_transcribe_cancel.call(()),
+                        "文字起こしをキャンセル"
+                    }
+                }
+            }
             if let Some(err) = error_now.as_ref() {
                 div {
                     class: "error-box",
@@ -3242,6 +3611,11 @@ pub fn App() -> Element {
                                 hub_object: hub_now.clone(),
                                 hub_path,
                                 on_open: on_open_item,
+                                on_open_at,
+                                on_transcribe,
+                                transcript_version,
+                                transcript_index,
+                                transcript_tokens,
                                 media_epoch: *media_epoch.read(),
                                 face_index,
                                 person_filter: face_person_filter,
@@ -3404,6 +3778,7 @@ pub fn App() -> Element {
                             hub_object,
                             face_model_status,
                             face_download,
+                            asr_download,
                             face_index,
                             face_person_filter,
                             tag_union,
@@ -3518,6 +3893,42 @@ mod tests {
             preferred_player_args("wmplayer.exe", "--x  --y", 50.0, false),
             "--x  --y"
         );
+    }
+
+    #[test]
+    fn seek_seconds_for_open_matrix() {
+        // Thumbnail opens keep the existing thumb/screens derivation.
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Thumb(None), 110.0, 10),
+            crate::home::seek_time_for_thumb(110.0, 10, None)
+        );
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Thumb(Some(4)), 110.0, 10),
+            crate::home::seek_time_for_thumb(110.0, 10, Some(4))
+        );
+        // Transcript timestamps pass through untouched...
+        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(12.5), 110.0, 10), 12.5);
+        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(0.0), 110.0, 10), 0.0);
+        // ... while negative / non-finite values clamp to the start.
+        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(-3.0), 110.0, 10), 0.0);
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Seconds(f64::NAN), 110.0, 10),
+            0.0
+        );
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Seconds(f64::INFINITY), 110.0, 10),
+            0.0
+        );
+    }
+
+    #[test]
+    fn arg_u64_parses_numbers_strings_and_missing() {
+        let args = vec![json!(3), json!("7"), json!("x"), Value::Null];
+        assert_eq!(arg_u64(&args, 0), 3);
+        assert_eq!(arg_u64(&args, 1), 7);
+        assert_eq!(arg_u64(&args, 2), 0);
+        assert_eq!(arg_u64(&args, 3), 0);
+        assert_eq!(arg_u64(&args, 9), 0);
     }
 
     #[test]

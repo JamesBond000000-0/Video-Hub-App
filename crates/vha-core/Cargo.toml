@@ -4,8 +4,16 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 
+[features]
+# Speech-to-text engine and worker (transcription.rs). Off by default:
+# it pulls in the libtorch-backed ASR crate, so plain core builds and
+# tests stay light. Builds with it need the LIBTORCH environment
+# variable pointing at a libtorch distribution.
+transcribe = ["dep:cohere-transcribe-rs"]
+
 [dependencies]
 atomicwrites = "0.4"
+cohere-transcribe-rs = { version = "2.0.1", optional = true }
 dirs = "6.0"
 image = "0.25"
 md5 = "0.8"

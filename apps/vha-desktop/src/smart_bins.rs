@@ -52,6 +52,8 @@ pub struct FilterSnapshot {
     pub file_intersection: Vec<String>,
     pub file_exclusion: Vec<String>,
     pub notes_tokens: Vec<String>,
+    #[serde(default)]
+    pub transcript_tokens: Vec<String>,
     pub duration_range: RangeSnapshot,
     pub size_range: RangeSnapshot,
     pub times_played_range: RangeSnapshot,
@@ -234,6 +236,7 @@ mod tests {
         filter.tag_intersection = vec!["日本".into()];
         filter.tag_exclusion = vec!["広告".into()];
         filter.notes_tokens = vec!["メモ".into()];
+        filter.transcript_tokens = vec!["会議".into(), "hello".into()];
         filter.duration_range = RangeSnapshot {
             left: 1.5,
             right: 90.0,
@@ -255,6 +258,7 @@ mod tests {
         assert_eq!(loaded, file);
         assert_eq!(loaded.bins[0].filter.search, "桜の動画");
         assert_eq!(loaded.bins[0].filter.tag_union, vec!["旅行", "家族"]);
+        assert_eq!(loaded.bins[0].filter.transcript_tokens, vec!["会議", "hello"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -315,6 +319,7 @@ mod tests {
             "fileIntersection",
             "fileExclusion",
             "notesTokens",
+            "transcriptTokens",
             "durationRange",
             "sizeRange",
             "timesPlayedRange",
@@ -360,6 +365,29 @@ mod tests {
                 right: 0.0
             }
         );
+    }
+
+    #[test]
+    fn transcript_tokens_read_old_json_and_roundtrip() {
+        // A smart_bins.json saved before the transcript filter existed
+        // reads with an empty token set.
+        let old: FilterSnapshot = serde_json::from_value(json!({
+            "search": "x",
+            "tagUnion": ["a"]
+        }))
+        .unwrap();
+        assert!(old.transcript_tokens.is_empty());
+        // The tokens survive serialization verbatim, which is what the
+        // apply handler restores into the transcript filter Signal.
+        let filter = FilterSnapshot {
+            transcript_tokens: vec!["hello".into(), "世界".into()],
+            ..FilterSnapshot::default()
+        };
+        let value = serde_json::to_value(&filter).unwrap();
+        assert_eq!(value["transcriptTokens"], json!(["hello", "世界"]));
+        let back: FilterSnapshot = serde_json::from_value(value).unwrap();
+        assert_eq!(back, filter);
+        assert_eq!(back.transcript_tokens, vec!["hello", "世界"]);
     }
 
     #[test]

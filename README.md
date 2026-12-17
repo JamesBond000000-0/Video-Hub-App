@@ -25,6 +25,9 @@
 - テスト: `cargo test --manifest-path apps/vha-desktop/Cargo.toml`
 - スタイル: `apps/vha-desktop/assets/app.css`（デザイントークンと `data-theme` によるライト/ダーク）。アプリに `include_str!` で埋め込まれます
 - インストーラー: `apps/vha-desktop/packaging/build-payload.ps1` で payload を作り、`makensis apps/vha-desktop/packaging/VideoHubApp.nsi` で `VideoHubApp3-Setup.exe` を生成します（NSIS、ユーザー単位インストール）
+- ビルド時の前提: 文字起こし（音声認識）エンジンは libtorch を使うため、`LIBTORCH` 環境変数に libtorch の展開先を設定してからビルド・テストしてください（例: `$env:LIBTORCH = 'C:\path\to\libtorch'`）。未設定だとビルドが失敗します
+- 実行時の DLL: libtorch の DLL は `%LIBTORCH%\lib` にあります。開発中はそのフォルダを `PATH` に追加してください。配布用 payload では exe と同じフォルダに同梱されるため、追加の設定は不要です
+- 文字起こしモデル（約0.9GB）はアプリに同梱されません。設定画面の「文字起こし」セクションからダウンロードしてください（設定フォルダの `asr-models/` に保存されます）
 - 回帰確認スクリプト: `apps/vha-desktop/gate-regression/*.ps1`
 - 二重起動の抑止と起動ファイル転送（単一インスタンス）は Windows のみです
 - UI の再設計は `ui-redesign` ブランチで進行中です（トークン化とダークモード対応）

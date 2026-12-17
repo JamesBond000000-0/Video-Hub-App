@@ -149,6 +149,77 @@ pub fn app_state_str(settings: &Value, key: &str) -> String {
         .to_string()
 }
 
+/// Set one `appState` boolean field, preserving sibling keys.
+pub fn set_app_state_bool(settings: &mut Value, key: &str, value: bool) {
+    let app_state = child_object_mut(settings, "appState");
+    app_state.insert(key.to_string(), Value::Bool(value));
+}
+
+/// Read one `appState` boolean field (`default` when absent/non-bool).
+pub fn app_state_bool(settings: &Value, key: &str, default: bool) -> bool {
+    settings
+        .pointer(&format!("/appState/{key}"))
+        .and_then(Value::as_bool)
+        .unwrap_or(default)
+}
+
+/// Languages the speech model supports (from its processor config),
+/// with display names, in dropdown order. "auto" lets the model detect
+/// the spoken language itself.
+pub const TRANSCRIPTION_LANGUAGES: [(&str, &str); 15] = [
+    ("auto", "自動検出"),
+    ("ar", "アラビア語"),
+    ("de", "ドイツ語"),
+    ("el", "ギリシャ語"),
+    ("en", "英語"),
+    ("es", "スペイン語"),
+    ("fr", "フランス語"),
+    ("it", "イタリア語"),
+    ("ja", "日本語"),
+    ("ko", "韓国語"),
+    ("nl", "オランダ語"),
+    ("pl", "ポーランド語"),
+    ("pt", "ポルトガル語"),
+    ("vi", "ベトナム語"),
+    ("zh", "中国語"),
+];
+
+/// Transcription enable flag (`appState.transcriptionEnabled`,
+/// default false like face recognition).
+pub fn transcription_enabled(settings: &Value) -> bool {
+    app_state_bool(settings, "transcriptionEnabled", false)
+}
+
+pub fn set_transcription_enabled(settings: &mut Value, enabled: bool) {
+    set_app_state_bool(settings, "transcriptionEnabled", enabled);
+}
+
+/// Saved transcription language (`appState.transcriptionLanguage`),
+/// normalized to a supported code; "auto" when absent or unknown.
+pub fn transcription_language(settings: &Value) -> String {
+    let code = app_state_str(settings, "transcriptionLanguage");
+    if TRANSCRIPTION_LANGUAGES
+        .iter()
+        .any(|(known, _)| *known == code)
+    {
+        code
+    } else {
+        "auto".to_string()
+    }
+}
+
+pub fn set_transcription_language(settings: &mut Value, language: &str) {
+    let code = if TRANSCRIPTION_LANGUAGES
+        .iter()
+        .any(|(known, _)| *known == language)
+    {
+        language
+    } else {
+        "auto"
+    };
+    set_app_state_str(settings, "transcriptionLanguage", code);
+}
+
 /// Selected language code; falls back to "en" (the Angular default)
 /// when unset or not a string.
 pub fn language(settings: &Value) -> String {
@@ -615,6 +686,18 @@ pub fn should_clear_face_download(
     current: &Option<(String, String, u64, u64, String)>,
 ) -> bool {
     armed_generation == current_generation && armed.is_some() && armed == current
+}
+
+/// Whether every speech-model file is present. An empty list is not
+/// ready: it means the model directory could not be resolved.
+pub fn asr_files_ready(present: &[bool]) -> bool {
+    !present.is_empty() && present.iter().all(|present| *present)
+}
+
+/// Whether a `face-download-progress` payload belongs to the speech
+/// model download (pack "asr") rather than a face pack.
+pub fn is_asr_download(payload: &Value) -> bool {
+    payload.get("pack").and_then(Value::as_str) == Some("asr")
 }
 
 /// Hub-pointer upkeep (Angular home.component.ts:779-783): record
@@ -1160,6 +1243,9 @@ pub fn SettingsView(
     face_model_status: Signal<Value>,
     /// Last `face-download-progress` payload (App-owned).
     face_download: Signal<Value>,
+    /// Last speech-model download payload, routed from the same
+    /// `face-download-progress` channel (pack "asr").
+    asr_download: Signal<Value>,
     /// Last slim `face-index-returning` payload (App-owned): the
     /// model-mismatch note and the stats line read it RAW.
     face_index: Signal<Value>,
@@ -1564,6 +1650,41 @@ pub fn SettingsView(
         .unwrap_or_default()
         .to_string();
     let download_size_label = face_download_size_label(face_pack);
+    // --- Transcription settings section state ---
+    // Enabled/language live in settings.json (`appState`); the model
+    // files are checked on disk each render; download progress arrives
+    // through the App-owned `asr_download` Signal (pack "asr" events).
+    let transcription_enabled_now = transcription_enabled(&settings_now);
+    let transcription_language_now = transcription_language(&settings_now);
+    let asr_model_dir_now = vha_core::model_download::asr_model_dir().ok();
+    let asr_files_now: Vec<(String, bool)> = asr_model_dir_now
+        .as_ref()
+        .map(|dir| {
+            vha_core::model_download::asr_model_files()
+                .iter()
+                .map(|(name, _)| (name.to_string(), dir.join(name).is_file()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let asr_ready_now = asr_files_ready(
+        &asr_files_now
+            .iter()
+            .map(|(_, present)| *present)
+            .collect::<Vec<_>>(),
+    );
+    let asr_download_now = asr_download.read().clone();
+    let asr_stage = face_download_stage(&asr_download_now).to_string();
+    let asr_in_progress = face_download_is_in_progress(&asr_stage);
+    let asr_terminal = face_download_is_terminal(&asr_stage);
+    let asr_received = download_u64(&asr_download_now, "received");
+    let asr_total = download_u64(&asr_download_now, "total");
+    let asr_percent = face_download_percent(asr_received, asr_total);
+    let asr_text = face_download_progress_text(asr_received, asr_total);
+    let asr_message = asr_download_now
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     // Scan now: enabled && ready (Angular) AND not mismatched
     // (Persons-menu parity). Recluster: enabled AND not mismatched.
     let scan_now_disabled = face_inputs_disabled || !face_enabled || !model_ready || face_mismatch;
@@ -1646,6 +1767,9 @@ pub fn SettingsView(
     let state_download = state.clone();
     let sink_download = sink.clone();
     let state_download_cancel = state.clone();
+    let state_asr_download = state.clone();
+    let sink_asr_download = sink.clone();
+    let state_asr_cancel = state.clone();
     let state_scan_now = state.clone();
     let sink_scan_now = sink.clone();
     let state_recluster_btn = state.clone();
@@ -2355,6 +2479,131 @@ pub fn SettingsView(
                                 }
                             },
                             "再分類を実行"
+                        }
+                    }
+                }
+            }
+            // Transcription (Task 5): `appState` settings in
+            // settings.json plus the speech model's on-disk status and
+            // download. The download shares the model-download slot and
+            // reports through the same progress channel under pack
+            // "asr". The language choice is passed to the core worker
+            // when a transcription run starts.
+            h3 { "文字起こし" }
+            div { class: "section",
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "transcription enabled",
+                        checked: transcription_enabled_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !transcription_enabled_now;
+                            let snap = snapshot.clone();
+                            let state = state.clone();
+                            move |_| {
+                                commit_edit(
+                                    &snap, &state, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    |s| set_transcription_enabled(s, next),
+                                );
+                            }
+                        },
+                    }
+                    " 文字起こしを有効にする"
+                }
+                div { class: "section",
+                    label { "言語: " }
+                    select {
+                        "aria-label": "transcription language",
+                        disabled: load_failed,
+                        onchange: {
+                            let snap = snapshot.clone();
+                            let state = state.clone();
+                            move |e: FormEvent| {
+                                let language = e.value();
+                                commit_edit(
+                                    &snap, &state, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    |s| set_transcription_language(s, &language),
+                                );
+                            }
+                        },
+                        for (code, label) in TRANSCRIPTION_LANGUAGES {
+                            option {
+                                value: "{code}",
+                                selected: transcription_language_now == code,
+                                "{label} ({code})"
+                            }
+                        }
+                    }
+                }
+                p { class: "meta",
+                    "言語の設定は保存されますが、現在のモデルは自動検出 (auto) で実行されます。"
+                }
+                div { class: "section",
+                    if let Some(dir) = asr_model_dir_now.clone() {
+                        div { "モデルの保存先: " }
+                        div { style: "word-break: break-all;", "{dir.display()}" }
+                    } else {
+                        div { "モデルの保存先を特定できません。" }
+                    }
+                    for (file_name, present) in asr_files_now.clone() {
+                        {
+                            let mark = if present { "✓" } else { "✗" };
+                            rsx! {
+                                div { "{mark} {file_name}" }
+                            }
+                        }
+                    }
+                    if asr_ready_now {
+                        p { "モデルファイルはすべて配置済みです。" }
+                    }
+                    if asr_in_progress {
+                        div { class: "toolbar-row",
+                            if asr_total > 0 {
+                                progress { value: "{asr_percent}", max: "100" }
+                                span { " {asr_text}" }
+                            } else {
+                                progress {}
+                                span { " {asr_text}" }
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    state_asr_cancel.0.cancel_model_download();
+                                },
+                                "キャンセル"
+                            }
+                        }
+                    } else if asr_terminal {
+                        if asr_stage == "done" {
+                            p { "ダウンロード完了。" }
+                        } else if asr_stage == "cancelled" {
+                            p { "ダウンロードをキャンセルしました。" }
+                        } else if !asr_message.is_empty() {
+                            p { class: "text-danger", "✗ {asr_message}" }
+                        }
+                    }
+                    if !asr_ready_now && !asr_in_progress {
+                        button {
+                            class: "btn",
+                            disabled: load_failed,
+                            onclick: move |_| {
+                                let state = state_asr_download.clone();
+                                let sink = sink_asr_download.clone();
+                                status_note.set(
+                                    "音声認識モデルをダウンロードしています…".to_string(),
+                                );
+                                std::thread::spawn(move || {
+                                    if let Err(error) =
+                                        vha_core::model_download::download_asr_model(&state.0, &sink)
+                                    {
+                                        eprintln!("asr model download failed: {error}");
+                                    }
+                                });
+                            },
+                            "モデルをダウンロード（約 870 MB）"
                         }
                     }
                 }
@@ -3514,5 +3763,49 @@ mod tests {
         assert_eq!(shortcut_capture_key(&Key::Enter), None);
         assert_eq!(shortcut_capture_key(&Key::ArrowLeft), None);
         assert_eq!(shortcut_capture_key(&Key::Tab), None);
+    }
+
+    #[test]
+    fn transcription_settings_defaults_round_trip_and_normalize() {
+        // Absent keys: disabled, auto detection.
+        let empty = json!({});
+        assert!(!transcription_enabled(&empty));
+        assert_eq!(transcription_language(&empty), "auto");
+
+        // Round trip through appState, preserving sibling keys.
+        let mut settings = json!({
+            "appState": { "hubName": "demo" },
+            "other": 1
+        });
+        set_transcription_enabled(&mut settings, true);
+        set_transcription_language(&mut settings, "ja");
+        assert!(transcription_enabled(&settings));
+        assert_eq!(transcription_language(&settings), "ja");
+        assert_eq!(settings["appState"]["hubName"], json!("demo"));
+        assert_eq!(settings["other"], json!(1));
+
+        // Unknown / non-string values normalize to auto.
+        set_transcription_language(&mut settings, "xx");
+        assert_eq!(transcription_language(&settings), "auto");
+        settings["appState"]["transcriptionLanguage"] = json!(7);
+        assert_eq!(transcription_language(&settings), "auto");
+
+        // Every offered code is accepted as-is.
+        for (code, _) in TRANSCRIPTION_LANGUAGES {
+            set_transcription_language(&mut settings, code);
+            assert_eq!(transcription_language(&settings), code);
+        }
+    }
+
+    #[test]
+    fn asr_ready_needs_every_file_and_download_routing_reads_the_pack() {
+        assert!(!asr_files_ready(&[]), "unresolved model dir is not ready");
+        assert!(asr_files_ready(&[true, true, true, true]));
+        assert!(!asr_files_ready(&[true, false, true, true]));
+
+        assert!(is_asr_download(&json!({ "pack": "asr", "stage": "downloading" })));
+        assert!(!is_asr_download(&json!({ "pack": "quality", "stage": "downloading" })));
+        assert!(!is_asr_download(&json!({})));
+        assert!(!is_asr_download(&Value::Null));
     }
 }

@@ -38,6 +38,16 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   `apps/vha-desktop` and `tools/dioxus-spike`. Always use:
   `cargo build/test --manifest-path apps/vha-desktop/Cargo.toml`
   → desktop tests **62 passed**. `cargo build -p vha-desktop` from root fails.
+- Speech-to-text (the `transcribe` feature, enabled by the desktop app)
+  needs libtorch: set `$env:LIBTORCH` to a libtorch distribution before
+  building or testing `apps/vha-desktop` (the build cannot link
+  without it). Dev runs also need `$env:LIBTORCH\lib` on `PATH` so the
+  DLLs load; the packaged payload copies them beside the exe instead.
+  The ASR model (~0.9 GB) is not bundled: download it from the
+  settings screen (stored under
+  `<userData>\asr-models\cohere-transcribe-2.0-nano\`), or place the
+  four files (`config.json`, `processor_config.json`,
+  `tokenizer.json`, `model.safetensors`) there manually.
 - Tauri shell build needs the fetched binaries once:
   `bash src-tauri/fetch-ort.sh` and `bash src-tauri/fetch-ffmpeg.sh`
   (use Git Bash: `C:\Program Files\Git\bin\bash.exe`; the `bash` on PATH is WSL).
