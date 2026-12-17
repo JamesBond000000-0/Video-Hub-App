@@ -1262,6 +1262,72 @@ fn source_root_for<'a>(hub_object: &'a Value, item: &GridItem) -> Option<&'a str
         .as_str()
 }
 
+/// One `transcription-progress` payload: the item being processed
+/// (`done` is its 0-based queue position) out of `total`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TranscriptionProgress {
+    pub done: u64,
+    pub total: u64,
+    pub file_name: String,
+}
+
+/// Header progress label for a transcription run
+/// (`文字起こし 2/5: clip.mp4`).
+pub fn transcription_progress_text(progress: &TranscriptionProgress) -> String {
+    let current = (progress.done + 1).min(progress.total.max(1));
+    if progress.file_name.is_empty() {
+        format!("文字起こし {current}/{}", progress.total)
+    } else {
+        format!("文字起こし {current}/{}: {}", progress.total, progress.file_name)
+    }
+}
+
+/// Progress after one queued item finished (done or error): the run
+/// row clears once every queued item is accounted for, otherwise it
+/// stays for the remaining items.
+pub fn transcription_item_finished(
+    progress: &Option<TranscriptionProgress>,
+) -> Option<TranscriptionProgress> {
+    match progress {
+        Some(progress) if progress.done + 1 >= progress.total => None,
+        other => other.clone(),
+    }
+}
+
+/// Queue for the toolbar transcription button: `(hash, full media
+/// path)` for the batch selection when non-empty, else every filtered
+/// item in display order. Photos, items with an unknown source and
+/// repeated hashes are skipped.
+pub fn transcription_queue(
+    items: &[GridItem],
+    display_indices: &[usize],
+    selection: &std::collections::HashSet<usize>,
+    hub_object: &Value,
+) -> Vec<(String, PathBuf)> {
+    let mut targets: Vec<usize> = if selection.is_empty() {
+        display_indices.to_vec()
+    } else {
+        selection.iter().copied().collect()
+    };
+    targets.sort_unstable();
+    targets.dedup();
+    let mut seen_hashes = std::collections::HashSet::new();
+    let mut queue = Vec::new();
+    for index in targets {
+        let Some(item) = items.iter().find(|item| item.index == index) else {
+            continue;
+        };
+        if item.is_photo || !seen_hashes.insert(item.hash.clone()) {
+            continue;
+        }
+        let Some(path) = full_path_for(hub_object, item) else {
+            continue;
+        };
+        queue.push((item.hash.clone(), path));
+    }
+    queue
+}
+
 /// Reveal a file in the OS file manager (the context menu's
 /// エクスプローラーで表示): Windows selects the file in Explorer,
 /// macOS reveals it in Finder, other platforms open its folder.
@@ -2877,6 +2943,15 @@ pub fn HomeView(
     /// folder from its parent plus the hub object's `hubName`.
     hub_path: Signal<String>,
     on_open: EventHandler<(usize, Option<usize>)>,
+    /// Open one item at an exact time (transcript timestamp click):
+    /// the App seeks the player to that position.
+    on_open_at: EventHandler<(usize, f64)>,
+    /// Queue videos for transcription (toolbar button): `(hash,
+    /// full media path)` pairs.
+    on_transcribe: EventHandler<Vec<(String, PathBuf)>>,
+    /// Bumped when a transcription finishes; the details-pane
+    /// transcript viewer reads it to reload its sidecar.
+    transcript_version: Signal<u64>,
     /// Bumped by the bridge when a scan finishes; media elements
     /// are keyed by it so thumbnails extracted after the tile
     /// first rendered (whose initial request 404'd) re-request.
@@ -3676,6 +3751,22 @@ pub fn HomeView(
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "(inputDirs にソースが見つかりません)".to_string());
+    // Details-pane transcript viewer: the selected video's sidecar is
+    // read on each render; reading `transcript_version` subscribes the
+    // view so a finished transcription reloads it. Photos never carry
+    // transcripts.
+    let selected_transcript = selected
+        .as_ref()
+        .filter(|item| !item.is_photo)
+        .map(|item| {
+            let _version = *transcript_version.read();
+            match hub_asset_folder(&hub_path.read(), &hub_object) {
+                Some(asset_folder) => {
+                    vha_core::transcript::load_transcript(&asset_folder, &item.hash)
+                }
+                None => Err("ハブのフォルダが特定できません".to_string()),
+            }
+        });
     // Toolbar filter label (clear affordance below): the filtered
     // person's display name, falling back to the raw id.
     let person_filter_label = if person_filter_now.is_empty() {
@@ -4136,6 +4227,10 @@ pub fn HomeView(
             })
             .collect(),
     );
+    // Transcription queue for the toolbar button: the batch selection
+    // when non-empty, otherwise every filtered item in display order.
+    let transcription_targets =
+        transcription_queue(&items, &display_indices, &selection_set, &hub_object);
     let view_height = if is_full {
         FULL_VIEWPORT_H as usize
     } else {
@@ -4482,6 +4577,15 @@ pub fn HomeView(
                         });
                     },
                     "コンタクトシート"
+                }
+                button {
+                    class: "btn",
+                    title: "表示中の動画を文字起こし（選択中があれば選択中のみ）",
+                    onclick: {
+                        let queue = transcription_targets.clone();
+                        move |_| on_transcribe.call(queue.clone())
+                    },
+                    "文字起こし"
                 }
             }
             if !union_now.is_empty()
@@ -6029,6 +6133,47 @@ pub fn HomeView(
                                 meta_show_fps_on,
                                 meta_show_times_played_on,
                                 meta_show_year_on,
+                            }
+                            if let Some(result) = selected_transcript.clone() {
+                                div { class: "section",
+                                    h3 { style: "margin-top: 0;", "文字起こし" }
+                                    match result {
+                                        Ok(Some(transcript)) if transcript.segments.is_empty() => rsx! {
+                                            p { class: "meta", "文字起こしは空です。" }
+                                        },
+                                        Ok(Some(transcript)) => rsx! {
+                                            p { class: "meta", "言語: {transcript.language} · モデル: {transcript.model}" }
+                                            div { style: "display: flex; flex-direction: column; gap: 4px;",
+                                                for (segment_index, segment) in transcript.segments.iter().enumerate() {
+                                                    {
+                                                        let item_index = item.index;
+                                                        let start = segment.start;
+                                                        rsx! {
+                                                            div {
+                                                                key: "transcript-segment-{segment_index}",
+                                                                style: "display: flex; gap: 8px; align-items: baseline;",
+                                                                button {
+                                                                    class: "btn",
+                                                                    style: "flex: none;",
+                                                                    title: "この位置から再生",
+                                                                    onclick: move |_| on_open_at.call((item_index, start)),
+                                                                    "{format_duration(segment.start)}"
+                                                                }
+                                                                span { style: "flex: 1;", "{segment.text}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        Ok(None) => rsx! {
+                                            p { class: "meta", "文字起こしはまだありません。ツールバーの「文字起こし」から作成できます。" }
+                                        },
+                                        Err(error) => rsx! {
+                                            p { class: "text-danger", "文字起こしを読み込めません: {error}" }
+                                        },
+                                    }
+                                }
                             }
                         },
                         None => rsx! {
@@ -10836,5 +10981,103 @@ mod tests {
         assert_eq!(remember_thumbnail(&mut cache, "gone", None), None);
         assert_eq!(cache, before);
         assert!(!cache.contains_key("gone"));
+    }
+
+    #[test]
+    fn transcription_queue_prefers_selection_and_skips_photos_and_duplicates() {
+        let hub = json!({
+            "hubName": "demo",
+            "inputDirs": { "0": { "path": "C:\\videos" } },
+            "images": [
+                { "hash": "aaa", "fileName": "one.mp4", "partialPath": "", "inputSource": 0 },
+                { "hash": "photo", "fileName": "still.jpg", "kind": "photo", "inputSource": 0 },
+                { "hash": "ccc", "fileName": "two.mp4", "partialPath": "sub", "inputSource": 0 },
+                { "hash": "aaa", "fileName": "one.mp4", "partialPath": "copy", "inputSource": 0 }
+            ]
+        });
+        let items = map_images(&hub);
+        let display = vec![0, 1, 2, 3];
+
+        // No selection: every filtered video, photos skipped and the
+        // repeated hash kept once.
+        let all = transcription_queue(&items, &display, &std::collections::HashSet::new(), &hub);
+        assert_eq!(
+            all,
+            vec![
+                ("aaa".to_string(), PathBuf::from("C:\\videos\\one.mp4")),
+                (
+                    "ccc".to_string(),
+                    PathBuf::from("C:\\videos\\sub\\two.mp4")
+                ),
+            ]
+        );
+
+        // A selection wins over the display order, even when it is
+        // outside it (selection is not filtered).
+        let selection = std::collections::HashSet::from([2]);
+        assert_eq!(
+            transcription_queue(&items, &display, &selection, &hub),
+            vec![(
+                "ccc".to_string(),
+                PathBuf::from("C:\\videos\\sub\\two.mp4")
+            )]
+        );
+        // A photo-only selection queues nothing.
+        let photos = std::collections::HashSet::from([1]);
+        assert!(transcription_queue(&items, &display, &photos, &hub).is_empty());
+        // Unknown indices and items whose source is missing are skipped.
+        let unknown = std::collections::HashSet::from([99]);
+        assert!(transcription_queue(&items, &display, &unknown, &hub).is_empty());
+        let no_source = json!({ "images": [{ "hash": "h", "fileName": "x.mp4" }] });
+        let no_source_items = map_images(&no_source);
+        assert!(transcription_queue(
+            &no_source_items,
+            &[0],
+            &std::collections::HashSet::new(),
+            &no_source
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn transcription_progress_text_and_finish_lifecycle() {
+        let progress = TranscriptionProgress {
+            done: 1,
+            total: 3,
+            file_name: "clip.mp4".to_string(),
+        };
+        assert_eq!(transcription_progress_text(&progress), "文字起こし 2/3: clip.mp4");
+        // The first item and an empty file name.
+        assert_eq!(
+            transcription_progress_text(&TranscriptionProgress {
+                done: 0,
+                total: 3,
+                file_name: String::new(),
+            }),
+            "文字起こし 1/3"
+        );
+        // done is clamped to total (a full run never prints 4/3).
+        assert_eq!(
+            transcription_progress_text(&TranscriptionProgress {
+                done: 4,
+                total: 3,
+                file_name: String::new(),
+            }),
+            "文字起こし 3/3"
+        );
+
+        // One finished item keeps the row; the last one clears it.
+        let first = Some(progress.clone());
+        assert_eq!(
+            transcription_item_finished(&first),
+            Some(TranscriptionProgress { done: 1, ..progress.clone() })
+        );
+        let last = Some(TranscriptionProgress {
+            done: 2,
+            total: 3,
+            file_name: "last.mp4".to_string(),
+        });
+        assert_eq!(transcription_item_finished(&last), None);
+        assert_eq!(transcription_item_finished(&None), None);
     }
 }
