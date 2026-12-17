@@ -26,6 +26,9 @@ use crate::close_state::{
     record_hub_opened, run_close_save, save_hub_object, save_settings_edit,
 };
 use crate::sink::EventReceiverSlot;
+use crate::smart_bins::{
+    FilterSnapshot, RangeEnabled, RangeSnapshot, SmartBinsFile, load_smart_bins,
+};
 use crate::tags::{TagMutation, TagSort};
 
 /// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
@@ -871,6 +874,86 @@ fn initial_show_folders(settings: &Value) -> bool {
     crate::settings::get_tag_toggle(settings, "showFolders", false)
 }
 
+/// JSON-safe stored range bound: serde_json writes non-finite floats
+/// as `null`, which no longer loads back as a number, so a smart bin
+/// clamps the open-ended `±∞` pipe-field bounds to the largest finite
+/// f64 on save.
+fn clamp_range_bound(value: f64) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(f64::MIN, f64::MAX)
+    }
+}
+
+/// Stored form of one range filter (`RangeState` -> `RangeSnapshot`),
+/// clamped so the JSON round trip survives (see
+/// [`clamp_range_bound`]).
+fn range_snapshot(range: crate::query::RangeState) -> RangeSnapshot {
+    RangeSnapshot {
+        left: clamp_range_bound(range.left),
+        right: clamp_range_bound(range.right),
+    }
+}
+
+/// In-memory form of one stored range: the clamped maximum maps back
+/// to `∞` (and the minimum to `-∞`), so an open-ended saved range
+/// stays open-ended. A NaN bound (only possible from a hand-built
+/// snapshot) reads as 0.
+fn range_state(snapshot: RangeSnapshot) -> crate::query::RangeState {
+    fn restore(value: f64) -> f64 {
+        if value == f64::MAX {
+            f64::INFINITY
+        } else if value == f64::MIN {
+            f64::NEG_INFINITY
+        } else if value.is_nan() {
+            0.0
+        } else {
+            value
+        }
+    }
+    crate::query::RangeState {
+        left: restore(snapshot.left),
+        right: restore(snapshot.right),
+    }
+}
+
+/// Setting string of a duplicate mode for a smart bin (the panel always
+/// has one of the three modes selected, so `""` is never produced).
+fn dup_mode_setting(mode: crate::query::DupMode) -> &'static str {
+    match mode {
+        crate::query::DupMode::Length => "length",
+        crate::query::DupMode::Size => "size",
+        crate::query::DupMode::Hash => "hash",
+    }
+}
+
+/// Duplicate mode from a stored smart bin string; empty or unknown
+/// values fall back to the length mode (the panel default).
+fn dup_mode_from_setting(value: &str) -> crate::query::DupMode {
+    match value {
+        "size" => crate::query::DupMode::Size,
+        "hash" => crate::query::DupMode::Hash,
+        _ => crate::query::DupMode::Length,
+    }
+}
+
+/// The `buttonSettings` toggles a smart bin restores, as `(key, value)`
+/// pairs for one guarded settings edit: the two only-views plus the six
+/// range filters.
+fn smart_bin_settings_toggles(filter: &FilterSnapshot) -> [(&'static str, bool); 8] {
+    [
+        ("showOnlyFavorites", filter.show_only_favorites),
+        ("showOnlyPlaylist", filter.show_only_playlist),
+        ("durationFilter", filter.range_enabled.duration),
+        ("sizeFilter", filter.range_enabled.size),
+        ("timesPlayedFilter", filter.range_enabled.times_played),
+        ("yearFilter", filter.range_enabled.year),
+        ("resolutionFilter", filter.range_enabled.resolution),
+        ("starFilter", filter.range_enabled.star),
+    ]
+}
+
 /// Connected input-source numbers of a hub object for the
 /// hide-offline stage: core `hub::connected_sources` returns
 /// `(index: u64, path: String)` for each `inputDirs` entry whose
@@ -1102,20 +1185,28 @@ fn open_hub_item(
     }
 }
 
-/// `playlists.json` path beside `settings.json`: resolve the settings
-/// directory exactly like `VhaState::new` (portable env var first, else
-/// the OS config dir under `video-hub-app-2`). Shared by the startup
-/// load below and the save path in `home.rs`, so both always hit the
-/// same file.
+/// The settings directory `VhaState` resolved: the portable override
+/// first, else the OS config dir under `video-hub-app-2`.
+fn settings_directory() -> Result<std::path::PathBuf, String> {
+    if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
+        return Ok(std::path::PathBuf::from(portable));
+    }
+    dirs::config_dir()
+        .map(|directory| directory.join("video-hub-app-2"))
+        .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())
+}
+
+/// `playlists.json` path beside `settings.json` (the same directory
+/// resolution as `VhaState::new`). Shared by the startup load below and
+/// the save path in `home.rs`, so both always hit the same file.
 pub(crate) fn playlists_config_path() -> Result<std::path::PathBuf, String> {
-    let directory = if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
-        std::path::PathBuf::from(portable)
-    } else {
-        dirs::config_dir()
-            .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())?
-            .join("video-hub-app-2")
-    };
-    Ok(crate::playlists::playlists_path(&directory))
+    Ok(crate::playlists::playlists_path(&settings_directory()?))
+}
+
+/// `smart_bins.json` path beside `settings.json` (same directory
+/// resolution as the playlists store).
+pub(crate) fn smart_bins_config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::smart_bins::smart_bins_path(&settings_directory()?))
 }
 
 /// Play a whole playlist: collect the video paths that still exist
@@ -1233,6 +1324,21 @@ pub fn App() -> Element {
     // playlist shown in its detail view (None = the playlist list).
     let playlist_panel_open = use_signal(|| false);
     let open_playlist = use_signal(|| None::<String>);
+    // Startup smart-bins load (once): `smart_bins.json` beside
+    // `settings.json`, same failure contract as the playlists load
+    // (default kept + load-failed flag blocks every later save so a
+    // malformed file is never overwritten; the panel shows the error).
+    let initial_smart_bins = use_hook(|| match smart_bins_config_path() {
+        Ok(path) => match load_smart_bins(&path) {
+            Ok(file) => (file, false),
+            Err(_) => (SmartBinsFile::default(), true),
+        },
+        Err(_) => (SmartBinsFile::default(), true),
+    });
+    let smart_bins = use_signal(|| initial_smart_bins.0.clone());
+    let smart_bins_load_failed = use_signal(|| initial_smart_bins.1);
+    // Smart Bins panel visibility (toggled in home.rs).
+    let smart_bins_panel_open = use_signal(|| false);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -1334,6 +1440,13 @@ pub fn App() -> Element {
     let fuzzy_query = use_signal(String::new);
     let starts_with_query = use_signal(String::new);
     let regex_error = use_signal(|| false);
+    // Duplicates panel (Task 3): the toolbar panel's visibility and the
+    // grouping mode it shows. The mode is App-owned so a Smart Bin
+    // captures/restores it with the rest of the filter state; it is a
+    // display mode for the panel, independent of the duplicate filter
+    // checkboxes above.
+    let duplicate_panel_open = use_signal(|| false);
+    let duplicate_mode = use_signal(|| crate::query::DupMode::Length);
     // Photo viewer state (Phase 3 Slice 5, Task 1): Some(position
     // into `home::photo_indices` over the current hub) while the
     // viewer is open. Set only by `open_hub_item`'s photo branch;
@@ -2049,7 +2162,8 @@ pub fn App() -> Element {
             MetaMutation::SetStars { .. }
             | MetaMutation::SetYear { .. }
             | MetaMutation::SetNotes { .. }
-            | MetaMutation::SetDefaultScreen { .. } => {}
+            | MetaMutation::SetDefaultScreen { .. }
+            | MetaMutation::MergeDuplicates { .. } => {}
         }
         let Some(mut updated) = hub_for_meta_mutate.read().clone() else {
             return;
@@ -2070,6 +2184,21 @@ pub fn App() -> Element {
                 thumb_index,
             } => {
                 crate::home::set_default_screen(&mut updated, index, thumb_index);
+            }
+            // Duplicate consolidation (Task 3): the pure merge folds the
+            // other copies' tags/stars/play count/notes into the keeper;
+            // the common save below persists the hub once. The summary
+            // note is set before the save so a failure note overwrites it.
+            MetaMutation::MergeDuplicates { keeper, others } => {
+                let summary = crate::duplicates::merge_metadata(&mut updated, keeper, &others);
+                status_for_meta_mutate.set(if summary.merged == 0 {
+                    "統合できる重複がありませんでした".to_string()
+                } else {
+                    format!(
+                        "重複を統合しました: {}件（タグ{}件を追加）",
+                        summary.merged, summary.tags_added
+                    )
+                });
             }
             MetaMutation::Rename { .. } | MetaMutation::ReplaceThumbnail { .. } => {
                 return;
@@ -2151,6 +2280,96 @@ pub fn App() -> Element {
             }
             Err(error) => {
                 status_for_query_toggle.set(format!("filter setting not saved: {error}"));
+            }
+        }
+    });
+
+    // Smart Bin capture (Task 3): the panel's save button asks for the
+    // filter state at click time. A Callback (not a per-render snapshot)
+    // keeps the App body from subscribing to every filter Signal, so
+    // typing in a search box does not re-render the whole shell. Defined
+    // with the settings-toggle reads below, which it captures.
+
+    // Smart Bin apply (Task 3): restores every query-pipeline Signal
+    // exactly like the `clearAllFilters` arm, then writes the eight
+    // `buttonSettings` toggles the snapshot carries (the two
+    // only-views and the six range filters) through the guarded
+    // settings path. The in-memory restore stands regardless of a
+    // failed write (status note only), same as clear.
+    let snapshot_for_bin_apply = snapshot.clone();
+    let state_for_bin_apply = state.clone();
+    let mut settings_for_bin_apply = settings;
+    let mut status_for_bin_apply = status_note;
+    let mut search_for_bin_apply = search_query;
+    let mut person_for_bin_apply = face_person_filter;
+    let mut tag_union_for_bin_apply = tag_union;
+    let mut tag_intersection_for_bin_apply = tag_intersection;
+    let mut tag_exclusion_for_bin_apply = tag_exclusion;
+    let mut folder_union_for_bin_apply = folder_union;
+    let mut folder_intersection_for_bin_apply = folder_intersection;
+    let mut folder_exclusion_for_bin_apply = folder_exclusion;
+    let mut file_union_for_bin_apply = file_union;
+    let mut file_intersection_for_bin_apply = file_intersection;
+    let mut file_exclusion_for_bin_apply = file_exclusion;
+    let mut notes_for_bin_apply = notes_tokens;
+    let mut magic_for_bin_apply = magic_string;
+    let mut regex_for_bin_apply = regex_query;
+    let mut fuzzy_for_bin_apply = fuzzy_query;
+    let mut starts_with_for_bin_apply = starts_with_query;
+    let mut regex_error_for_bin_apply = regex_error;
+    let mut duration_range_for_bin_apply = duration_range;
+    let mut size_range_for_bin_apply = size_range;
+    let mut times_range_for_bin_apply = times_played_range;
+    let mut year_range_for_bin_apply = year_range;
+    let mut resolution_range_for_bin_apply = resolution_range;
+    let mut star_range_for_bin_apply = star_range;
+    let mut sort_mode_for_bin_apply = sort_mode;
+    let mut duplicate_mode_for_bin_apply = duplicate_mode;
+    let on_apply_smart_bin = EventHandler::new(move |filter: FilterSnapshot| {
+        let toggles = smart_bin_settings_toggles(&filter);
+        search_for_bin_apply.set(filter.search);
+        person_for_bin_apply.set(filter.person);
+        tag_union_for_bin_apply.set(filter.tag_union);
+        tag_intersection_for_bin_apply.set(filter.tag_intersection);
+        tag_exclusion_for_bin_apply.set(filter.tag_exclusion);
+        folder_union_for_bin_apply.set(filter.folder_union);
+        folder_intersection_for_bin_apply.set(filter.folder_intersection);
+        folder_exclusion_for_bin_apply.set(filter.folder_exclusion);
+        file_union_for_bin_apply.set(filter.file_union);
+        file_intersection_for_bin_apply.set(filter.file_intersection);
+        file_exclusion_for_bin_apply.set(filter.file_exclusion);
+        notes_for_bin_apply.set(filter.notes_tokens);
+        magic_for_bin_apply.set(filter.magic);
+        regex_for_bin_apply.set(filter.regex);
+        fuzzy_for_bin_apply.set(filter.fuzzy);
+        starts_with_for_bin_apply.set(filter.starts_with);
+        regex_error_for_bin_apply.set(false);
+        duration_range_for_bin_apply.set(range_state(filter.duration_range));
+        size_range_for_bin_apply.set(range_state(filter.size_range));
+        times_range_for_bin_apply.set(range_state(filter.times_played_range));
+        year_range_for_bin_apply.set(range_state(filter.year_range));
+        resolution_range_for_bin_apply.set(range_state(filter.resolution_range));
+        star_range_for_bin_apply.set(range_state(filter.star_range));
+        sort_mode_for_bin_apply.set(crate::query::SortMode::from_setting(&filter.sort_mode));
+        duplicate_mode_for_bin_apply.set(dup_mode_from_setting(&filter.duplicate_mode));
+        match save_settings_edit(
+            &snapshot_for_bin_apply,
+            &state_for_bin_apply.settings_file(),
+            |s| {
+                for (key, on) in toggles {
+                    crate::settings::set_tag_toggle_value(s, key, on);
+                }
+            },
+        ) {
+            Ok(merged) => {
+                if *settings_for_bin_apply.read() != merged {
+                    settings_for_bin_apply.set(merged);
+                }
+            }
+            Err(error) => {
+                status_for_bin_apply.set(format!(
+                    "スマートBin: settings toggles not saved (filters applied in memory): {error}"
+                ));
             }
         }
     });
@@ -2385,6 +2604,47 @@ pub fn App() -> Element {
     let show_tags_on = crate::settings::get_tag_toggle(&settings_now, "showTags", false);
     let show_tag_tray_on = crate::settings::get_tag_toggle(&settings_now, "showTagTray", false);
     let compact_view_on = crate::settings::get_tag_toggle(&settings_now, "compactView", false);
+
+    // Smart Bin capture (Task 3): the panel's save button asks for the
+    // filter state at click time. A Callback (not a per-render snapshot)
+    // keeps the App body from subscribing to every filter Signal, so
+    // typing in a search box does not re-render the whole shell.
+    let current_filter = Callback::new(move |_: ()| FilterSnapshot {
+        search: search_query.read().clone(),
+        magic: magic_string.read().clone(),
+        regex: regex_query.read().clone(),
+        fuzzy: fuzzy_query.read().clone(),
+        starts_with: starts_with_query.read().clone(),
+        tag_union: tag_union.read().clone(),
+        tag_intersection: tag_intersection.read().clone(),
+        tag_exclusion: tag_exclusion.read().clone(),
+        folder_union: folder_union.read().clone(),
+        folder_intersection: folder_intersection.read().clone(),
+        folder_exclusion: folder_exclusion.read().clone(),
+        file_union: file_union.read().clone(),
+        file_intersection: file_intersection.read().clone(),
+        file_exclusion: file_exclusion.read().clone(),
+        notes_tokens: notes_tokens.read().clone(),
+        duration_range: range_snapshot(*duration_range.read()),
+        size_range: range_snapshot(*size_range.read()),
+        times_played_range: range_snapshot(*times_played_range.read()),
+        year_range: range_snapshot(*year_range.read()),
+        resolution_range: range_snapshot(*resolution_range.read()),
+        star_range: range_snapshot(*star_range.read()),
+        person: face_person_filter.read().clone(),
+        sort_mode: sort_mode.read().to_setting().to_string(),
+        duplicate_mode: dup_mode_setting(*duplicate_mode.read()).to_string(),
+        range_enabled: RangeEnabled {
+            duration: duration_filter_on,
+            size: size_filter_on,
+            times_played: times_played_filter_on,
+            year: year_filter_on,
+            resolution: resolution_filter_on,
+            star: star_filter_on,
+        },
+        show_only_favorites: favorites_only_on,
+        show_only_playlist: playlist_only_on,
+    });
 
     // Root shortcut dispatcher captures (Task 2; capture plumbing
     // extended in the fix wave): Signal handles are Copy, so these
@@ -2976,6 +3236,13 @@ pub fn App() -> Element {
                                 playlists_load_failed,
                                 playlist_panel_open,
                                 open_playlist,
+                                smart_bins,
+                                smart_bins_load_failed,
+                                smart_bins_panel_open,
+                                current_filter,
+                                on_apply_smart_bin,
+                                duplicate_panel_open,
+                                duplicate_mode,
                                 settings,
                                 tag_union,
                                 tag_intersection,
@@ -3470,6 +3737,92 @@ mod tests {
         );
         // Pure constants: a second call equals the first.
         assert_eq!(initial_ranges(), ranges);
+    }
+
+    #[test]
+    fn range_snapshot_clamps_infinite_bounds_and_roundtrips() {
+        // The pipe-field inits are open-ended (∞): serde_json writes
+        // non-finite floats as null, which no longer loads as a
+        // number, so the stored snapshot must stay finite.
+        let init = crate::query::RangeState {
+            left: -1.0,
+            right: f64::INFINITY,
+        };
+        let stored = range_snapshot(init);
+        assert!(stored.right.is_finite());
+        let text = serde_json::to_string(&stored).unwrap();
+        let back: RangeSnapshot = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, stored);
+        let restored = range_state(back);
+        assert_eq!(restored.left, -1.0);
+        assert!(restored.right.is_infinite());
+        assert!(restored.right > 0.0);
+        // Finite bounds pass through unchanged.
+        let finite = crate::query::RangeState {
+            left: 1.5,
+            right: 90.0,
+        };
+        assert_eq!(range_state(range_snapshot(finite)), finite);
+        // The negative sentinel maps back to -∞, and a NaN bound
+        // (only possible from a hand-built snapshot) reads as 0.
+        assert_eq!(range_state(range_snapshot(init)).left, -1.0);
+        let negative = range_snapshot(crate::query::RangeState {
+            left: f64::NEG_INFINITY,
+            right: 1.0,
+        });
+        assert!(range_state(negative).left.is_infinite());
+        assert!(range_state(negative).left < 0.0);
+        assert_eq!(
+            range_state(RangeSnapshot {
+                left: f64::NAN,
+                right: 5.0
+            })
+            .left,
+            0.0
+        );
+    }
+
+    #[test]
+    fn dup_mode_setting_roundtrips_and_defaults_to_length() {
+        use crate::query::DupMode;
+        for mode in [DupMode::Length, DupMode::Size, DupMode::Hash] {
+            assert_eq!(dup_mode_from_setting(dup_mode_setting(mode)), mode);
+        }
+        assert_eq!(dup_mode_from_setting(""), DupMode::Length);
+        assert_eq!(dup_mode_from_setting("unknown"), DupMode::Length);
+        // The sort string reuses the existing setting conversion.
+        use crate::query::SortMode;
+        for mode in [SortMode::Default, SortMode::StarDesc, SortMode::Random] {
+            assert_eq!(SortMode::from_setting(mode.to_setting()), mode);
+        }
+    }
+
+    #[test]
+    fn smart_bin_settings_toggles_cover_the_eight_restored_keys() {
+        let filter = FilterSnapshot {
+            range_enabled: RangeEnabled {
+                duration: true,
+                size: false,
+                times_played: true,
+                year: false,
+                resolution: true,
+                star: false,
+            },
+            show_only_favorites: true,
+            show_only_playlist: false,
+            ..FilterSnapshot::default()
+        };
+        let map: std::collections::HashMap<&str, bool> =
+            smart_bin_settings_toggles(&filter).into_iter().collect();
+        assert_eq!(map.len(), 8);
+        assert_eq!(map["showOnlyFavorites"], true);
+        assert_eq!(map["showOnlyPlaylist"], false);
+        assert_eq!(map["durationFilter"], true);
+        assert_eq!(map["sizeFilter"], false);
+        assert_eq!(map["timesPlayedFilter"], true);
+        assert_eq!(map["yearFilter"], false);
+        assert_eq!(map["resolutionFilter"], true);
+        assert_eq!(map["starFilter"], false);
     }
 
     #[test]
