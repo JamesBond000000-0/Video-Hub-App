@@ -293,7 +293,7 @@ export function setUpIpcMessages(ipc, win, pathToAppData, systemMessages) {
     const allHashes: Map<string, 1> = new Map();
 
     finalArray
-      .filter((element: ImageElement) => { return !element.deleted; })
+      .filter((element: ImageElement) => { return !element.deleted && !!element.hash; }) // no hash => must not enter the map
       .forEach((element: ImageElement) => {
         allHashes.set(element.hash, 1);
       });
@@ -373,7 +373,11 @@ export function setUpIpcMessages(ipc, win, pathToAppData, systemMessages) {
     fs.writeFile(path.join(GLOBALS.settingsPath, 'settings.json'), json, 'utf8', () => {
       if (finalObjectToSave !== null) {
 
-        writeVhaFileToDisk(finalObjectToSave, GLOBALS.currentlyOpenVhaFile, () => {
+        writeVhaFileToDisk(finalObjectToSave, GLOBALS.currentlyOpenVhaFile, (err) => {
+          if (err) {
+            event.sender.send('show-msg-dialog', systemMessages.error, systemMessages.saveError, GLOBALS.currentlyOpenVhaFile);
+            return; // keep the app open so nothing is lost
+          }
           try {
             GLOBALS.readyToQuit = true;
             BrowserWindow.getFocusedWindow().close();

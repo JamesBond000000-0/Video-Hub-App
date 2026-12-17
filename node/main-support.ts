@@ -217,7 +217,7 @@ function markDuplicatesAsDeleted(imagesArray: ImageElement[]): ImageElement[] {
  *  -- it adds the correct number of folders in final array
  * @param finalObject   -- finalObject
  * @param pathToFile    -- the path with name of `vha` file to write to disk
- * @param done          -- function to execute when done writing the file
+ * @param done          -- function to execute when done; receives an error if the file could not be written
  */
 export function writeVhaFileToDisk(finalObject: FinalObject, pathToTheFile: string, done): void {
 
@@ -238,18 +238,39 @@ export function writeVhaFileToDisk(finalObject: FinalObject, pathToTheFile: stri
   finalObject.numOfFolders = countFoldersInFinalArray(finalObject.images);
 
   const json = JSON.stringify(finalObject);
+  const temporaryPath: string = pathToTheFile + '.tmp';
 
-  // backup current file
-  try {
-    fs.renameSync(pathToTheFile, pathToTheFile + '.bak');
-  } catch (err) {
-    console.log('Error backup up file! Moving on...');
-    console.log(err);
-  }
+  // write to a temporary file first so a failed write cannot destroy the existing hub
+  fs.writeFile(temporaryPath, json, 'utf8', (writeError) => {
+    if (writeError) {
+      fs.unlink(temporaryPath, () => done(writeError));
+      return;
+    }
 
-  // write the file
-  fs.writeFile(pathToTheFile, json, 'utf8', done);
-  // TODO ? CATCH ERRORS ?
+    // backup current file
+    try {
+      fs.renameSync(pathToTheFile, pathToTheFile + '.bak');
+    } catch (err) {
+      console.log('Error backup up file! Moving on...');
+      console.log(err);
+    }
+
+    // move the fully-written file into place
+    fs.rename(temporaryPath, pathToTheFile, (renameError) => {
+      if (renameError) {
+        // put the previous hub back so a failed save does not lose it
+        try {
+          fs.renameSync(pathToTheFile + '.bak', pathToTheFile);
+        } catch (err) {
+          console.log('Error restoring backup!');
+          console.log(err);
+        }
+        fs.unlink(temporaryPath, () => done(renameError));
+        return;
+      }
+      done();
+    });
+  });
 }
 
 /**

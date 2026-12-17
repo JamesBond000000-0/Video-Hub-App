@@ -30,6 +30,7 @@ let serverRef: Server; // reference to express server
 let wss: WebSocketServer;       // reference to Web Socket Server
 
 let currentHubImageElements: ImageElement[];
+let latestGalleryView: ImageElement[]; // last gallery sent to the remote clients
 
 const EXPRESS_PORT: number = 3000;
 const WSS_PORT: number = 8080;
@@ -47,6 +48,9 @@ export function setUpIpcForServer(ipc: IpcMain) {
 
   ipc.on('latest-gallery-view', (event, data): void => {
     console.log('last message');
+    if (Array.isArray(data)) {
+      latestGalleryView = data; // trusted copy of what the remote clients are showing
+    }
     if (wss) {
       console.log('WSS EXISTS !!');
       wss.clients.forEach(function each(client) {
@@ -66,6 +70,7 @@ export function setUpIpcForServer(ipc: IpcMain) {
 
   ipc.on('start-server', (event, data: ImageElement[], pathToServe: string, port: number, remoteSettings: RemoteSettings): void => {
     currentHubImageElements = data;
+    latestGalleryView = undefined;
     startTheServer(pathToServe, port || EXPRESS_PORT);
     logIp(port || EXPRESS_PORT);
     startSockets(WSS_PORT, remoteSettings);
@@ -128,6 +133,26 @@ function startSockets(port: number, remoteSettings?: RemoteSettings): void {
 }
 
 /**
+ * Resolve the video the remote client claims to have clicked against the
+ * gallery this app actually sent it. The client payload is untrusted: only its
+ * `index` is used as a lookup key, and every path field comes from the trusted
+ * element. This keeps a remote client from asking the app to open arbitrary files.
+ */
+function resolveRemoteVideo(video: any): ImageElement | undefined {
+  if (!video || typeof video.index !== 'number' || !Number.isInteger(video.index) || video.index < 0) {
+    return undefined;
+  }
+
+  const gallery: ImageElement[] = latestGalleryView || currentHubImageElements;
+
+  if (!Array.isArray(gallery)) {
+    return undefined;
+  }
+
+  return gallery.find((element: ImageElement) => element.index === video.index);
+}
+
+/**
  * Handler for all the incoming socket messages
  */
 const socketMessageHandler = (message: string): void => {
@@ -143,7 +168,22 @@ const socketMessageHandler = (message: string): void => {
 
     } else if (parsed.type === 'open-file') {
 
-      GLOBALS.angularApp.sender.send('remote-open-video', parsed.data);
+      const click: any = parsed.data || {};
+      const video: ImageElement = resolveRemoteVideo(click.video);
+
+      if (video) {
+        const thumbIndex: number | undefined =
+          typeof click.thumbIndex === 'number' && Number.isFinite(click.thumbIndex)
+            ? Math.max(0, Math.floor(click.thumbIndex))
+            : undefined;
+
+        GLOBALS.angularApp.sender.send('remote-open-video', {
+          video: video,
+          thumbIndex: thumbIndex
+        });
+      } else {
+        console.log('ERROR: remote asked to open a video that is not in the gallery');
+      }
 
     } else if (parsed.type === 'save-settings') {
 

@@ -276,6 +276,15 @@ function getAngularToShutDown(): void {
 }
 
 /**
+ * Tell the user the hub could not be opened and offer the wizard instead.
+ * @param pathToVhaFile full path to the .vha2 file
+ */
+function showHubOpenError(pathToVhaFile: string): void {
+  GLOBALS.angularApp.sender.send('show-msg-dialog', systemMessages.error, systemMessages.corruptHubFile, pathToVhaFile);
+  GLOBALS.angularApp.sender.send('please-open-wizard');
+}
+
+/**
  * Load the .vha2 file and send it to app
  * @param pathToVhaFile full path to the .vha2 file
  */
@@ -297,7 +306,15 @@ function openThisDamnFile(pathToVhaFile: string): void {
     } else {
       app.addRecentDocument(pathToVhaFile);
 
-      const finalObject: FinalObject = JSON.parse(data);
+      let finalObject: FinalObject;
+
+      try {
+        finalObject = JSON.parse(data);
+      } catch (parseError) {
+        console.log('Error parsing .vha2 file:', parseError);
+        showHubOpenError(pathToVhaFile);
+        return;
+      }
 
       // set globals from file
       GLOBALS.currentlyOpenVhaFile = pathToVhaFile;
@@ -419,7 +436,12 @@ function writeVhaFileAndStartExtraction(): void {
 
   const pathToTheFile = path.join(GLOBALS.selectedOutputFolder, GLOBALS.hubName + '.vha2');
 
-  writeVhaFileToDisk(finalObject, pathToTheFile, () => {
+  writeVhaFileToDisk(finalObject, pathToTheFile, (err) => {
+
+    if (err) {
+      GLOBALS.angularApp.sender.send('show-msg-dialog', systemMessages.error, systemMessages.saveError, pathToTheFile);
+      return;
+    }
 
     GLOBALS.currentlyOpenVhaFile = pathToTheFile;
 
@@ -458,7 +480,11 @@ ipcMain.on('load-this-vha-file', (event, pathToVhaFile: string, finalObjectToSav
 
   if (finalObjectToSave !== null) {
 
-    writeVhaFileToDisk(finalObjectToSave, GLOBALS.currentlyOpenVhaFile, () => {
+    writeVhaFileToDisk(finalObjectToSave, GLOBALS.currentlyOpenVhaFile, (err) => {
+      if (err) {
+        GLOBALS.angularApp.sender.send('show-msg-dialog', systemMessages.error, systemMessages.saveError, GLOBALS.currentlyOpenVhaFile);
+        return; // do not open another hub over an unsaved one
+      }
       console.log('.vha2 file saved before opening another');
       openThisDamnFile(pathToVhaFile);
     });
