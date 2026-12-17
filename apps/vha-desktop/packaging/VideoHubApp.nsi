@@ -99,13 +99,15 @@ Section "${APP_NAME}" SecMain
     SetOutPath "$INSTDIR"
 
     ; Payload: exe + sidecars core resolves beside the exe
-    ; (ffmpeg/ffprobe) and ONNX Runtime DLLs. Fails the build
-    ; loudly if build-payload.ps1 has not been run.
+    ; (ffmpeg/ffprobe) and every runtime DLL - ONNX Runtime for the
+    ; face models and libtorch for the transcription engine. Windows
+    ; resolves them from the exe folder, so one wildcard keeps the
+    ; installer in sync with whatever build-payload.ps1 copied.
+    ; Fails the build loudly if build-payload.ps1 has not been run.
     File "${PAYLOAD_DIR}\vha-desktop.exe"
     File "${PAYLOAD_DIR}\ffmpeg.exe"
     File "${PAYLOAD_DIR}\ffprobe.exe"
-    File "${PAYLOAD_DIR}\onnxruntime.dll"
-    File "${PAYLOAD_DIR}\onnxruntime_providers_shared.dll"
+    File "${PAYLOAD_DIR}\*.dll"
 
     CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL "" "${APP_NAME}"
 

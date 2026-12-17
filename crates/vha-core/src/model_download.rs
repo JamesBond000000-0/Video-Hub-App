@@ -1,9 +1,10 @@
-//! One-click face model downloads: fetch the selected pack's files
-//! from their official sources (InsightFace GitHub releases for the
-//! buffalo packs, Hugging Face for LVFace-T) into the face-models
-//! folder, with progress events and cancellation. The models are never
-//! bundled with the app; this only automates the manual placement the
-//! README describes, at the user's explicit click.
+//! One-click face and speech model downloads: fetch the selected
+//! pack's files from their official sources (InsightFace GitHub
+//! releases for the buffalo packs, Hugging Face for LVFace-T and the
+//! Cohere Transcribe 2 Nano speech model) into their model folders,
+//! with progress events and cancellation. The models are never bundled
+//! with the app; this only automates the manual placement the README
+//! describes, at the user's explicit click.
 
 use std::{
   fs,
@@ -18,7 +19,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::EventSink;
+use crate::{EventSink, state::VhaState};
 
 pub const BUFFALO_L_URL: &str =
   "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip";
@@ -353,6 +354,134 @@ pub fn run_download(
   Ok(())
 }
 
+/// Folder name of the speech model under `asr-models/`.
+const ASR_MODEL_NAME: &str = "cohere-transcribe-2.0-nano";
+/// Pack label reported in progress events for the speech model.
+const ASR_PACK_LABEL: &str = "asr";
+
+/// The speech model files and their download URLs. The model is
+/// Apache-2.0 licensed and is never bundled with the app: it is fetched
+/// from Hugging Face only when the user asks for it.
+static ASR_MODEL_FILES: [(&str, &str); 4] = [
+  (
+    "config.json",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/config.json",
+  ),
+  (
+    "processor_config.json",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/processor_config.json",
+  ),
+  (
+    "tokenizer.json",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/tokenizer.json",
+  ),
+  (
+    "model.safetensors",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/model.safetensors",
+  ),
+];
+
+/// File name / URL pairs for the speech model, in download order.
+pub fn asr_model_files() -> &'static [(&'static str, &'static str)] {
+  &ASR_MODEL_FILES
+}
+
+/// Resolve the speech model folder under an explicit user data
+/// directory: the portable executable directory when the build set
+/// one, else the app settings directory `<config>/video-hub-app-2`
+/// (the same base `VhaState` uses for settings.json).
+fn asr_model_dir_with(
+  portable: Option<PathBuf>,
+  config: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+  let base = match portable {
+    Some(dir) => dir,
+    None => config
+      .ok_or_else(|| "Cannot determine the operating system configuration directory".to_string())?
+      .join("video-hub-app-2"),
+  };
+  Ok(base.join("asr-models").join(ASR_MODEL_NAME))
+}
+
+/// Where the speech model files live:
+/// `<userData>/asr-models/cohere-transcribe-2.0-nano/`, with `userData`
+/// being `PORTABLE_EXECUTABLE_DIR` in a portable build and otherwise the
+/// app settings directory.
+pub fn asr_model_dir() -> Result<PathBuf, String> {
+  asr_model_dir_with(
+    std::env::var_os("PORTABLE_EXECUTABLE_DIR").map(PathBuf::from),
+    dirs::config_dir(),
+  )
+}
+
+/// A file counts as already downloaded when it is a non-empty regular
+/// file: empty leftovers from an interrupted write are fetched again.
+fn asr_file_ready(path: &Path) -> bool {
+  fs::metadata(path)
+    .map(|meta| meta.is_file() && meta.len() > 0)
+    .unwrap_or(false)
+}
+
+/// Fetch every speech model file into `dir`, skipping files that are
+/// already present, then verify all of them exist. Emits the same
+/// `face-download-progress` payloads as the face packs, under the
+/// "asr" pack label.
+fn download_asr_files(sink: &dyn EventSink, dir: &Path, cancel: &AtomicBool) -> Result<(), String> {
+  fs::create_dir_all(dir).map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
+  for &(name, url) in ASR_MODEL_FILES.iter() {
+    if cancel.load(Ordering::Relaxed) {
+      return Err("cancelled".to_string());
+    }
+    let dest = dir.join(name);
+    if asr_file_ready(&dest) {
+      continue;
+    }
+    download_file(sink, ASR_PACK_LABEL, url, &dest, cancel, None)?;
+  }
+  for &(name, _) in ASR_MODEL_FILES.iter() {
+    if !asr_file_ready(&dir.join(name)) {
+      return Err(format!(
+        "Download finished but {name} is missing from {}",
+        dir.display()
+      ));
+    }
+  }
+  emit_progress(sink, progress_payload(ASR_PACK_LABEL, "done", 0, 0, ""));
+  Ok(())
+}
+
+/// Download the speech model into `asr_model_dir()`, skipping files
+/// already present and emitting `face-download-progress` events (pack
+/// "asr"). Shares the single-flight model-download slot with the face
+/// packs, so a second request while one runs is ignored. Designed to
+/// run on a background thread; pair with the VhaState begin/finish
+/// bookkeeping done here.
+pub fn download_asr_model(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+  let Some(cancel) = state.begin_model_download() else {
+    return Ok(());
+  };
+  let result =
+    asr_model_dir().and_then(|dir| download_asr_files(sink.as_ref(), &dir, &cancel));
+  state.finish_model_download();
+  if let Err(error) = &result {
+    let stage = if error == "cancelled" { "cancelled" } else { "error" };
+    emit_progress(
+      sink.as_ref(),
+      progress_payload(
+        ASR_PACK_LABEL,
+        stage,
+        0,
+        0,
+        if stage == "error" { error } else { "" },
+      ),
+    );
+  }
+  result
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -434,6 +563,93 @@ mod tests {
     assert!(is_downloadable_pack("lvface"));
     assert!(!is_downloadable_pack("buffalo_l"));
     assert!(!is_downloadable_pack(""));
+  }
+
+  #[test]
+  fn asr_model_dir_resolves_portable_and_settings_roots() {
+    let portable = std::env::temp_dir().join("vha-asr-portable");
+    let config = std::env::temp_dir().join("vha-asr-config");
+    let model = Path::new("asr-models").join("cohere-transcribe-2.0-nano");
+    assert_eq!(
+      asr_model_dir_with(Some(portable.clone()), Some(config.clone())).expect("portable"),
+      portable.join(&model)
+    );
+    assert_eq!(
+      asr_model_dir_with(None, Some(config.clone())).expect("settings dir"),
+      config.join("video-hub-app-2").join(&model)
+    );
+    assert!(asr_model_dir_with(None, None).is_err());
+  }
+
+  #[test]
+  fn asr_model_files_lists_hugging_face_urls() {
+    let files = asr_model_files();
+    assert_eq!(
+      files.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+      vec![
+        "config.json",
+        "processor_config.json",
+        "tokenizer.json",
+        "model.safetensors"
+      ]
+    );
+    for (name, url) in files {
+      assert!(
+        url.starts_with("https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/"),
+        "{url} should point at the Cohere Transcribe repository"
+      );
+      assert!(url.ends_with(&format!("/{name}")), "{url} should end with {name}");
+    }
+  }
+
+  #[test]
+  fn asr_file_ready_requires_a_non_empty_regular_file() {
+    let root = std::env::temp_dir().join(format!("vha-asr-ready-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create test dir");
+    let path = root.join("config.json");
+    assert!(!asr_file_ready(&path), "missing file is not ready");
+    fs::write(&path, b"").expect("write empty file");
+    assert!(!asr_file_ready(&path), "empty file is not ready");
+    fs::write(&path, b"{}").expect("write file");
+    assert!(asr_file_ready(&path), "non-empty file is ready");
+    assert!(!asr_file_ready(&root), "a directory is not ready");
+    fs::remove_dir_all(root).expect("cleanup");
+  }
+
+  #[test]
+  fn asr_download_skips_files_already_present() {
+    let root = std::env::temp_dir().join(format!("vha-asr-skip-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create test dir");
+    for (name, _) in asr_model_files() {
+      fs::write(root.join(name), b"already here").expect("seed file");
+    }
+    let sink = CollectingSink::default();
+    download_asr_files(&sink, &root, &AtomicBool::new(false)).expect("skip everything");
+    let events = sink.events.lock().expect("sink lock");
+    assert_eq!(events.len(), 1, "no download events when every file exists");
+    assert_eq!(events[0].0, "face-download-progress");
+    assert_eq!(events[0].1[0]["stage"], json!("done"));
+    assert_eq!(events[0].1[0]["pack"], json!("asr"));
+    drop(events);
+    fs::remove_dir_all(root).expect("cleanup");
+  }
+
+  /// Real end-to-end download of the speech model from Hugging Face.
+  /// Ignored by default: needs network access and a large transfer.
+  /// Run with: cargo test download_asr_model_end_to_end -- --ignored
+  #[test]
+  #[ignore]
+  fn download_asr_model_end_to_end() {
+    let root = std::env::temp_dir().join(format!("vha-asr-dl-e2e-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let sink = CollectingSink::default();
+    download_asr_files(&sink, &root, &AtomicBool::new(false)).expect("download");
+    for (name, _) in asr_model_files() {
+      assert!(asr_file_ready(&root.join(name)), "{name} should be downloaded");
+    }
+    fs::remove_dir_all(root).expect("cleanup");
   }
 
   #[test]

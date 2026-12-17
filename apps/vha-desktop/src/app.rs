@@ -26,6 +26,9 @@ use crate::close_state::{
     record_hub_opened, run_close_save, save_hub_object, save_settings_edit,
 };
 use crate::sink::EventReceiverSlot;
+use crate::smart_bins::{
+    FilterSnapshot, RangeEnabled, RangeSnapshot, SmartBinsFile, load_smart_bins,
+};
 use crate::tags::{TagMutation, TagSort};
 
 /// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
@@ -61,6 +64,16 @@ fn arg_text(args: &[Value], index: usize) -> String {
         Some(Value::String(text)) => text.clone(),
         Some(other) => other.to_string(),
         None => String::new(),
+    }
+}
+
+/// Unsigned integer form of `args[index]` (numbers and numeric
+/// strings), 0 when missing or not a number.
+fn arg_u64(args: &[Value], index: usize) -> u64 {
+    match args.get(index) {
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0),
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -148,12 +161,85 @@ fn toggle_settings_transition(
     }
 }
 
+/// Next value of the `showMoreInfo` shortcut toggle: the inverse of
+/// the current `buttonSettings.showMoreInfo.toggled` (default true,
+/// the same default as the Full-view title gate read in the App body).
+fn show_more_info_next(settings: &Value) -> bool {
+    !crate::settings::get_tag_toggle(settings, "showMoreInfo", true)
+}
+
+/// Next toggle values for the `toggleMinimalMode` shortcut, the
+/// composite Angular applies: flip `hideTop`, `hideSidebar`, the
+/// ribbon visibility and `showMoreInfo`, and force the tag tray
+/// off. `hideRibbon` is the shell's buttonSettings stand-in for
+/// Angular `appState.menuHidden` (the same "hide the toolbar row"
+/// meaning, kept on the uniform toggle write path). Every read uses
+/// the same defaults as the App body, so absent keys start from the
+/// visible/normal state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MinimalModeNext {
+    hide_top: bool,
+    hide_sidebar: bool,
+    hide_ribbon: bool,
+    show_more_info: bool,
+    show_tag_tray: bool,
+}
+
+fn minimal_mode_transition(settings: &Value) -> MinimalModeNext {
+    MinimalModeNext {
+        hide_top: !crate::settings::get_tag_toggle(settings, "hideTop", false),
+        hide_sidebar: !crate::settings::get_tag_toggle(settings, "hideSidebar", false),
+        hide_ribbon: !crate::settings::get_tag_toggle(settings, "hideRibbon", false),
+        show_more_info: show_more_info_next(settings),
+        show_tag_tray: false,
+    }
+}
+
+/// Persist a list of `buttonSettings.<key>.toggled` values in ONE
+/// guarded settings edit and mirror the merged settings into the
+/// Signal on success. A failed save keeps the old values and is a
+/// status note only (the same contract as the other App-side
+/// toggles). `save_settings_edit` skips the write when nothing
+/// changed, so idempotent requests (e.g. focusOnFile's "enable if
+/// off") cost no save.
+fn persist_toggle_edits(
+    snapshot: &Arc<Mutex<CloseSnapshot>>,
+    settings_file: &std::path::Path,
+    mut settings: Signal<Value>,
+    mut status_note: Signal<String>,
+    failure_note: &str,
+    edits: &[(&str, bool)],
+) {
+    match save_settings_edit(snapshot, settings_file, |s| {
+        for (key, next) in edits {
+            crate::settings::set_tag_toggle_value(s, key, *next);
+        }
+    }) {
+        Ok(merged) => {
+            if *settings.read() != merged {
+                settings.set(merged);
+            }
+        }
+        Err(error) => status_note.set(format!("{failure_note}: {error}")),
+    }
+}
+
 /// Whether a keydown is a pure modifier press (Control/Meta/Shift/
 /// Alt alone, no other key). An armed shortcut capture must NOT be
 /// consumed by one — the modifier press that belongs to the real
 /// capture chord is still coming.
 fn is_pure_modifier_key(key: &Key) -> bool {
     matches!(key, Key::Control | Key::Meta | Key::Shift | Key::Alt)
+}
+
+/// Time-nanos seed for Random-sort reseeding: used for the initial
+/// `sort_shuffle_seed` and on every `shuffleGalleryNow` press (the
+/// toolbar select in home.rs uses its own equivalent).
+fn shuffle_seed_from_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
 }
 
 /// Env-gated root-dispatcher trace (fix wave, P2 investigation):
@@ -213,6 +299,11 @@ fn handle_event(
     mut face_faces_person: Signal<String>,
     mut face_download: Signal<Value>,
     mut face_index_version: Signal<u64>,
+    mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
+    mut transcript_version: Signal<u64>,
+    mut transcript_index: Signal<std::collections::HashMap<String, String>>,
+    mut transcript_tokens: Signal<Vec<String>>,
+    mut asr_download: Signal<Value>,
     mut photo_viewer_open: Signal<Option<usize>>,
     mut folder_union: Signal<Vec<String>>,
     mut folder_intersection: Signal<Vec<String>>,
@@ -229,6 +320,7 @@ fn handle_event(
     mut star_range: Signal<crate::query::RangeState>,
     mut connected_sources: Signal<std::collections::HashSet<i64>>,
     mut folder_path: Signal<String>,
+    mut screenshots_deleted: Signal<Option<u64>>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -306,6 +398,12 @@ fn handle_event(
                 Some(hub) => connected_source_set(hub),
                 None => std::collections::HashSet::new(),
             };
+            // Transcript search index for the incoming hub, computed
+            // before the hub value moves into its Signal. `None` means
+            // no hub object at all (empty index).
+            let transcript_index_result = hub_value
+                .as_ref()
+                .map(|hub| crate::home::transcript_index_for(&path, hub));
             hub_object.set(hub_value);
             if !path.is_empty() {
                 hub_path.set(path.clone());
@@ -375,6 +473,21 @@ fn handle_event(
             file_intersection.set(Vec::new());
             file_exclusion.set(Vec::new());
             notes_tokens.set(Vec::new());
+            // Transcript state is hub-scoped too: the filter tokens clear
+            // and the search index rebuilds from the new hub's sidecars.
+            // A failed index load leaves an empty index and says so in the
+            // status note (replacing the "hub opened" line on purpose).
+            transcript_tokens.set(Vec::new());
+            match transcript_index_result {
+                Some(Ok(index)) => transcript_index.set(index),
+                Some(Err(error)) => {
+                    transcript_index.set(std::collections::HashMap::new());
+                    status_note.set(format!(
+                        "文字起こしインデックスを読み込めませんでした: {error}"
+                    ));
+                }
+                None => transcript_index.set(std::collections::HashMap::new()),
+            }
             duration_range.set(new_ranges[0]);
             size_range.set(new_ranges[1]);
             times_played_range.set(new_ranges[2]);
@@ -387,12 +500,22 @@ fn handle_event(
             // hub's photos (Task 2 render validation is the second
             // belt; this clear is the first).
             photo_viewer_open.set(None);
+            // A running transcription belongs to the previous hub:
+            // the worker stops on the generation change, and its
+            // progress row must not survive the switch.
+            transcription_progress.set(None);
             // Folder navigation path is hub-scoped too (Slice 8):
             // a stale prefix from the previous hub would filter the
             // new grid to an empty folder view. Cleared here on
             // every hub open/create; also cleared when showFolders
             // toggles off (home.rs toolbar handler).
             folder_path.set(String::new());
+            // The thumbnail-cleanup count is hub-scoped too: it
+            // reports deletions of the previous hub's generated
+            // media, so a newly opened hub starts without a stale
+            // number (the notice's screen lifetime is handled by the
+            // App effect that clears it when Statistics is left).
+            screenshots_deleted.set(None);
             // Bump the payload version so any mounted Persons view
             // resets its two-click arms against the cleared index.
             let mut version = face_index_version.write();
@@ -408,6 +531,15 @@ fn handle_event(
         "please-fix-hub-name" => {
             importing.set(false);
             status_note.set("hub already exists: please choose a different name".to_string());
+        }
+        // Core emits this (no args) when a hub open failed and it
+        // already showed the error dialog (open_hub_with_feedback_path
+        // sends show-msg-dialog right before this). The shell only
+        // follows the wizard fallback so the user can create or pick
+        // another hub; an extra dialog here would stack a second one
+        // on top of core's.
+        "please-open-wizard" => {
+            screen.set(Screen::Wizard);
         }
         // Fires once per connected source right after
         // `final-object-returning` on hub open. No UI action this
@@ -501,7 +633,60 @@ fn handle_event(
         }
         // args: [progress]
         "face-download-progress" => {
-            face_download.set(args.into_iter().next().unwrap_or(Value::Null));
+            let payload = args.into_iter().next().unwrap_or(Value::Null);
+            // Face packs and the speech model share this channel; the
+            // speech model's "asr" pack feeds the transcription section.
+            if crate::settings::is_asr_download(&payload) {
+                asr_download.set(payload);
+            } else {
+                face_download.set(payload);
+            }
+        }
+        // args: [done, total, fileName]; the item at `done` is starting.
+        "transcription-progress" => {
+            transcription_progress.set(Some(crate::home::TranscriptionProgress {
+                done: arg_u64(&args, 0),
+                total: arg_u64(&args, 1),
+                file_name: arg_text(&args, 2),
+            }));
+        }
+        // args: [hash]; one queued video finished and its sidecar is
+        // saved. Bumping the version reloads the details-pane viewer,
+        // and the hash's search-index entry refreshes so the transcript
+        // filter and Magic search see the new text without a reopen.
+        "transcription-done" => {
+            {
+                let mut version = transcript_version.write();
+                *version += 1;
+            }
+            let hash = arg_text(&args, 0);
+            if !hash.is_empty() {
+                let hub_now = hub_object.read().clone();
+                if let Some(hub) = hub_now {
+                    let hub_path_now = hub_path.read().clone();
+                    let mut index = transcript_index.write();
+                    crate::home::refresh_transcript_index(&mut index, &hub_path_now, &hub, &hash);
+                }
+            }
+            let progress = transcription_progress.read().clone();
+            let next = crate::home::transcription_item_finished(&progress);
+            if next.is_none() && progress.is_some() {
+                status_note.set("文字起こしが完了しました".to_string());
+            }
+            transcription_progress.set(next);
+        }
+        // args: [hash, message]; the queue continues with the next
+        // video, so only the row/status are updated.
+        "transcription-error" => {
+            let hash = arg_text(&args, 0);
+            let message = arg_text(&args, 1);
+            status_note.set(if hash.is_empty() {
+                format!("文字起こしに失敗しました: {message}")
+            } else {
+                format!("文字起こしに失敗しました ({hash}): {message}")
+            });
+            let progress = transcription_progress.read().clone();
+            transcription_progress.set(crate::home::transcription_item_finished(&progress));
         }
         // Core notifies a completed scan (face_infer worker) with no
         // args; re-request the index through the sink like Angular's
@@ -702,6 +887,20 @@ fn handle_event(
             *epoch += 1;
             status_note.set("thumbnail replaced".to_string());
         }
+        // args: [count]. Core's old-thumbnail sweep
+        // (`clean_old_thumbnails`) emits how many generated media
+        // files it deleted because their hash is no longer in the
+        // hub. Statistics shows it as a notice; the value is kept
+        // until the user has seen it (the App-side screen effect
+        // clears it when Statistics is left) or the hub changes,
+        // because the sweep runs in the background and may finish on
+        // another screen - clearing immediately would hide the
+        // number before anyone reads it.
+        "number-of-screenshots-deleted" => {
+            if let Some(count) = args.first().and_then(Value::as_u64) {
+                screenshots_deleted.set(Some(count));
+            }
+        }
         other => {
             eprintln!("vha-desktop: unhandled event channel '{other}' (dropped)");
         }
@@ -768,6 +967,115 @@ fn initial_show_folders(settings: &Value) -> bool {
     crate::settings::get_tag_toggle(settings, "showFolders", false)
 }
 
+/// JSON-safe stored range bound: serde_json writes non-finite floats
+/// as `null`, which no longer loads back as a number, so a smart bin
+/// clamps the open-ended `±∞` pipe-field bounds to the largest finite
+/// f64 on save.
+fn clamp_range_bound(value: f64) -> f64 {
+    if value.is_nan() {
+        0.0
+    } else {
+        value.clamp(f64::MIN, f64::MAX)
+    }
+}
+
+/// Stored form of one range filter (`RangeState` -> `RangeSnapshot`),
+/// clamped so the JSON round trip survives (see
+/// [`clamp_range_bound`]).
+fn range_snapshot(range: crate::query::RangeState) -> RangeSnapshot {
+    RangeSnapshot {
+        left: clamp_range_bound(range.left),
+        right: clamp_range_bound(range.right),
+    }
+}
+
+/// In-memory form of one stored range: the clamped maximum maps back
+/// to `∞` (and the minimum to `-∞`), so an open-ended saved range
+/// stays open-ended. A NaN bound (only possible from a hand-built
+/// snapshot) reads as 0.
+fn range_state(snapshot: RangeSnapshot) -> crate::query::RangeState {
+    fn restore(value: f64) -> f64 {
+        if value == f64::MAX {
+            f64::INFINITY
+        } else if value == f64::MIN {
+            f64::NEG_INFINITY
+        } else if value.is_nan() {
+            0.0
+        } else {
+            value
+        }
+    }
+    crate::query::RangeState {
+        left: restore(snapshot.left),
+        right: restore(snapshot.right),
+    }
+}
+
+/// Setting string of a duplicate mode for a smart bin (the panel always
+/// has one of the three modes selected, so `""` is never produced).
+fn dup_mode_setting(mode: crate::query::DupMode) -> &'static str {
+    match mode {
+        crate::query::DupMode::Length => "length",
+        crate::query::DupMode::Size => "size",
+        crate::query::DupMode::Hash => "hash",
+    }
+}
+
+/// Duplicate mode from a stored smart bin string; empty or unknown
+/// values fall back to the length mode (the panel default).
+fn dup_mode_from_setting(value: &str) -> crate::query::DupMode {
+    match value {
+        "size" => crate::query::DupMode::Size,
+        "hash" => crate::query::DupMode::Hash,
+        _ => crate::query::DupMode::Length,
+    }
+}
+
+/// The `buttonSettings` toggles a smart bin restores, as `(key, value)`
+/// pairs for one guarded settings edit: the two only-views plus the six
+/// range filters.
+fn smart_bin_settings_toggles(filter: &FilterSnapshot) -> [(&'static str, bool); 8] {
+    [
+        ("showOnlyFavorites", filter.show_only_favorites),
+        ("showOnlyPlaylist", filter.show_only_playlist),
+        ("durationFilter", filter.range_enabled.duration),
+        ("sizeFilter", filter.range_enabled.size),
+        ("timesPlayedFilter", filter.range_enabled.times_played),
+        ("yearFilter", filter.range_enabled.year),
+        ("resolutionFilter", filter.range_enabled.resolution),
+        ("starFilter", filter.range_enabled.star),
+    ]
+}
+
+/// Start a transcription run and mirror it in the header: the progress
+/// row appears as soon as the job is queued (the `transcription-*`
+/// events update it later), or the status note carries the failure.
+fn start_transcription_run(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    engine: &Arc<Mutex<vha_core::transcription::TranscriptionEngine>>,
+    model_dir: &std::path::Path,
+    language: &str,
+    paths: Vec<(String, std::path::PathBuf)>,
+    progress: &mut Signal<Option<crate::home::TranscriptionProgress>>,
+    status: &mut Signal<String>,
+) {
+    let total = paths.len() as u64;
+    match vha_core::transcription::start_transcription_job(
+        state, sink, engine, model_dir, language, paths,
+    ) {
+        Ok(()) => {
+            status.set("文字起こしを開始しました".to_string());
+            progress.set(Some(crate::home::TranscriptionProgress {
+                done: 0,
+                total,
+                file_name: String::new(),
+            }));
+        }
+        Err(error) => status.set(format!("文字起こしを開始できません: {error}")),
+    }
+}
+
 /// Connected input-source numbers of a hub object for the
 /// hide-offline stage: core `hub::connected_sources` returns
 /// `(index: u64, path: String)` for each `inputDirs` entry whose
@@ -780,6 +1088,31 @@ fn connected_source_set(hub: &Value) -> std::collections::HashSet<i64> {
         .into_iter()
         .map(|(index, _path)| index as i64)
         .collect()
+}
+
+/// Where an open request seeks in the media.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OpenSeek {
+    /// The clicked thumbnail position (time derived from thumb/screens).
+    Thumb(Option<usize>),
+    /// An exact time in seconds (transcript timestamp click).
+    Seconds(f64),
+}
+
+/// Seconds an open seeks to: the thumbnail position derives the time
+/// exactly as before; an explicit timestamp passes through with
+/// negative/non-finite values clamped to 0.
+fn seek_seconds_for_open(seek: OpenSeek, duration: f64, screens: u64) -> f64 {
+    match seek {
+        OpenSeek::Thumb(thumb) => crate::home::seek_time_for_thumb(duration, screens, thumb),
+        OpenSeek::Seconds(seconds) => {
+            if seconds.is_finite() && seconds > 0.0 {
+                seconds
+            } else {
+                0.0
+            }
+        }
+    }
 }
 
 /// Args string for a preferred-player hub launch (Slice 12):
@@ -898,7 +1231,7 @@ pub(crate) fn launch_media_path(
 #[allow(clippy::too_many_arguments)]
 fn open_hub_item(
     image_index: usize,
-    thumb: Option<usize>,
+    seek: OpenSeek,
     mut hub_object: Signal<Option<Value>>,
     hub_path: Signal<String>,
     settings: Signal<Value>,
@@ -984,9 +1317,11 @@ fn open_hub_item(
     let settings_now = settings.read().clone();
     let preferred = preferred_video_player(&settings_now);
     let template = video_player_args_template(&settings_now);
-    let t_secs = crate::home::seek_time_for_thumb(item.duration, item.screens, thumb);
-    let open_at_timestamp =
-        crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
+    let t_secs = seek_seconds_for_open(seek, item.duration, item.screens);
+    // A transcript timestamp always seeks; the thumbnail path keeps
+    // the openAtTimestamp toggle gate.
+    let open_at_timestamp = matches!(seek, OpenSeek::Seconds(_))
+        || crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
     let player_args = preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
     let full_path_string = full_path.to_string_lossy().to_string();
     if let Err(error) = launch_media_path(&settings_now, &full_path_string, &player_args) {
@@ -999,20 +1334,34 @@ fn open_hub_item(
     }
 }
 
-/// `playlists.json` path beside `settings.json`: resolve the settings
-/// directory exactly like `VhaState::new` (portable env var first, else
-/// the OS config dir under `video-hub-app-2`). Shared by the startup
-/// load below and the save path in `home.rs`, so both always hit the
-/// same file.
+/// The settings directory `VhaState` resolved: the portable override
+/// first, else the OS config dir under `video-hub-app-2`.
+fn settings_directory() -> Result<std::path::PathBuf, String> {
+    if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
+        return Ok(std::path::PathBuf::from(portable));
+    }
+    dirs::config_dir()
+        .map(|directory| directory.join("video-hub-app-2"))
+        .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())
+}
+
+/// `playlists.json` path beside `settings.json` (the same directory
+/// resolution as `VhaState::new`). Shared by the startup load below and
+/// the save path in `home.rs`, so both always hit the same file.
 pub(crate) fn playlists_config_path() -> Result<std::path::PathBuf, String> {
-    let directory = if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
-        std::path::PathBuf::from(portable)
-    } else {
-        dirs::config_dir()
-            .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())?
-            .join("video-hub-app-2")
-    };
-    Ok(crate::playlists::playlists_path(&directory))
+    Ok(crate::playlists::playlists_path(&settings_directory()?))
+}
+
+/// `smart_bins.json` path beside `settings.json` (same directory
+/// resolution as the playlists store).
+pub(crate) fn smart_bins_config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::smart_bins::smart_bins_path(&settings_directory()?))
+}
+
+/// `bins.json` path beside `settings.json` (same directory
+/// resolution as the playlists store).
+pub(crate) fn bins_config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::bins::bins_path(&settings_directory()?))
 }
 
 /// Play a whole playlist: collect the video paths that still exist
@@ -1130,6 +1479,34 @@ pub fn App() -> Element {
     // playlist shown in its detail view (None = the playlist list).
     let playlist_panel_open = use_signal(|| false);
     let open_playlist = use_signal(|| None::<String>);
+    // Startup smart-bins load (once): `smart_bins.json` beside
+    // `settings.json`, same failure contract as the playlists load
+    // (default kept + load-failed flag blocks every later save so a
+    // malformed file is never overwritten; the panel shows the error).
+    let initial_smart_bins = use_hook(|| match smart_bins_config_path() {
+        Ok(path) => match load_smart_bins(&path) {
+            Ok(file) => (file, false),
+            Err(_) => (SmartBinsFile::default(), true),
+        },
+        Err(_) => (SmartBinsFile::default(), true),
+    });
+    let smart_bins = use_signal(|| initial_smart_bins.0.clone());
+    let smart_bins_load_failed = use_signal(|| initial_smart_bins.1);
+    // Smart Bins panel visibility (toggled in home.rs).
+    let smart_bins_panel_open = use_signal(|| false);
+    // Startup bins load (once): `bins.json` beside `settings.json`,
+    // same failure contract as the playlists load (default kept +
+    // load-failed flag blocks every later save so a malformed file
+    // is never overwritten; the panel shows the error).
+    let initial_bins = use_hook(|| match bins_config_path() {
+        Ok(path) => match crate::bins::load_bins(&path) {
+            Ok(file) => (file, false),
+            Err(_) => (crate::bins::BinsFile::default(), true),
+        },
+        Err(_) => (crate::bins::BinsFile::default(), true),
+    });
+    let bins = use_signal(|| initial_bins.0.clone());
+    let bins_load_failed = use_signal(|| initial_bins.1);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -1210,12 +1587,7 @@ pub fn App() -> Element {
         ));
     let sort_mode = use_signal(|| initial_sort);
     let last_sort_persisted = use_signal(|| initial_sort);
-    let sort_shuffle_seed = use_signal(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-    });
+    let sort_shuffle_seed = use_signal(shuffle_seed_from_time);
     let folder_union = use_signal(Vec::<String>::new);
     let folder_intersection = use_signal(Vec::<String>::new);
     let folder_exclusion = use_signal(Vec::<String>::new);
@@ -1236,6 +1608,13 @@ pub fn App() -> Element {
     let fuzzy_query = use_signal(String::new);
     let starts_with_query = use_signal(String::new);
     let regex_error = use_signal(|| false);
+    // Duplicates panel (Task 3): the toolbar panel's visibility and the
+    // grouping mode it shows. The mode is App-owned so a Smart Bin
+    // captures/restores it with the rest of the filter state; it is a
+    // display mode for the panel, independent of the duplicate filter
+    // checkboxes above.
+    let duplicate_panel_open = use_signal(|| false);
+    let duplicate_mode = use_signal(|| crate::query::DupMode::Length);
     // Photo viewer state (Phase 3 Slice 5, Task 1): Some(position
     // into `home::photo_indices` over the current hub) while the
     // viewer is open. Set only by `open_hub_item`'s photo branch;
@@ -1253,12 +1632,43 @@ pub fn App() -> Element {
     let show_folders = use_signal(|| initial_show);
     let last_show_folders_persisted = use_signal(|| initial_show);
     let folder_path = use_signal(String::new);
+    // Last thumbnail-cleanup count from core (None = no notice).
+    // Hub-scoped like `folder_path`: shown on Statistics, kept until
+    // the screen is left after a visit (the effect below), and reset
+    // on hub open (handle_event's final-object-returning arm).
+    let screenshots_deleted = use_signal(|| None::<u64>);
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
     let face_download = use_signal(|| Value::Null);
     // Bumped on every face-index-returning receipt (and hub open);
     // PersonsView keys its two-click-arm resets off this version.
     let face_index_version = use_signal(|| 0u64);
+    // Transcription Signals (Task 5): the running job's progress row
+    // (None = no job), the viewer reload counter bumped by every saved
+    // transcript, and the speech-model download payload (routed from
+    // `face-download-progress` events whose pack is "asr").
+    let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
+    // True while the first-run speech model load runs on a background
+    // thread; the toolbar handler turns a second click into a note
+    // instead of a parallel load.
+    let transcription_loading = use_signal(|| false);
+    let transcript_version = use_signal(|| 0u64);
+    // Transcript search index + filter tokens (Task 6): the index maps
+    // hash -> lowercased full text for the open hub (rebuilt on hub open,
+    // refreshed per finished transcription), and the token set backs the
+    // Home transcript filter row (hub-scoped like the other token sets).
+    let transcript_index = use_signal(std::collections::HashMap::<String, String>::new);
+    let transcript_tokens = use_signal(Vec::<String>::new);
+    let asr_download = use_signal(|| Value::Null);
+    // Lazily loaded ASR engine shared by every transcription run:
+    // loading the weights is expensive, so the first run creates it and
+    // later runs reuse it (the worker serializes access through the
+    // inner mutex).
+    let transcription_engine = use_hook(|| {
+        Arc::new(Mutex::new(
+            None::<Arc<Mutex<vha_core::transcription::TranscriptionEngine>>>,
+        ))
+    });
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
     // Shortcut-dispatch state (Phase 3 Slice 6, Task 2), App-owned
     // so the root keydown dispatcher can write it from anywhere:
@@ -1271,6 +1681,15 @@ pub fn App() -> Element {
     let mut previous_screen = use_signal(|| None::<Screen>);
     let view_mode = use_signal(|| crate::home::ViewMode::Thumbnail);
     let search_query = use_signal(String::new);
+    // Tile-grid zoom (makeLarger/makeSmaller), App-owned so the root
+    // dispatcher can step it; Home threads it into the grid geometry.
+    // In-memory only, like Angular's imgs-per-row.
+    let tile_width = use_signal(|| crate::home::TILE_W);
+    // One-shot focus request for the Home search inputs
+    // (focusOnFile/focusOnMagic): the named input takes focus once
+    // mounted, then Home clears it. A string id keeps the request
+    // shared across every TagFilterRow without new prop plumbing per row.
+    let focus_request = use_signal(|| None::<&'static str>);
     // `prefers-reduced-motion` (UI review HIGH): evaluated once at
     // startup through `document::eval` (desktop webview supports it,
     // third_party/dioxus-desktop/src/document.rs); autoplaying hover
@@ -1349,6 +1768,11 @@ pub fn App() -> Element {
                         face_faces_person,
                         face_download,
                         face_index_version,
+                        transcription_progress,
+                        transcript_version,
+                        transcript_index,
+                        transcript_tokens,
+                        asr_download,
                         photo_viewer_open,
                         folder_union,
                         folder_intersection,
@@ -1365,6 +1789,7 @@ pub fn App() -> Element {
                         star_range,
                         connected_sources,
                         folder_path,
+                        screenshots_deleted,
                     );
                 }
             }
@@ -1569,6 +1994,28 @@ pub fn App() -> Element {
         }
     });
 
+    // Thumbnail-cleanup notice lifetime: the count can arrive on any
+    // screen (the sweep runs in the background), so it is kept until
+    // Statistics has been visited and left - the next visit starts
+    // clean instead of repeating a stale number. A hub switch clears
+    // it too (handle_event's final-object-returning arm). Not an
+    // auto-hide timer: a fixed delay would drop the notice while the
+    // user is not looking at the screen.
+    let screen_for_deleted_notice = screen;
+    let mut deleted_notice = screenshots_deleted;
+    let mut last_deleted_notice_screen = use_signal(|| *screen.read());
+    use_effect(move || {
+        let current = *screen_for_deleted_notice.read();
+        let previous = *last_deleted_notice_screen.read();
+        if previous == current {
+            return;
+        }
+        last_deleted_notice_screen.set(current);
+        if previous == Screen::Statistics {
+            deleted_notice.set(None);
+        }
+    });
+
     // --- Production close paths (Task 7) ---
     //
     // One save-check for both exits: the fork veto handler runs
@@ -1720,7 +2167,7 @@ pub fn App() -> Element {
     let on_open_item = EventHandler::new(move |(image_index, thumb): (usize, Option<usize>)| {
         open_hub_item(
             image_index,
-            thumb,
+            OpenSeek::Thumb(thumb),
             hub_object,
             hub_path,
             settings,
@@ -1729,6 +2176,179 @@ pub fn App() -> Element {
             photo_viewer_open,
             &open_snapshot,
         );
+    });
+
+    // Open-at-time callback for the transcript viewer: same open path
+    // and play counter as the thumbnail open, seeking to the clicked
+    // segment's start regardless of the openAtTimestamp toggle.
+    let open_at_snapshot = snapshot.clone();
+    let on_open_at = EventHandler::new(move |(image_index, seconds): (usize, f64)| {
+        open_hub_item(
+            image_index,
+            OpenSeek::Seconds(seconds),
+            hub_object,
+            hub_path,
+            settings,
+            error_dialog,
+            status_note,
+            photo_viewer_open,
+            &open_at_snapshot,
+        );
+    });
+
+    // Transcription start (Home toolbar): the model, the enabled
+    // setting and the saved language are validated synchronously so
+    // every click ends in either a queued job or a clear status note
+    // (never a crash). The first run loads the model on a background
+    // thread (the status shows "読み込み中…") and starts the queue once
+    // it is ready; later runs reuse the cached engine.
+    let state_for_transcribe = state.clone();
+    let sink_for_transcribe = sink.clone();
+    let engine_for_transcribe = transcription_engine.clone();
+    let settings_for_transcribe = settings;
+    let mut loading_for_transcribe = transcription_loading;
+    let mut progress_for_transcribe = transcription_progress;
+    let mut status_for_transcribe = status_note;
+    let on_transcribe = EventHandler::new(move |paths: Vec<(String, std::path::PathBuf)>| {
+        if paths.is_empty() {
+            status_for_transcribe.set("文字起こし: 対象がありません".to_string());
+            return;
+        }
+        if *loading_for_transcribe.read() {
+            status_for_transcribe.set("文字起こし: モデルを読み込み中です…".to_string());
+            return;
+        }
+        if progress_for_transcribe.read().is_some() {
+            status_for_transcribe
+                .set("文字起こしは実行中です。完了するかキャンセルしてください。".to_string());
+            return;
+        }
+        if !crate::settings::transcription_enabled(&settings_for_transcribe.read()) {
+            status_for_transcribe.set(
+                "文字起こしは設定で無効です。設定画面の「文字起こし」を有効にしてください。"
+                    .to_string(),
+            );
+            return;
+        }
+        let model_dir = match vha_core::model_download::asr_model_dir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                status_for_transcribe
+                    .set(format!("文字起こし: モデルフォルダを特定できません: {error}"));
+                return;
+            }
+        };
+        let missing: Vec<&str> = vha_core::model_download::asr_model_files()
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| !model_dir.join(name).is_file())
+            .collect();
+        if !missing.is_empty() {
+            status_for_transcribe.set(format!(
+                "文字起こし: 音声認識モデルが未ダウンロードです（{}）。設定画面からダウンロードしてください。",
+                missing.join("、")
+            ));
+            return;
+        }
+        let language = crate::settings::transcription_language(&settings_for_transcribe.read());
+        let cached = match engine_for_transcribe.lock() {
+            Ok(cache) => cache.as_ref().cloned(),
+            Err(_) => {
+                status_for_transcribe
+                    .set("文字起こし: エンジン状態を利用できません".to_string());
+                return;
+            }
+        };
+        let Some(engine) = cached else {
+            // First run: load the weights off the UI thread and start
+            // the queued job from the async completion. The loading flag
+            // turns a second click into a note instead of a parallel load.
+            loading_for_transcribe.set(true);
+            status_for_transcribe.set("文字起こし: モデルを読み込み中…".to_string());
+            let generation = vha_core::transcription::transcribe_cancel_flag(&state_for_transcribe);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let model_dir_for_load = model_dir.clone();
+            std::thread::spawn(move || {
+                let result =
+                    vha_core::transcription::TranscriptionEngine::load(&model_dir_for_load);
+                let _ = tx.send(result);
+            });
+            let cache_for_load = engine_for_transcribe.clone();
+            let state_for_load = state_for_transcribe.clone();
+            let sink_for_load = sink_for_transcribe.clone();
+            let mut progress_for_load = progress_for_transcribe;
+            let mut status_for_load = status_for_transcribe;
+            spawn(async move {
+                let result = rx.await;
+                loading_for_transcribe.set(false);
+                let loaded = match result {
+                    Ok(Ok(loaded)) => loaded,
+                    Ok(Err(error)) => {
+                        status_for_load.set(format!("文字起こし: {error}"));
+                        return;
+                    }
+                    Err(_) => {
+                        status_for_load
+                            .set("文字起こし: モデルの読み込み結果を受け取れませんでした"
+                                .to_string());
+                        return;
+                    }
+                };
+                let engine = match cache_for_load.lock() {
+                    Ok(mut cache) => {
+                        let engine = Arc::new(Mutex::new(loaded));
+                        *cache = Some(engine.clone());
+                        engine
+                    }
+                    Err(_) => {
+                        status_for_load
+                            .set("文字起こし: エンジン状態を利用できません".to_string());
+                        return;
+                    }
+                };
+                // A hub switch or cancel during the load invalidates the
+                // queued paths: drop the run instead of transcribing them
+                // into the new hub.
+                if !state_for_load.background_work_is_current(generation) {
+                    status_for_load
+                        .set("文字起こし: 読み込み中に対象が変わったため中止しました".to_string());
+                    return;
+                }
+                start_transcription_run(
+                    &state_for_load,
+                    &sink_for_load,
+                    &engine,
+                    &model_dir,
+                    &language,
+                    paths,
+                    &mut progress_for_load,
+                    &mut status_for_load,
+                );
+            });
+            return;
+        };
+        start_transcription_run(
+            &state_for_transcribe,
+            &sink_for_transcribe,
+            &engine,
+            &model_dir,
+            &language,
+            paths,
+            &mut progress_for_transcribe,
+            &mut status_for_transcribe,
+        );
+    });
+
+    // Transcription cancel (App progress row, same pattern as the
+    // import cancel): invalidate the worker's background generation so
+    // it stops at the next item boundary, and clear the row.
+    let state_for_transcribe_cancel = state.clone();
+    let mut progress_for_transcribe_cancel = transcription_progress;
+    let mut status_for_transcribe_cancel = status_note;
+    let on_transcribe_cancel = EventHandler::new(move |_: ()| {
+        state_for_transcribe_cancel.cancel_background_work();
+        progress_for_transcribe_cancel.set(None);
+        status_for_transcribe_cancel.set("文字起こしをキャンセルしました".to_string());
     });
 
     // Tag mutation callback (Phase 3 Slice 3, Task 2): clone the hub
@@ -1914,7 +2534,8 @@ pub fn App() -> Element {
             MetaMutation::SetStars { .. }
             | MetaMutation::SetYear { .. }
             | MetaMutation::SetNotes { .. }
-            | MetaMutation::SetDefaultScreen { .. } => {}
+            | MetaMutation::SetDefaultScreen { .. }
+            | MetaMutation::MergeDuplicates { .. } => {}
         }
         let Some(mut updated) = hub_for_meta_mutate.read().clone() else {
             return;
@@ -1935,6 +2556,21 @@ pub fn App() -> Element {
                 thumb_index,
             } => {
                 crate::home::set_default_screen(&mut updated, index, thumb_index);
+            }
+            // Duplicate consolidation (Task 3): the pure merge folds the
+            // other copies' tags/stars/play count/notes into the keeper;
+            // the common save below persists the hub once. The summary
+            // note is set before the save so a failure note overwrites it.
+            MetaMutation::MergeDuplicates { keeper, others } => {
+                let summary = crate::duplicates::merge_metadata(&mut updated, keeper, &others);
+                status_for_meta_mutate.set(if summary.merged == 0 {
+                    "統合できる重複がありませんでした".to_string()
+                } else {
+                    format!(
+                        "重複を統合しました: {}件（タグ{}件を追加）",
+                        summary.merged, summary.tags_added
+                    )
+                });
             }
             MetaMutation::Rename { .. } | MetaMutation::ReplaceThumbnail { .. } => {
                 return;
@@ -2016,6 +2652,98 @@ pub fn App() -> Element {
             }
             Err(error) => {
                 status_for_query_toggle.set(format!("filter setting not saved: {error}"));
+            }
+        }
+    });
+
+    // Smart Bin capture (Task 3): the panel's save button asks for the
+    // filter state at click time. A Callback (not a per-render snapshot)
+    // keeps the App body from subscribing to every filter Signal, so
+    // typing in a search box does not re-render the whole shell. Defined
+    // with the settings-toggle reads below, which it captures.
+
+    // Smart Bin apply (Task 3): restores every query-pipeline Signal
+    // exactly like the `clearAllFilters` arm, then writes the eight
+    // `buttonSettings` toggles the snapshot carries (the two
+    // only-views and the six range filters) through the guarded
+    // settings path. The in-memory restore stands regardless of a
+    // failed write (status note only), same as clear.
+    let snapshot_for_bin_apply = snapshot.clone();
+    let state_for_bin_apply = state.clone();
+    let mut settings_for_bin_apply = settings;
+    let mut status_for_bin_apply = status_note;
+    let mut search_for_bin_apply = search_query;
+    let mut person_for_bin_apply = face_person_filter;
+    let mut tag_union_for_bin_apply = tag_union;
+    let mut tag_intersection_for_bin_apply = tag_intersection;
+    let mut tag_exclusion_for_bin_apply = tag_exclusion;
+    let mut folder_union_for_bin_apply = folder_union;
+    let mut folder_intersection_for_bin_apply = folder_intersection;
+    let mut folder_exclusion_for_bin_apply = folder_exclusion;
+    let mut file_union_for_bin_apply = file_union;
+    let mut file_intersection_for_bin_apply = file_intersection;
+    let mut file_exclusion_for_bin_apply = file_exclusion;
+    let mut notes_for_bin_apply = notes_tokens;
+    let mut transcript_tokens_for_bin_apply = transcript_tokens;
+    let mut magic_for_bin_apply = magic_string;
+    let mut regex_for_bin_apply = regex_query;
+    let mut fuzzy_for_bin_apply = fuzzy_query;
+    let mut starts_with_for_bin_apply = starts_with_query;
+    let mut regex_error_for_bin_apply = regex_error;
+    let mut duration_range_for_bin_apply = duration_range;
+    let mut size_range_for_bin_apply = size_range;
+    let mut times_range_for_bin_apply = times_played_range;
+    let mut year_range_for_bin_apply = year_range;
+    let mut resolution_range_for_bin_apply = resolution_range;
+    let mut star_range_for_bin_apply = star_range;
+    let mut sort_mode_for_bin_apply = sort_mode;
+    let mut duplicate_mode_for_bin_apply = duplicate_mode;
+    let on_apply_smart_bin = EventHandler::new(move |filter: FilterSnapshot| {
+        let toggles = smart_bin_settings_toggles(&filter);
+        search_for_bin_apply.set(filter.search);
+        person_for_bin_apply.set(filter.person);
+        tag_union_for_bin_apply.set(filter.tag_union);
+        tag_intersection_for_bin_apply.set(filter.tag_intersection);
+        tag_exclusion_for_bin_apply.set(filter.tag_exclusion);
+        folder_union_for_bin_apply.set(filter.folder_union);
+        folder_intersection_for_bin_apply.set(filter.folder_intersection);
+        folder_exclusion_for_bin_apply.set(filter.folder_exclusion);
+        file_union_for_bin_apply.set(filter.file_union);
+        file_intersection_for_bin_apply.set(filter.file_intersection);
+        file_exclusion_for_bin_apply.set(filter.file_exclusion);
+        notes_for_bin_apply.set(filter.notes_tokens);
+        transcript_tokens_for_bin_apply.set(filter.transcript_tokens);
+        magic_for_bin_apply.set(filter.magic);
+        regex_for_bin_apply.set(filter.regex);
+        fuzzy_for_bin_apply.set(filter.fuzzy);
+        starts_with_for_bin_apply.set(filter.starts_with);
+        regex_error_for_bin_apply.set(false);
+        duration_range_for_bin_apply.set(range_state(filter.duration_range));
+        size_range_for_bin_apply.set(range_state(filter.size_range));
+        times_range_for_bin_apply.set(range_state(filter.times_played_range));
+        year_range_for_bin_apply.set(range_state(filter.year_range));
+        resolution_range_for_bin_apply.set(range_state(filter.resolution_range));
+        star_range_for_bin_apply.set(range_state(filter.star_range));
+        sort_mode_for_bin_apply.set(crate::query::SortMode::from_setting(&filter.sort_mode));
+        duplicate_mode_for_bin_apply.set(dup_mode_from_setting(&filter.duplicate_mode));
+        match save_settings_edit(
+            &snapshot_for_bin_apply,
+            &state_for_bin_apply.settings_file(),
+            |s| {
+                for (key, on) in toggles {
+                    crate::settings::set_tag_toggle_value(s, key, on);
+                }
+            },
+        ) {
+            Ok(merged) => {
+                if *settings_for_bin_apply.read() != merged {
+                    settings_for_bin_apply.set(merged);
+                }
+            }
+            Err(error) => {
+                status_for_bin_apply.set(format!(
+                    "スマートBin: settings toggles not saved (filters applied in memory): {error}"
+                ));
             }
         }
     });
@@ -2111,6 +2839,7 @@ pub fn App() -> Element {
     let status_now = status_note.read().clone();
     let hub_now = hub_object.read().clone();
     let importing_now = *importing.read();
+    let transcription_progress_now = transcription_progress.read().clone();
     let settings_now = settings.read().clone();
     // Shell theme from buttonSettings.darkMode.toggled: flips the
     // whole window immediately when the settings toggle saves.
@@ -2239,6 +2968,59 @@ pub fn App() -> Element {
     // no threading here: `open_hub_item` already reads it from
     // the settings Signal for the seek gating, Slice 12 Task 1.)
     let hover_scrub_on = crate::settings::get_tag_toggle(&settings_now, "hoverScrub", true);
+    // Shortcut-driven display toggles (dispatcher writes them; the
+    // same defaults as the Angular buttons table): sidebar/ribbon/
+    // top-bar visibility, auto-tag captions, the bottom tag tray and
+    // the compact tile density. `hideTop` is consumed right here in
+    // the shell (header), the rest are threaded into HomeView.
+    let hide_sidebar_on = crate::settings::get_tag_toggle(&settings_now, "hideSidebar", false);
+    let hide_top_on = crate::settings::get_tag_toggle(&settings_now, "hideTop", false);
+    let hide_ribbon_on = crate::settings::get_tag_toggle(&settings_now, "hideRibbon", false);
+    let show_tags_on = crate::settings::get_tag_toggle(&settings_now, "showTags", false);
+    let show_tag_tray_on = crate::settings::get_tag_toggle(&settings_now, "showTagTray", false);
+    let compact_view_on = crate::settings::get_tag_toggle(&settings_now, "compactView", false);
+
+    // Smart Bin capture (Task 3): the panel's save button asks for the
+    // filter state at click time. A Callback (not a per-render snapshot)
+    // keeps the App body from subscribing to every filter Signal, so
+    // typing in a search box does not re-render the whole shell.
+    let current_filter = Callback::new(move |_: ()| FilterSnapshot {
+        search: search_query.read().clone(),
+        magic: magic_string.read().clone(),
+        regex: regex_query.read().clone(),
+        fuzzy: fuzzy_query.read().clone(),
+        starts_with: starts_with_query.read().clone(),
+        tag_union: tag_union.read().clone(),
+        tag_intersection: tag_intersection.read().clone(),
+        tag_exclusion: tag_exclusion.read().clone(),
+        folder_union: folder_union.read().clone(),
+        folder_intersection: folder_intersection.read().clone(),
+        folder_exclusion: folder_exclusion.read().clone(),
+        file_union: file_union.read().clone(),
+        file_intersection: file_intersection.read().clone(),
+        file_exclusion: file_exclusion.read().clone(),
+        notes_tokens: notes_tokens.read().clone(),
+        transcript_tokens: transcript_tokens.read().clone(),
+        duration_range: range_snapshot(*duration_range.read()),
+        size_range: range_snapshot(*size_range.read()),
+        times_played_range: range_snapshot(*times_played_range.read()),
+        year_range: range_snapshot(*year_range.read()),
+        resolution_range: range_snapshot(*resolution_range.read()),
+        star_range: range_snapshot(*star_range.read()),
+        person: face_person_filter.read().clone(),
+        sort_mode: sort_mode.read().to_setting().to_string(),
+        duplicate_mode: dup_mode_setting(*duplicate_mode.read()).to_string(),
+        range_enabled: RangeEnabled {
+            duration: duration_filter_on,
+            size: size_filter_on,
+            times_played: times_played_filter_on,
+            year: year_filter_on,
+            resolution: resolution_filter_on,
+            star: star_filter_on,
+        },
+        show_only_favorites: favorites_only_on,
+        show_only_playlist: playlist_only_on,
+    });
 
     // Root shortcut dispatcher captures (Task 2; capture plumbing
     // extended in the fix wave): Signal handles are Copy, so these
@@ -2253,6 +3035,14 @@ pub fn App() -> Element {
     let mut screen_for_dispatch = screen;
     let mut previous_for_dispatch = previous_screen;
     let mut view_mode_for_dispatch = view_mode;
+    // Zoom + focus request captures for makeLarger/makeSmaller and
+    // focusOnFile/focusOnMagic (Signal handles are Copy).
+    let mut tile_width_for_dispatch = tile_width;
+    let mut focus_request_for_dispatch = focus_request;
+    // Random-sort captures for `shuffleGalleryNow`: the same two
+    // Signals the Home toolbar's sort select writes (home.rs).
+    let mut sort_mode_for_dispatch = sort_mode;
+    let mut sort_seed_for_dispatch = sort_shuffle_seed;
     let mut settings_for_dispatch = settings;
     let mut status_for_dispatch = status_note;
     let mut error_dialog_for_dispatch = error_dialog;
@@ -2271,6 +3061,7 @@ pub fn App() -> Element {
     let mut file_intersection_for_dispatch = file_intersection;
     let mut file_exclusion_for_dispatch = file_exclusion;
     let mut notes_for_dispatch = notes_tokens;
+    let mut transcript_tokens_for_dispatch = transcript_tokens;
     let mut magic_for_dispatch = magic_string;
     let mut regex_for_dispatch = regex_query;
     let mut fuzzy_for_dispatch = fuzzy_query;
@@ -2449,6 +3240,16 @@ pub fn App() -> Element {
                         screen_for_dispatch.set(target);
                     }
                     "startWizard" => screen_for_dispatch.set(Screen::Wizard),
+                    // Same path as the toolbar sort select: switch to
+                    // Random and reseed, which the App sort-persistence
+                    // effect writes to appState.currentSort. The reseed
+                    // runs even when Random is already active, so a
+                    // second press reshuffles (setting the equal mode
+                    // alone would not re-run the pipeline).
+                    "shuffleGalleryNow" => {
+                        sort_mode_for_dispatch.set(crate::query::SortMode::Random);
+                        sort_seed_for_dispatch.set(shuffle_seed_from_time());
+                    }
                     "clearAllFilters" => {
                         search_for_dispatch.set(String::new());
                         person_for_dispatch.set(String::new());
@@ -2467,6 +3268,7 @@ pub fn App() -> Element {
                         file_intersection_for_dispatch.set(Vec::new());
                         file_exclusion_for_dispatch.set(Vec::new());
                         notes_for_dispatch.set(Vec::new());
+                        transcript_tokens_for_dispatch.set(Vec::new());
                         magic_for_dispatch.set(String::new());
                         regex_for_dispatch.set(String::new());
                         fuzzy_for_dispatch.set(String::new());
@@ -2519,6 +3321,190 @@ pub fn App() -> Element {
                             }
                         }
                     }
+                    // Flip the Full-view title gate through the same
+                    // guarded settings write as the other App-side
+                    // toggles: persist the inverse of the current
+                    // value (default true), then mirror the merged
+                    // settings into the Signal on success; a failed
+                    // save keeps the old value and is a status note.
+                    "showMoreInfo" => {
+                        let next = show_more_info_next(&settings_for_dispatch.read());
+                        match save_settings_edit(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            |s| crate::settings::set_tag_toggle_value(s, "showMoreInfo", next),
+                        ) {
+                            Ok(merged) => {
+                                if *settings_for_dispatch.read() != merged {
+                                    settings_for_dispatch.set(merged);
+                                }
+                            }
+                            Err(error) => {
+                                status_for_dispatch.set(format!(
+                                    "showMoreInfo setting not saved: {error}"
+                                ));
+                            }
+                        }
+                    }
+                    // Sidebar visibility toggle (the persons side rail
+                    // on Home): flip `buttonSettings.hideSidebar`.
+                    "hideSidebar" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "hideSidebar",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "sidebar setting not saved",
+                            &[("hideSidebar", next)],
+                        );
+                        // Focus may sit on a sidebar row the toggle just
+                        // hid: refocus the root so the dispatcher keeps
+                        // receiving keydowns (same rationale as the
+                        // screen-change refocus effect).
+                        if let Some(root_element) = root_mounted_for_dispatch.read().clone() {
+                            spawn(async move {
+                                let _ = root_element.set_focus(true).await;
+                            });
+                        }
+                    }
+                    // File search: ensure the file-intersection filter row
+                    // is enabled and the sidebar visible, then ask Home to
+                    // focus its input (the request is one-shot and waits
+                    // for the input to mount).
+                    "focusOnFile" => {
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "file search filter setting not saved",
+                            &[("fileIntersection", true), ("hideSidebar", false)],
+                        );
+                        focus_request_for_dispatch.set(Some("fileIntersection"));
+                    }
+                    // Magic search: same shape, enabling the magic input.
+                    "focusOnMagic" => {
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "magic search filter setting not saved",
+                            &[("magic", true), ("hideSidebar", false)],
+                        );
+                        focus_request_for_dispatch.set(Some("magic"));
+                    }
+                    // Fuzzy search: the same shape for the fuzzy input.
+                    "fuzzySearch" => {
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "fuzzy search filter setting not saved",
+                            &[("fuzzy", true), ("hideSidebar", false)],
+                        );
+                        focus_request_for_dispatch.set(Some("fuzzy"));
+                    }
+                    // Minimal mode: the five-way composite (see
+                    // `minimal_mode_transition`), persisted in one edit.
+                    "toggleMinimalMode" => {
+                        let next = minimal_mode_transition(&settings_for_dispatch.read());
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "minimal mode settings not saved",
+                            &[
+                                ("hideTop", next.hide_top),
+                                ("hideSidebar", next.hide_sidebar),
+                                ("showTagTray", next.show_tag_tray),
+                                ("hideRibbon", next.hide_ribbon),
+                                ("showMoreInfo", next.show_more_info),
+                            ],
+                        );
+                        // The header/ribbon/sidebar may have held focus
+                        // and just been hidden: keep keydowns reaching the
+                        // root dispatcher (the escape hatch for minimal
+                        // mode).
+                        if let Some(root_element) = root_mounted_for_dispatch.read().clone() {
+                            spawn(async move {
+                                let _ = root_element.set_focus(true).await;
+                            });
+                        }
+                    }
+                    // Compact tile density toggle.
+                    "compactView" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "compactView",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "compact view setting not saved",
+                            &[("compactView", next)],
+                        );
+                    }
+                    // `showAutoTags` is the `showTags` toggle: tag names
+                    // under the thumbnail captions.
+                    "showAutoTags" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "showTags",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "show tags setting not saved",
+                            &[("showTags", next)],
+                        );
+                    }
+                    // Zoom: step the in-memory tile width, clamped by
+                    // `next_tile_width` (no settings write; Angular keeps
+                    // imgs-per-row in memory too).
+                    "makeLarger" => {
+                        let next = crate::home::next_tile_width(
+                            *tile_width_for_dispatch.read(),
+                            true,
+                        );
+                        tile_width_for_dispatch.set(next);
+                    }
+                    "makeSmaller" => {
+                        let next = crate::home::next_tile_width(
+                            *tile_width_for_dispatch.read(),
+                            false,
+                        );
+                        tile_width_for_dispatch.set(next);
+                    }
+                    // Bottom tag tray toggle.
+                    "showTagTray" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "showTagTray",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "tag tray setting not saved",
+                            &[("showTagTray", next)],
+                        );
+                    }
                     // Same close path as tray Quit: show + focus
                     // first so a vetoed close (save failure) leaves
                     // the window visible with the error dialog in
@@ -2528,12 +3514,23 @@ pub fn App() -> Element {
                         desktop_for_dispatch.set_focus();
                         desktop_for_dispatch.close();
                     }
-                    // Every other mapped action resolves but is
-                    // inert until its target feature exists.
+                    // Guard for hand-edited shortcut maps naming an
+                    // action the shell does not know: all 23
+                    // display-order actions plus quit have an arm
+                    // above, so this is only reachable for unknown
+                    // names.
                     _ => {}
                 }
             },
-            header { class: "app-header",
+            // `hideTop` (toggleMinimalMode): the nav header hides, the
+            // root keydown dispatcher keeps working (it is on the
+            // always-mounted root). The visible branch spells out
+            // `display` because the renderer's style diff restores
+            // properties the new style string omits: an empty style
+            // would leave `display:none` in place forever.
+            header {
+                class: "app-header",
+                style: if hide_top_on { "display:none;" } else { "display:flex;" },
                 span { class: "title-lg", "Video Hub App 3" }
                 button {
                     class: "btn btn-ghost",
@@ -2582,6 +3579,16 @@ pub fn App() -> Element {
                     }
                 }
             }
+            if let Some(progress) = transcription_progress_now.clone() {
+                div { class: "toolbar-row",
+                    p { class: "meta", "{crate::home::transcription_progress_text(&progress)}" }
+                    button {
+                        class: "btn",
+                        onclick: move |_| on_transcribe_cancel.call(()),
+                        "文字起こしをキャンセル"
+                    }
+                }
+            }
             if let Some(err) = error_now.as_ref() {
                 div {
                     class: "error-box",
@@ -2604,6 +3611,11 @@ pub fn App() -> Element {
                                 hub_object: hub_now.clone(),
                                 hub_path,
                                 on_open: on_open_item,
+                                on_open_at,
+                                on_transcribe,
+                                transcript_version,
+                                transcript_index,
+                                transcript_tokens,
                                 media_epoch: *media_epoch.read(),
                                 face_index,
                                 person_filter: face_person_filter,
@@ -2617,6 +3629,15 @@ pub fn App() -> Element {
                                 playlists_load_failed,
                                 playlist_panel_open,
                                 open_playlist,
+                                bins,
+                                bins_load_failed,
+                                smart_bins,
+                                smart_bins_load_failed,
+                                smart_bins_panel_open,
+                                current_filter,
+                                on_apply_smart_bin,
+                                duplicate_panel_open,
+                                duplicate_mode,
                                 settings,
                                 tag_union,
                                 tag_intersection,
@@ -2707,6 +3728,13 @@ pub fn App() -> Element {
                                 show_video_notes_on,
                                 show_more_info_on,
                                 hover_scrub_on,
+                                hide_sidebar_on,
+                                hide_ribbon_on,
+                                show_tags_on,
+                                show_tag_tray_on,
+                                compact_view_on,
+                                tile_width,
+                                focus_request,
                             }
                             p { "status: {status_now}" }
                         }
@@ -2740,6 +3768,7 @@ pub fn App() -> Element {
                         crate::statistics::StatisticsView {
                             hub_object,
                             hub_path,
+                            screenshots_deleted,
                         }
                     },
                     Screen::Settings => rsx! {
@@ -2749,6 +3778,7 @@ pub fn App() -> Element {
                             hub_object,
                             face_model_status,
                             face_download,
+                            asr_download,
                             face_index,
                             face_person_filter,
                             tag_union,
@@ -2866,6 +3896,42 @@ mod tests {
     }
 
     #[test]
+    fn seek_seconds_for_open_matrix() {
+        // Thumbnail opens keep the existing thumb/screens derivation.
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Thumb(None), 110.0, 10),
+            crate::home::seek_time_for_thumb(110.0, 10, None)
+        );
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Thumb(Some(4)), 110.0, 10),
+            crate::home::seek_time_for_thumb(110.0, 10, Some(4))
+        );
+        // Transcript timestamps pass through untouched...
+        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(12.5), 110.0, 10), 12.5);
+        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(0.0), 110.0, 10), 0.0);
+        // ... while negative / non-finite values clamp to the start.
+        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(-3.0), 110.0, 10), 0.0);
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Seconds(f64::NAN), 110.0, 10),
+            0.0
+        );
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Seconds(f64::INFINITY), 110.0, 10),
+            0.0
+        );
+    }
+
+    #[test]
+    fn arg_u64_parses_numbers_strings_and_missing() {
+        let args = vec![json!(3), json!("7"), json!("x"), Value::Null];
+        assert_eq!(arg_u64(&args, 0), 3);
+        assert_eq!(arg_u64(&args, 1), 7);
+        assert_eq!(arg_u64(&args, 2), 0);
+        assert_eq!(arg_u64(&args, 3), 0);
+        assert_eq!(arg_u64(&args, 9), 0);
+    }
+
+    #[test]
     fn open_at_timestamp_defaults_false_from_settings() {
         // Absent key reads the default (false) via the shared helper.
         assert!(!crate::settings::get_tag_toggle(
@@ -2875,6 +3941,106 @@ mod tests {
         ));
         let on = json!({ "buttonSettings": { "openAtTimestamp": { "toggled": true } } });
         assert!(crate::settings::get_tag_toggle(&on, "openAtTimestamp", false));
+    }
+
+    #[test]
+    fn show_more_info_next_inverts_current_toggle() {
+        // Absent key: default true -> next false.
+        assert!(!show_more_info_next(&json!({})));
+        // Non-bool toggled also falls back to the default.
+        assert!(!show_more_info_next(
+            &json!({ "buttonSettings": { "showMoreInfo": { "toggled": "yes" } } })
+        ));
+        // Explicit values invert.
+        assert!(!show_more_info_next(
+            &json!({ "buttonSettings": { "showMoreInfo": { "toggled": true } } })
+        ));
+        assert!(show_more_info_next(
+            &json!({ "buttonSettings": { "showMoreInfo": { "toggled": false } } })
+        ));
+    }
+
+    #[test]
+    fn minimal_mode_transition_flips_five_toggles() {
+        // Absent settings: defaults (hideTop/hideSidebar/hideRibbon
+        // false, showMoreInfo true) flip; the tag tray is always
+        // forced off.
+        assert_eq!(
+            minimal_mode_transition(&json!({})),
+            MinimalModeNext {
+                hide_top: true,
+                hide_sidebar: true,
+                hide_ribbon: true,
+                show_more_info: false,
+                show_tag_tray: false,
+            }
+        );
+        // Non-bool values fall back to the defaults, exactly like the
+        // App-body reads.
+        assert_eq!(
+            minimal_mode_transition(&json!({ "buttonSettings": {
+                "hideTop": { "toggled": "yes" },
+                "showMoreInfo": { "toggled": 1 }
+            }})),
+            MinimalModeNext {
+                hide_top: true,
+                hide_sidebar: true,
+                hide_ribbon: true,
+                show_more_info: false,
+                show_tag_tray: false,
+            }
+        );
+        // Explicit values invert, and an already-on tray is turned off.
+        let settings = json!({ "buttonSettings": {
+            "hideTop": { "toggled": true },
+            "hideSidebar": { "toggled": true },
+            "hideRibbon": { "toggled": true },
+            "showMoreInfo": { "toggled": false },
+            "showTagTray": { "toggled": true }
+        }});
+        assert_eq!(
+            minimal_mode_transition(&settings),
+            MinimalModeNext {
+                hide_top: false,
+                hide_sidebar: false,
+                hide_ribbon: false,
+                show_more_info: true,
+                show_tag_tray: false,
+            }
+        );
+    }
+
+    #[test]
+    fn minimal_mode_transition_round_trips_visibility() {
+        // Apply the transition to a settings object (the dispatcher's
+        // one-edit write), then apply it again: the four visibility
+        // toggles return to their starting values and the tray stays
+        // off.
+        fn apply(settings: &mut Value, next: MinimalModeNext) {
+            for (key, value) in [
+                ("hideTop", next.hide_top),
+                ("hideSidebar", next.hide_sidebar),
+                ("hideRibbon", next.hide_ribbon),
+                ("showMoreInfo", next.show_more_info),
+                ("showTagTray", next.show_tag_tray),
+            ] {
+                crate::settings::set_tag_toggle_value(settings, key, value);
+            }
+        }
+        let mut settings = json!({});
+        let first = minimal_mode_transition(&settings);
+        apply(&mut settings, first);
+        assert!(crate::settings::get_tag_toggle(&settings, "hideTop", false));
+        assert!(crate::settings::get_tag_toggle(&settings, "hideSidebar", false));
+        assert!(crate::settings::get_tag_toggle(&settings, "hideRibbon", false));
+        assert!(!crate::settings::get_tag_toggle(&settings, "showMoreInfo", true));
+        let second = minimal_mode_transition(&settings);
+        apply(&mut settings, second);
+        assert!(!crate::settings::get_tag_toggle(&settings, "hideTop", false));
+        assert!(!crate::settings::get_tag_toggle(&settings, "hideSidebar", false));
+        assert!(!crate::settings::get_tag_toggle(&settings, "hideRibbon", false));
+        assert!(crate::settings::get_tag_toggle(&settings, "showMoreInfo", true));
+        assert!(!crate::settings::get_tag_toggle(&settings, "showTagTray", false));
     }
 
     #[test]
@@ -3006,6 +4172,92 @@ mod tests {
     }
 
     #[test]
+    fn range_snapshot_clamps_infinite_bounds_and_roundtrips() {
+        // The pipe-field inits are open-ended (∞): serde_json writes
+        // non-finite floats as null, which no longer loads as a
+        // number, so the stored snapshot must stay finite.
+        let init = crate::query::RangeState {
+            left: -1.0,
+            right: f64::INFINITY,
+        };
+        let stored = range_snapshot(init);
+        assert!(stored.right.is_finite());
+        let text = serde_json::to_string(&stored).unwrap();
+        let back: RangeSnapshot = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, stored);
+        let restored = range_state(back);
+        assert_eq!(restored.left, -1.0);
+        assert!(restored.right.is_infinite());
+        assert!(restored.right > 0.0);
+        // Finite bounds pass through unchanged.
+        let finite = crate::query::RangeState {
+            left: 1.5,
+            right: 90.0,
+        };
+        assert_eq!(range_state(range_snapshot(finite)), finite);
+        // The negative sentinel maps back to -∞, and a NaN bound
+        // (only possible from a hand-built snapshot) reads as 0.
+        assert_eq!(range_state(range_snapshot(init)).left, -1.0);
+        let negative = range_snapshot(crate::query::RangeState {
+            left: f64::NEG_INFINITY,
+            right: 1.0,
+        });
+        assert!(range_state(negative).left.is_infinite());
+        assert!(range_state(negative).left < 0.0);
+        assert_eq!(
+            range_state(RangeSnapshot {
+                left: f64::NAN,
+                right: 5.0
+            })
+            .left,
+            0.0
+        );
+    }
+
+    #[test]
+    fn dup_mode_setting_roundtrips_and_defaults_to_length() {
+        use crate::query::DupMode;
+        for mode in [DupMode::Length, DupMode::Size, DupMode::Hash] {
+            assert_eq!(dup_mode_from_setting(dup_mode_setting(mode)), mode);
+        }
+        assert_eq!(dup_mode_from_setting(""), DupMode::Length);
+        assert_eq!(dup_mode_from_setting("unknown"), DupMode::Length);
+        // The sort string reuses the existing setting conversion.
+        use crate::query::SortMode;
+        for mode in [SortMode::Default, SortMode::StarDesc, SortMode::Random] {
+            assert_eq!(SortMode::from_setting(mode.to_setting()), mode);
+        }
+    }
+
+    #[test]
+    fn smart_bin_settings_toggles_cover_the_eight_restored_keys() {
+        let filter = FilterSnapshot {
+            range_enabled: RangeEnabled {
+                duration: true,
+                size: false,
+                times_played: true,
+                year: false,
+                resolution: true,
+                star: false,
+            },
+            show_only_favorites: true,
+            show_only_playlist: false,
+            ..FilterSnapshot::default()
+        };
+        let map: std::collections::HashMap<&str, bool> =
+            smart_bin_settings_toggles(&filter).into_iter().collect();
+        assert_eq!(map.len(), 8);
+        assert_eq!(map["showOnlyFavorites"], true);
+        assert_eq!(map["showOnlyPlaylist"], false);
+        assert_eq!(map["durationFilter"], true);
+        assert_eq!(map["sizeFilter"], false);
+        assert_eq!(map["timesPlayedFilter"], true);
+        assert_eq!(map["yearFilter"], false);
+        assert_eq!(map["resolutionFilter"], true);
+        assert_eq!(map["starFilter"], false);
+    }
+
+    #[test]
     fn connected_source_set_keeps_only_existing_dirs() {
         let existing = std::env::temp_dir();
         let missing = existing.join("vha-no-such-dir-7f3a9c1e");
@@ -3087,6 +4339,7 @@ mod tests {
                 title: "p.jpg".into(),
                 kind: "photo".into(),
                 added_at: 0,
+                duration: None,
             }],
         };
         assert_eq!(

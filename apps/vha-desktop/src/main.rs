@@ -9,7 +9,11 @@
 //! core `handlers::close_with_save`) against that snapshot.
 
 mod app;
+mod bins;
 mod close_state;
+mod contact_sheet;
+mod duplicates;
+mod export;
 mod home;
 mod persons;
 mod photo_viewer;
@@ -20,6 +24,7 @@ mod settings;
 mod shortcuts;
 mod single_instance;
 mod sink;
+mod smart_bins;
 mod statistics;
 mod tags;
 mod window_state;

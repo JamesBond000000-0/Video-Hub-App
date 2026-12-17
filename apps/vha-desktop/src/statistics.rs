@@ -198,6 +198,13 @@ fn non_negative_int(value: &Value) -> Option<u64> {
     }
 }
 
+/// General-table row for the thumbnail-cleanup notice: `Some(count)`
+/// renders the number of generated media files core deleted,
+/// `None` renders no row at all (absent notice, not zero).
+fn screenshots_deleted_row(count: Option<u64>) -> Option<(&'static str, String)> {
+    count.map(|count| ("削除されたスクリーンショット", count.to_string()))
+}
+
 /// Screenshot settings for display, from `hub.screenshotSettings`
 /// with the defaults `{height:288, fixed:false, n:5, clipSnippets:0,
 /// clipHeight:144, clipSnippetLength:1}` filling missing or
@@ -269,10 +276,17 @@ fn clips_value(settings: &ScreenshotSettingsView) -> String {
 /// watch marker reuses `settings.rs`'s
 /// `(監視中)` text, shown only when `watch` is true. With no hub
 /// open, an empty-state line (settings.rs's wording) renders.
+/// `screenshots_deleted` is the last thumbnail-cleanup count from
+/// core (None = no notice); the App owns its lifetime.
 #[component]
-pub fn StatisticsView(hub_object: Signal<Option<Value>>, hub_path: Signal<String>) -> Element {
+pub fn StatisticsView(
+    hub_object: Signal<Option<Value>>,
+    hub_path: Signal<String>,
+    screenshots_deleted: Signal<Option<u64>>,
+) -> Element {
     let hub_now = hub_object.read().clone();
     let path_now = hub_path.read().clone();
+    let screenshots_deleted_now = *screenshots_deleted.read();
     let Some(hub) = hub_now.as_ref() else {
         return rsx! {
             div {
@@ -293,10 +307,19 @@ pub fn StatisticsView(hub_object: Signal<Option<Value>>, hub_path: Signal<String
     let settings_view = screenshot_settings_view(hub);
     let source_folders = crate::settings::input_dir_rows(hub);
 
-    let general_rows: Vec<(&str, String)> = vec![
-        ("フォルダ数", folders.to_string()),
-        ("ファイル数", stats.file_count.to_string()),
-    ];
+    let general_rows: Vec<(&str, String)> = {
+        let mut rows = vec![
+            ("フォルダ数", folders.to_string()),
+            ("ファイル数", stats.file_count.to_string()),
+        ];
+        // Thumbnail-cleanup notice from core: Some only until the
+        // user has seen it or the hub changes (the App owns that
+        // lifetime), so None adds no row at all.
+        if let Some(row) = screenshots_deleted_row(screenshots_deleted_now) {
+            rows.push(row);
+        }
+        rows
+    };
     let mut extraction_rows: Vec<(&str, String)> = vec![
         (
             "プレビュー画像のサイズ",
@@ -673,5 +696,18 @@ mod tests {
         assert_eq!(js_num(5.0), "5");
         assert_eq!(js_num(2.5), "2.5");
         assert_eq!(js_num(0.0), "0");
+    }
+
+    #[test]
+    fn screenshots_deleted_row_only_for_some() {
+        assert_eq!(screenshots_deleted_row(None), None);
+        assert_eq!(
+            screenshots_deleted_row(Some(0)),
+            Some(("削除されたスクリーンショット", "0".to_string()))
+        );
+        assert_eq!(
+            screenshots_deleted_row(Some(42)),
+            Some(("削除されたスクリーンショット", "42".to_string()))
+        );
     }
 }
