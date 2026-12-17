@@ -3749,6 +3749,7 @@ pub fn HomeView(
                         "video".to_string()
                     },
                     added_at,
+                    duration: None,
                 })
             })
             .collect();
@@ -8813,6 +8814,7 @@ mod tests {
             title: path.into(),
             kind: kind.into(),
             added_at: 0,
+            duration: None,
         }
     }
 

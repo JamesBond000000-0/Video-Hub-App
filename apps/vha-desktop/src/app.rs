@@ -3554,6 +3554,7 @@ mod tests {
                 title: "p.jpg".into(),
                 kind: "photo".into(),
                 added_at: 0,
+                duration: None,
             }],
         };
         assert_eq!(

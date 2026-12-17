@@ -10,6 +10,7 @@
 
 mod app;
 mod close_state;
+mod export;
 mod home;
 mod persons;
 mod photo_viewer;

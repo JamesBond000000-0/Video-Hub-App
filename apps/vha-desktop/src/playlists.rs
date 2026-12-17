@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 /// `hub_path`, `partial_path`, `file_name`): no foreign hub file is
 /// re-read later. Item identity is the absolute `path`
 /// (case-insensitive on Windows).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistItem {
     pub hub_path: String,
@@ -25,10 +25,15 @@ pub struct PlaylistItem {
     pub title: String,
     pub kind: String,
     pub added_at: u64,
+    /// Clip length in seconds, captured when the item is added.
+    /// `None` for items saved before this field existed (old
+    /// `playlists.json`) or with no known length.
+    #[serde(default)]
+    pub duration: Option<f64>,
 }
 
 /// One named playlist. `id` is a uuid-ish string, stable across renames.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Playlist {
     pub id: String,
@@ -38,7 +43,7 @@ pub struct Playlist {
 }
 
 /// The whole `playlists.json` document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistsFile {
     pub version: u32,
@@ -258,7 +263,7 @@ pub fn pls_contents(paths: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -280,6 +285,7 @@ mod tests {
             title: path.into(),
             kind: "video".into(),
             added_at: 0,
+            duration: None,
         }
     }
 
@@ -310,6 +316,7 @@ mod tests {
             title: "x".into(),
             kind: "video".into(),
             added_at: 0,
+            duration: None,
         };
         assert!(add_item(&mut f, "a", item("C:\\v\\x.mp4")));
         assert!(!add_item(&mut f, "a", item("c:\\v\\X.MP4"))); // same file, different case
@@ -444,12 +451,47 @@ mod tests {
             "title",
             "kind",
             "addedAt",
+            "duration",
         ] {
             assert!(item.get(key).is_some(), "missing {key}");
         }
         assert_eq!(value["playlists"][0]["pinned"], true);
         let back: PlaylistsFile = serde_json::from_value(value).unwrap();
         assert_eq!(back, file);
+    }
+
+    #[test]
+    fn old_json_without_duration_still_loads() {
+        let value = json!({
+            "version": 1,
+            "playlists": [{
+                "id": "a",
+                "name": "A",
+                "pinned": false,
+                "items": [{
+                    "hubPath": "h",
+                    "partialPath": "v",
+                    "fileName": "x.mp4",
+                    "hash": "k",
+                    "path": "C:\\v\\x.mp4",
+                    "title": "x",
+                    "kind": "video",
+                    "addedAt": 0
+                }]
+            }]
+        });
+        let file: PlaylistsFile = serde_json::from_value(value).unwrap();
+        assert_eq!(file.playlists[0].items[0].duration, None);
+    }
+
+    #[test]
+    fn duration_null_is_none_and_a_wrong_type_is_an_error() {
+        let mut value = serde_json::to_value(item_with_path("p")).unwrap();
+        value["duration"] = Value::Null;
+        let item: PlaylistItem = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(item.duration, None);
+        value["duration"] = json!("long");
+        assert!(serde_json::from_value::<PlaylistItem>(value).is_err());
     }
 
     #[test]
