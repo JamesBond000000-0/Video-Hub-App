@@ -148,12 +148,85 @@ fn toggle_settings_transition(
     }
 }
 
+/// Next value of the `showMoreInfo` shortcut toggle: the inverse of
+/// the current `buttonSettings.showMoreInfo.toggled` (default true,
+/// the same default as the Full-view title gate read in the App body).
+fn show_more_info_next(settings: &Value) -> bool {
+    !crate::settings::get_tag_toggle(settings, "showMoreInfo", true)
+}
+
+/// Next toggle values for the `toggleMinimalMode` shortcut, the
+/// composite Angular applies: flip `hideTop`, `hideSidebar`, the
+/// ribbon visibility and `showMoreInfo`, and force the tag tray
+/// off. `hideRibbon` is the shell's buttonSettings stand-in for
+/// Angular `appState.menuHidden` (the same "hide the toolbar row"
+/// meaning, kept on the uniform toggle write path). Every read uses
+/// the same defaults as the App body, so absent keys start from the
+/// visible/normal state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MinimalModeNext {
+    hide_top: bool,
+    hide_sidebar: bool,
+    hide_ribbon: bool,
+    show_more_info: bool,
+    show_tag_tray: bool,
+}
+
+fn minimal_mode_transition(settings: &Value) -> MinimalModeNext {
+    MinimalModeNext {
+        hide_top: !crate::settings::get_tag_toggle(settings, "hideTop", false),
+        hide_sidebar: !crate::settings::get_tag_toggle(settings, "hideSidebar", false),
+        hide_ribbon: !crate::settings::get_tag_toggle(settings, "hideRibbon", false),
+        show_more_info: show_more_info_next(settings),
+        show_tag_tray: false,
+    }
+}
+
+/// Persist a list of `buttonSettings.<key>.toggled` values in ONE
+/// guarded settings edit and mirror the merged settings into the
+/// Signal on success. A failed save keeps the old values and is a
+/// status note only (the same contract as the other App-side
+/// toggles). `save_settings_edit` skips the write when nothing
+/// changed, so idempotent requests (e.g. focusOnFile's "enable if
+/// off") cost no save.
+fn persist_toggle_edits(
+    snapshot: &Arc<Mutex<CloseSnapshot>>,
+    settings_file: &std::path::Path,
+    mut settings: Signal<Value>,
+    mut status_note: Signal<String>,
+    failure_note: &str,
+    edits: &[(&str, bool)],
+) {
+    match save_settings_edit(snapshot, settings_file, |s| {
+        for (key, next) in edits {
+            crate::settings::set_tag_toggle_value(s, key, *next);
+        }
+    }) {
+        Ok(merged) => {
+            if *settings.read() != merged {
+                settings.set(merged);
+            }
+        }
+        Err(error) => status_note.set(format!("{failure_note}: {error}")),
+    }
+}
+
 /// Whether a keydown is a pure modifier press (Control/Meta/Shift/
 /// Alt alone, no other key). An armed shortcut capture must NOT be
 /// consumed by one — the modifier press that belongs to the real
 /// capture chord is still coming.
 fn is_pure_modifier_key(key: &Key) -> bool {
     matches!(key, Key::Control | Key::Meta | Key::Shift | Key::Alt)
+}
+
+/// Time-nanos seed for Random-sort reseeding: used for the initial
+/// `sort_shuffle_seed` and on every `shuffleGalleryNow` press (the
+/// toolbar select in home.rs uses its own equivalent).
+fn shuffle_seed_from_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
 }
 
 /// Env-gated root-dispatcher trace (fix wave, P2 investigation):
@@ -229,6 +302,7 @@ fn handle_event(
     mut star_range: Signal<crate::query::RangeState>,
     mut connected_sources: Signal<std::collections::HashSet<i64>>,
     mut folder_path: Signal<String>,
+    mut screenshots_deleted: Signal<Option<u64>>,
 ) {
     match channel {
         // args: [title, content, details] exactly as core emits them.
@@ -393,6 +467,12 @@ fn handle_event(
             // every hub open/create; also cleared when showFolders
             // toggles off (home.rs toolbar handler).
             folder_path.set(String::new());
+            // The thumbnail-cleanup count is hub-scoped too: it
+            // reports deletions of the previous hub's generated
+            // media, so a newly opened hub starts without a stale
+            // number (the notice's screen lifetime is handled by the
+            // App effect that clears it when Statistics is left).
+            screenshots_deleted.set(None);
             // Bump the payload version so any mounted Persons view
             // resets its two-click arms against the cleared index.
             let mut version = face_index_version.write();
@@ -408,6 +488,15 @@ fn handle_event(
         "please-fix-hub-name" => {
             importing.set(false);
             status_note.set("hub already exists: please choose a different name".to_string());
+        }
+        // Core emits this (no args) when a hub open failed and it
+        // already showed the error dialog (open_hub_with_feedback_path
+        // sends show-msg-dialog right before this). The shell only
+        // follows the wizard fallback so the user can create or pick
+        // another hub; an extra dialog here would stack a second one
+        // on top of core's.
+        "please-open-wizard" => {
+            screen.set(Screen::Wizard);
         }
         // Fires once per connected source right after
         // `final-object-returning` on hub open. No UI action this
@@ -701,6 +790,20 @@ fn handle_event(
             let mut epoch = media_epoch.write();
             *epoch += 1;
             status_note.set("thumbnail replaced".to_string());
+        }
+        // args: [count]. Core's old-thumbnail sweep
+        // (`clean_old_thumbnails`) emits how many generated media
+        // files it deleted because their hash is no longer in the
+        // hub. Statistics shows it as a notice; the value is kept
+        // until the user has seen it (the App-side screen effect
+        // clears it when Statistics is left) or the hub changes,
+        // because the sweep runs in the background and may finish on
+        // another screen - clearing immediately would hide the
+        // number before anyone reads it.
+        "number-of-screenshots-deleted" => {
+            if let Some(count) = args.first().and_then(Value::as_u64) {
+                screenshots_deleted.set(Some(count));
+            }
         }
         other => {
             eprintln!("vha-desktop: unhandled event channel '{other}' (dropped)");
@@ -1210,12 +1313,7 @@ pub fn App() -> Element {
         ));
     let sort_mode = use_signal(|| initial_sort);
     let last_sort_persisted = use_signal(|| initial_sort);
-    let sort_shuffle_seed = use_signal(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-    });
+    let sort_shuffle_seed = use_signal(shuffle_seed_from_time);
     let folder_union = use_signal(Vec::<String>::new);
     let folder_intersection = use_signal(Vec::<String>::new);
     let folder_exclusion = use_signal(Vec::<String>::new);
@@ -1253,6 +1351,11 @@ pub fn App() -> Element {
     let show_folders = use_signal(|| initial_show);
     let last_show_folders_persisted = use_signal(|| initial_show);
     let folder_path = use_signal(String::new);
+    // Last thumbnail-cleanup count from core (None = no notice).
+    // Hub-scoped like `folder_path`: shown on Statistics, kept until
+    // the screen is left after a visit (the effect below), and reset
+    // on hub open (handle_event's final-object-returning arm).
+    let screenshots_deleted = use_signal(|| None::<u64>);
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
     let face_download = use_signal(|| Value::Null);
@@ -1271,6 +1374,15 @@ pub fn App() -> Element {
     let mut previous_screen = use_signal(|| None::<Screen>);
     let view_mode = use_signal(|| crate::home::ViewMode::Thumbnail);
     let search_query = use_signal(String::new);
+    // Tile-grid zoom (makeLarger/makeSmaller), App-owned so the root
+    // dispatcher can step it; Home threads it into the grid geometry.
+    // In-memory only, like Angular's imgs-per-row.
+    let tile_width = use_signal(|| crate::home::TILE_W);
+    // One-shot focus request for the Home search inputs
+    // (focusOnFile/focusOnMagic): the named input takes focus once
+    // mounted, then Home clears it. A string id keeps the request
+    // shared across every TagFilterRow without new prop plumbing per row.
+    let focus_request = use_signal(|| None::<&'static str>);
     // `prefers-reduced-motion` (UI review HIGH): evaluated once at
     // startup through `document::eval` (desktop webview supports it,
     // third_party/dioxus-desktop/src/document.rs); autoplaying hover
@@ -1365,6 +1477,7 @@ pub fn App() -> Element {
                         star_range,
                         connected_sources,
                         folder_path,
+                        screenshots_deleted,
                     );
                 }
             }
@@ -1566,6 +1679,28 @@ pub fn App() -> Element {
             spawn(async move {
                 let _ = root_element.set_focus(true).await;
             });
+        }
+    });
+
+    // Thumbnail-cleanup notice lifetime: the count can arrive on any
+    // screen (the sweep runs in the background), so it is kept until
+    // Statistics has been visited and left - the next visit starts
+    // clean instead of repeating a stale number. A hub switch clears
+    // it too (handle_event's final-object-returning arm). Not an
+    // auto-hide timer: a fixed delay would drop the notice while the
+    // user is not looking at the screen.
+    let screen_for_deleted_notice = screen;
+    let mut deleted_notice = screenshots_deleted;
+    let mut last_deleted_notice_screen = use_signal(|| *screen.read());
+    use_effect(move || {
+        let current = *screen_for_deleted_notice.read();
+        let previous = *last_deleted_notice_screen.read();
+        if previous == current {
+            return;
+        }
+        last_deleted_notice_screen.set(current);
+        if previous == Screen::Statistics {
+            deleted_notice.set(None);
         }
     });
 
@@ -2239,6 +2374,17 @@ pub fn App() -> Element {
     // no threading here: `open_hub_item` already reads it from
     // the settings Signal for the seek gating, Slice 12 Task 1.)
     let hover_scrub_on = crate::settings::get_tag_toggle(&settings_now, "hoverScrub", true);
+    // Shortcut-driven display toggles (dispatcher writes them; the
+    // same defaults as the Angular buttons table): sidebar/ribbon/
+    // top-bar visibility, auto-tag captions, the bottom tag tray and
+    // the compact tile density. `hideTop` is consumed right here in
+    // the shell (header), the rest are threaded into HomeView.
+    let hide_sidebar_on = crate::settings::get_tag_toggle(&settings_now, "hideSidebar", false);
+    let hide_top_on = crate::settings::get_tag_toggle(&settings_now, "hideTop", false);
+    let hide_ribbon_on = crate::settings::get_tag_toggle(&settings_now, "hideRibbon", false);
+    let show_tags_on = crate::settings::get_tag_toggle(&settings_now, "showTags", false);
+    let show_tag_tray_on = crate::settings::get_tag_toggle(&settings_now, "showTagTray", false);
+    let compact_view_on = crate::settings::get_tag_toggle(&settings_now, "compactView", false);
 
     // Root shortcut dispatcher captures (Task 2; capture plumbing
     // extended in the fix wave): Signal handles are Copy, so these
@@ -2253,6 +2399,14 @@ pub fn App() -> Element {
     let mut screen_for_dispatch = screen;
     let mut previous_for_dispatch = previous_screen;
     let mut view_mode_for_dispatch = view_mode;
+    // Zoom + focus request captures for makeLarger/makeSmaller and
+    // focusOnFile/focusOnMagic (Signal handles are Copy).
+    let mut tile_width_for_dispatch = tile_width;
+    let mut focus_request_for_dispatch = focus_request;
+    // Random-sort captures for `shuffleGalleryNow`: the same two
+    // Signals the Home toolbar's sort select writes (home.rs).
+    let mut sort_mode_for_dispatch = sort_mode;
+    let mut sort_seed_for_dispatch = sort_shuffle_seed;
     let mut settings_for_dispatch = settings;
     let mut status_for_dispatch = status_note;
     let mut error_dialog_for_dispatch = error_dialog;
@@ -2449,6 +2603,16 @@ pub fn App() -> Element {
                         screen_for_dispatch.set(target);
                     }
                     "startWizard" => screen_for_dispatch.set(Screen::Wizard),
+                    // Same path as the toolbar sort select: switch to
+                    // Random and reseed, which the App sort-persistence
+                    // effect writes to appState.currentSort. The reseed
+                    // runs even when Random is already active, so a
+                    // second press reshuffles (setting the equal mode
+                    // alone would not re-run the pipeline).
+                    "shuffleGalleryNow" => {
+                        sort_mode_for_dispatch.set(crate::query::SortMode::Random);
+                        sort_seed_for_dispatch.set(shuffle_seed_from_time());
+                    }
                     "clearAllFilters" => {
                         search_for_dispatch.set(String::new());
                         person_for_dispatch.set(String::new());
@@ -2519,6 +2683,190 @@ pub fn App() -> Element {
                             }
                         }
                     }
+                    // Flip the Full-view title gate through the same
+                    // guarded settings write as the other App-side
+                    // toggles: persist the inverse of the current
+                    // value (default true), then mirror the merged
+                    // settings into the Signal on success; a failed
+                    // save keeps the old value and is a status note.
+                    "showMoreInfo" => {
+                        let next = show_more_info_next(&settings_for_dispatch.read());
+                        match save_settings_edit(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            |s| crate::settings::set_tag_toggle_value(s, "showMoreInfo", next),
+                        ) {
+                            Ok(merged) => {
+                                if *settings_for_dispatch.read() != merged {
+                                    settings_for_dispatch.set(merged);
+                                }
+                            }
+                            Err(error) => {
+                                status_for_dispatch.set(format!(
+                                    "showMoreInfo setting not saved: {error}"
+                                ));
+                            }
+                        }
+                    }
+                    // Sidebar visibility toggle (the persons side rail
+                    // on Home): flip `buttonSettings.hideSidebar`.
+                    "hideSidebar" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "hideSidebar",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "sidebar setting not saved",
+                            &[("hideSidebar", next)],
+                        );
+                        // Focus may sit on a sidebar row the toggle just
+                        // hid: refocus the root so the dispatcher keeps
+                        // receiving keydowns (same rationale as the
+                        // screen-change refocus effect).
+                        if let Some(root_element) = root_mounted_for_dispatch.read().clone() {
+                            spawn(async move {
+                                let _ = root_element.set_focus(true).await;
+                            });
+                        }
+                    }
+                    // File search: ensure the file-intersection filter row
+                    // is enabled and the sidebar visible, then ask Home to
+                    // focus its input (the request is one-shot and waits
+                    // for the input to mount).
+                    "focusOnFile" => {
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "file search filter setting not saved",
+                            &[("fileIntersection", true), ("hideSidebar", false)],
+                        );
+                        focus_request_for_dispatch.set(Some("fileIntersection"));
+                    }
+                    // Magic search: same shape, enabling the magic input.
+                    "focusOnMagic" => {
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "magic search filter setting not saved",
+                            &[("magic", true), ("hideSidebar", false)],
+                        );
+                        focus_request_for_dispatch.set(Some("magic"));
+                    }
+                    // Fuzzy search: the same shape for the fuzzy input.
+                    "fuzzySearch" => {
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "fuzzy search filter setting not saved",
+                            &[("fuzzy", true), ("hideSidebar", false)],
+                        );
+                        focus_request_for_dispatch.set(Some("fuzzy"));
+                    }
+                    // Minimal mode: the five-way composite (see
+                    // `minimal_mode_transition`), persisted in one edit.
+                    "toggleMinimalMode" => {
+                        let next = minimal_mode_transition(&settings_for_dispatch.read());
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "minimal mode settings not saved",
+                            &[
+                                ("hideTop", next.hide_top),
+                                ("hideSidebar", next.hide_sidebar),
+                                ("showTagTray", next.show_tag_tray),
+                                ("hideRibbon", next.hide_ribbon),
+                                ("showMoreInfo", next.show_more_info),
+                            ],
+                        );
+                        // The header/ribbon/sidebar may have held focus
+                        // and just been hidden: keep keydowns reaching the
+                        // root dispatcher (the escape hatch for minimal
+                        // mode).
+                        if let Some(root_element) = root_mounted_for_dispatch.read().clone() {
+                            spawn(async move {
+                                let _ = root_element.set_focus(true).await;
+                            });
+                        }
+                    }
+                    // Compact tile density toggle.
+                    "compactView" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "compactView",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "compact view setting not saved",
+                            &[("compactView", next)],
+                        );
+                    }
+                    // `showAutoTags` is the `showTags` toggle: tag names
+                    // under the thumbnail captions.
+                    "showAutoTags" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "showTags",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "show tags setting not saved",
+                            &[("showTags", next)],
+                        );
+                    }
+                    // Zoom: step the in-memory tile width, clamped by
+                    // `next_tile_width` (no settings write; Angular keeps
+                    // imgs-per-row in memory too).
+                    "makeLarger" => {
+                        let next = crate::home::next_tile_width(
+                            *tile_width_for_dispatch.read(),
+                            true,
+                        );
+                        tile_width_for_dispatch.set(next);
+                    }
+                    "makeSmaller" => {
+                        let next = crate::home::next_tile_width(
+                            *tile_width_for_dispatch.read(),
+                            false,
+                        );
+                        tile_width_for_dispatch.set(next);
+                    }
+                    // Bottom tag tray toggle.
+                    "showTagTray" => {
+                        let next = !crate::settings::get_tag_toggle(
+                            &settings_for_dispatch.read(),
+                            "showTagTray",
+                            false,
+                        );
+                        persist_toggle_edits(
+                            &snapshot_for_dispatch,
+                            &state_for_dispatch.settings_file(),
+                            settings_for_dispatch,
+                            status_for_dispatch,
+                            "tag tray setting not saved",
+                            &[("showTagTray", next)],
+                        );
+                    }
                     // Same close path as tray Quit: show + focus
                     // first so a vetoed close (save failure) leaves
                     // the window visible with the error dialog in
@@ -2528,12 +2876,23 @@ pub fn App() -> Element {
                         desktop_for_dispatch.set_focus();
                         desktop_for_dispatch.close();
                     }
-                    // Every other mapped action resolves but is
-                    // inert until its target feature exists.
+                    // Guard for hand-edited shortcut maps naming an
+                    // action the shell does not know: all 23
+                    // display-order actions plus quit have an arm
+                    // above, so this is only reachable for unknown
+                    // names.
                     _ => {}
                 }
             },
-            header { class: "app-header",
+            // `hideTop` (toggleMinimalMode): the nav header hides, the
+            // root keydown dispatcher keeps working (it is on the
+            // always-mounted root). The visible branch spells out
+            // `display` because the renderer's style diff restores
+            // properties the new style string omits: an empty style
+            // would leave `display:none` in place forever.
+            header {
+                class: "app-header",
+                style: if hide_top_on { "display:none;" } else { "display:flex;" },
                 span { class: "title-lg", "Video Hub App 3" }
                 button {
                     class: "btn btn-ghost",
@@ -2707,6 +3066,13 @@ pub fn App() -> Element {
                                 show_video_notes_on,
                                 show_more_info_on,
                                 hover_scrub_on,
+                                hide_sidebar_on,
+                                hide_ribbon_on,
+                                show_tags_on,
+                                show_tag_tray_on,
+                                compact_view_on,
+                                tile_width,
+                                focus_request,
                             }
                             p { "status: {status_now}" }
                         }
@@ -2740,6 +3106,7 @@ pub fn App() -> Element {
                         crate::statistics::StatisticsView {
                             hub_object,
                             hub_path,
+                            screenshots_deleted,
                         }
                     },
                     Screen::Settings => rsx! {
@@ -2875,6 +3242,106 @@ mod tests {
         ));
         let on = json!({ "buttonSettings": { "openAtTimestamp": { "toggled": true } } });
         assert!(crate::settings::get_tag_toggle(&on, "openAtTimestamp", false));
+    }
+
+    #[test]
+    fn show_more_info_next_inverts_current_toggle() {
+        // Absent key: default true -> next false.
+        assert!(!show_more_info_next(&json!({})));
+        // Non-bool toggled also falls back to the default.
+        assert!(!show_more_info_next(
+            &json!({ "buttonSettings": { "showMoreInfo": { "toggled": "yes" } } })
+        ));
+        // Explicit values invert.
+        assert!(!show_more_info_next(
+            &json!({ "buttonSettings": { "showMoreInfo": { "toggled": true } } })
+        ));
+        assert!(show_more_info_next(
+            &json!({ "buttonSettings": { "showMoreInfo": { "toggled": false } } })
+        ));
+    }
+
+    #[test]
+    fn minimal_mode_transition_flips_five_toggles() {
+        // Absent settings: defaults (hideTop/hideSidebar/hideRibbon
+        // false, showMoreInfo true) flip; the tag tray is always
+        // forced off.
+        assert_eq!(
+            minimal_mode_transition(&json!({})),
+            MinimalModeNext {
+                hide_top: true,
+                hide_sidebar: true,
+                hide_ribbon: true,
+                show_more_info: false,
+                show_tag_tray: false,
+            }
+        );
+        // Non-bool values fall back to the defaults, exactly like the
+        // App-body reads.
+        assert_eq!(
+            minimal_mode_transition(&json!({ "buttonSettings": {
+                "hideTop": { "toggled": "yes" },
+                "showMoreInfo": { "toggled": 1 }
+            }})),
+            MinimalModeNext {
+                hide_top: true,
+                hide_sidebar: true,
+                hide_ribbon: true,
+                show_more_info: false,
+                show_tag_tray: false,
+            }
+        );
+        // Explicit values invert, and an already-on tray is turned off.
+        let settings = json!({ "buttonSettings": {
+            "hideTop": { "toggled": true },
+            "hideSidebar": { "toggled": true },
+            "hideRibbon": { "toggled": true },
+            "showMoreInfo": { "toggled": false },
+            "showTagTray": { "toggled": true }
+        }});
+        assert_eq!(
+            minimal_mode_transition(&settings),
+            MinimalModeNext {
+                hide_top: false,
+                hide_sidebar: false,
+                hide_ribbon: false,
+                show_more_info: true,
+                show_tag_tray: false,
+            }
+        );
+    }
+
+    #[test]
+    fn minimal_mode_transition_round_trips_visibility() {
+        // Apply the transition to a settings object (the dispatcher's
+        // one-edit write), then apply it again: the four visibility
+        // toggles return to their starting values and the tray stays
+        // off.
+        fn apply(settings: &mut Value, next: MinimalModeNext) {
+            for (key, value) in [
+                ("hideTop", next.hide_top),
+                ("hideSidebar", next.hide_sidebar),
+                ("hideRibbon", next.hide_ribbon),
+                ("showMoreInfo", next.show_more_info),
+                ("showTagTray", next.show_tag_tray),
+            ] {
+                crate::settings::set_tag_toggle_value(settings, key, value);
+            }
+        }
+        let mut settings = json!({});
+        let first = minimal_mode_transition(&settings);
+        apply(&mut settings, first);
+        assert!(crate::settings::get_tag_toggle(&settings, "hideTop", false));
+        assert!(crate::settings::get_tag_toggle(&settings, "hideSidebar", false));
+        assert!(crate::settings::get_tag_toggle(&settings, "hideRibbon", false));
+        assert!(!crate::settings::get_tag_toggle(&settings, "showMoreInfo", true));
+        let second = minimal_mode_transition(&settings);
+        apply(&mut settings, second);
+        assert!(!crate::settings::get_tag_toggle(&settings, "hideTop", false));
+        assert!(!crate::settings::get_tag_toggle(&settings, "hideSidebar", false));
+        assert!(!crate::settings::get_tag_toggle(&settings, "hideRibbon", false));
+        assert!(crate::settings::get_tag_toggle(&settings, "showMoreInfo", true));
+        assert!(!crate::settings::get_tag_toggle(&settings, "showTagTray", false));
     }
 
     #[test]

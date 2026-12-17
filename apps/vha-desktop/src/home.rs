@@ -1387,7 +1387,15 @@ pub fn visible_range(
     (start, end.max(start))
 }
 
-const TILE_W: f64 = 240.0;
+pub(crate) const TILE_W: f64 = 240.0;
+/// Tile-width zoom limits and step (`makeLarger`/`makeSmaller`).
+/// The default is `TILE_W`; one press moves one step and the value
+/// is clamped into `[TILE_W_MIN, TILE_W_MAX]` (the Angular zoom
+/// bounds imgs-per-row instead, this is the equivalent continuous
+/// bound for the fixed-width shell).
+const TILE_W_MIN: f64 = 160.0;
+const TILE_W_MAX: f64 = 480.0;
+const TILE_W_STEP: f64 = 40.0;
 const GRID_COLUMNS: usize = 4;
 /// Tile-grid virtualizer row (px). Whole pixels only: the spacer is
 /// `rows * GRID_ROW_H` and the window top is `first * GRID_ROW_H`, so
@@ -1492,6 +1500,46 @@ pub fn grid_columns_for(avail_w: f64, tile_w: f64) -> usize {
         return 1;
     }
     ((avail_w / tile_w).floor() as usize).max(1)
+}
+
+/// Next tile width for one zoom press: one `TILE_W_STEP` larger or
+/// smaller, clamped into `[TILE_W_MIN, TILE_W_MAX]`. A non-finite
+/// current value (never written by the app) restarts from the
+/// default `TILE_W`. The shell stores this once in a Signal; it is
+/// not persisted (Angular keeps imgs-per-row in memory too).
+pub(crate) fn next_tile_width(current: f64, larger: bool) -> f64 {
+    let base = if current.is_finite() { current } else { TILE_W };
+    let stepped = if larger {
+        base + TILE_W_STEP
+    } else {
+        base - TILE_W_STEP
+    };
+    stepped.clamp(TILE_W_MIN, TILE_W_MAX)
+}
+
+/// Content width of a thumbnail inside a grid tile: the tile width
+/// minus the tile's horizontal padding (4px per side at the normal
+/// density, none in compact view). Matches the pre-zoom fixed
+/// 240 - 8 = 232px exactly at the default tile width.
+pub(crate) fn thumbnail_image_width(tile_w: f64, compact_view: bool) -> f64 {
+    let pad = if compact_view { 0.0 } else { 4.0 };
+    (tile_w - 2.0 * pad).max(1.0)
+}
+
+/// Virtualizer row height for the Thumbnail/Clips tile grid. Image
+/// height stays the fixed 135px (the screenshot aspect is preserved
+/// by `object-fit: cover`, only the width follows the zoom), plus
+/// the caption line (fs-sm 12px * line-height 1.6 = 19.2), its 4px
+/// margin (0 in compact view), the optional auto-tags line (same
+/// 19.2, `showTags`), the tile padding (2*4, 0 compact) and the
+/// 1px border pair. Rounded to whole pixels; the default inputs
+/// reproduce the pre-existing 168px row exactly (168.2 rounded).
+pub(crate) fn thumbnail_row_height(compact_view: bool, show_tags: bool) -> usize {
+    let pad: f64 = if compact_view { 0.0 } else { 4.0 };
+    let caption_margin: f64 = if compact_view { 0.0 } else { 4.0 };
+    let caption: f64 = 19.2;
+    let tags: f64 = if show_tags { 19.2 } else { 0.0 };
+    (135.0 + caption + caption_margin + tags + 2.0 * pad + 2.0).round() as usize
 }
 
 /// Visible virtualizer rows for a measured viewport height: floor
@@ -1728,6 +1776,11 @@ fn TagFilterRow(
     clear_aria: &'static str,
     set: Signal<Vec<String>>,
     toggle_on: bool,
+    /// App-owned registry of mounted search inputs, keyed by input id.
+    /// Each row inserts its input's handle on mount; HomeView's
+    /// one-shot focus effect (shortcut `focusOnFile`/`focusOnMagic`/
+    /// `fuzzySearch`) looks the requested id up here.
+    mounted_inputs: Signal<std::collections::HashMap<&'static str, std::rc::Rc<MountedData>>>,
 ) -> Element {
     let set = set;
     let draft = use_signal(String::new);
@@ -1786,12 +1839,16 @@ fn TagFilterRow(
                     let mut input_draft = draft;
                     let mut enter_set = set;
                     let mut enter_draft = draft;
+                    let mut mounted_input = mounted_inputs;
                     rsx! {
                         input {
                             id: "{input_id}",
                             "aria-label": "{input_id}",
                             r#type: "text",
                             placeholder: "{placeholder}",
+                            onmounted: move |e: MountedEvent| {
+                                mounted_input.write().insert(input_id, e.data());
+                            },
                             value: "{draft_now}",
                             oninput: move |e: FormEvent| input_draft.set(e.value()),
                             onkeydown: move |e: KeyboardEvent| {
@@ -1843,6 +1900,10 @@ fn FolderTile(
     folder_path: Signal<String>,
     first_row: Signal<usize>,
     reduced_motion_on: bool,
+    /// Current tile width (the `makeLarger`/`makeSmaller` zoom
+    /// Signal): the preview box follows it so folder cells keep the
+    /// same geometry as file tiles.
+    tile_w: f64,
 ) -> Element {
     let mut folder_path = folder_path;
     let mut first_row = first_row;
@@ -1853,6 +1914,7 @@ fn FolderTile(
     let duration_badge = format_duration(folder.total_duration);
     let size_badge = format_file_size(folder.total_size);
     let clips_title = format!("{} [{} files]", folder.name, folder.count);
+    let preview_w = thumbnail_image_width(tile_w, false);
     rsx! {
         div {
             onclick: move |_| {
@@ -1874,7 +1936,7 @@ fn FolderTile(
                 }
             },
             class: "tile",
-            div { style: "position: relative; width: 232px; height: 135px; background: var(--media-bg);",
+            div { style: "position: relative; width: {preview_w}px; height: 135px; background: var(--media-bg);",
                 match mode {
                     ViewMode::Thumbnail => {
                         if folder.count == 1 {
@@ -1883,7 +1945,7 @@ fn FolderTile(
                                     img {
                                         key: "folder-thumb-{media_epoch}-{hash}",
                                         src: media_url("thumbnails", hash, "jpg"),
-                                        style: "width: 232px; height: 135px; object-fit: cover; display: block;",
+                                        style: "width: 100%; height: 135px; object-fit: cover; display: block;",
                                     }
                                 }
                             } else {
@@ -1891,7 +1953,7 @@ fn FolderTile(
                             }
                         } else {
                             rsx! {
-                                div { style: "display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; width: 232px; height: 135px;",
+                                div { style: "display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; width: {preview_w}px; height: 135px;",
                                     for hash in folder.preview_hashes.iter().take(4) {
                                         img {
                                             key: "folder-thumb-{media_epoch}-{hash}",
@@ -1904,7 +1966,7 @@ fn FolderTile(
                         }
                     }
                     ViewMode::Clips => rsx! {
-                        div { style: "display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; width: 232px; height: 135px;",
+                        div { style: "display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; width: {preview_w}px; height: 135px;",
                             for hash in folder.preview_hashes.iter().take(4) {
                                 // Reduced motion (UI review HIGH, 2.2.2):
                                 // autoplaying looped clips are motion the
@@ -3051,6 +3113,37 @@ pub fn HomeView(
     /// fraction. Thumbnail-tile hover scrub is likewise
     /// ungated (Slice 9 behavior, out of this slice's scope).
     hover_scrub_on: bool,
+    /// `buttonSettings.hideSidebar.toggled` (default false): hides
+    /// the persons side rail while on.
+    hide_sidebar_on: bool,
+    /// `buttonSettings.hideRibbon.toggled` (default false): hides
+    /// the top toolbar row (search + view-mode buttons). The
+    /// Angular equivalent is `appState.menuHidden`; the shell keeps
+    /// it as a buttonSettings toggle so the shortcut write path is
+    /// uniform.
+    hide_ribbon_on: bool,
+    /// `buttonSettings.showTags.toggled` (default false): shows the
+    /// displayed tags under each Thumbnail/Clips caption
+    /// (`showAutoTags` shortcut).
+    show_tags_on: bool,
+    /// `buttonSettings.showTagTray.toggled` (default false): shows
+    /// the bottom tag tray with the selected item's tags
+    /// (`showTagTray` shortcut).
+    show_tag_tray_on: bool,
+    /// `buttonSettings.compactView.toggled` (default false):
+    /// compact tile padding and caption spacing
+    /// (`compactView` shortcut).
+    compact_view_on: bool,
+    /// App-owned tile width (default `TILE_W`), stepped by the
+    /// `makeLarger`/`makeSmaller` shortcuts and clamped in
+    /// `next_tile_width`. Not persisted.
+    tile_width: Signal<f64>,
+    /// App-owned focus request for the search inputs
+    /// (`focusOnFile`/`focusOnMagic`/`fuzzySearch`): the named input
+    /// (`"fileIntersection"` / `"magic"` / `"fuzzy"`) takes focus
+    /// once mounted, then clears the request. Resolved against the
+    /// mounted-input registry every search input writes.
+    focus_request: Signal<Option<&'static str>>,
 ) -> Element {
     // All tag props are consumed below: the editor (Task 3) uses the
     // mutation/autoset callbacks, intersection/exclusion sets,
@@ -3261,7 +3354,10 @@ pub fn HomeView(
     let face_payload = face_index.read().clone();
     let persons = persons_from_payload(&face_payload);
     let person_filter_now = person_filter.read().clone();
-    let show_sidebar = show_persons_sidebar && !persons.is_empty();
+    // The side rail is the persons list: shown when that sidebar is
+    // enabled, not hidden by the `hideSidebar` shortcut toggle, and
+    // there are persons to list.
+    let show_sidebar = show_persons_sidebar && !hide_sidebar_on && !persons.is_empty();
     let sidebar_persons: Vec<PersonVm> = sidebar_person_ids(&persons)
         .iter()
         .filter_map(|id| persons.iter().find(|person| &person.person_id == id).cloned())
@@ -3807,6 +3903,34 @@ pub fn HomeView(
     let mut fuzzy_input = fuzzy_query;
     let mut starts_with_input = starts_with_query;
     let magic_now_text = magic_now.clone();
+    // One-shot focus for the search inputs (`focusOnFile` /
+    // `focusOnMagic` / `fuzzySearch`): every search input registers its
+    // mounted handle by id (TagFilterRow rows, magic, fuzzy), and this
+    // effect resolves the pending request once the target exists. The
+    // request clears before focusing so a later remount never
+    // re-steals focus; reading the registry subscribes the effect to
+    // mounts arriving after the request.
+    let search_inputs_mounted = use_signal(
+        std::collections::HashMap::<&'static str, std::rc::Rc<MountedData>>::new,
+    );
+    {
+        let mut focus_request_effect = focus_request;
+        let mounted_inputs_effect = search_inputs_mounted;
+        use_effect(move || {
+            let Some(target) = *focus_request_effect.read() else {
+                return;
+            };
+            let Some(element) = mounted_inputs_effect.read().get(target).cloned() else {
+                return;
+            };
+            focus_request_effect.set(None);
+            spawn(async move {
+                let _ = element.set_focus(true).await;
+            });
+        });
+    }
+    let mut magic_mounted_input = search_inputs_mounted;
+    let mut fuzzy_mounted_input = search_inputs_mounted;
     let regex_now_text = regex_now.clone();
     let fuzzy_now_text = fuzzy_now.clone();
     let starts_with_now_text = starts_with_query.read().clone();
@@ -3871,8 +3995,28 @@ pub fn HomeView(
         ),
     ];
 
-    let (geometry_columns, row_h) = grid_geometry(mode);
+    let (geometry_columns, geometry_row_h) = grid_geometry(mode);
     let is_thumb_grid = matches!(mode, ViewMode::Thumbnail | ViewMode::Clips);
+    // Tile-grid zoom and density: the tile width is the App-owned
+    // zoom Signal (makeLarger/makeSmaller); the row pitch recomputes
+    // from it (image height stays 135) plus the compact/showTags
+    // caption budget. Every other mode keeps its fixed geometry row.
+    let tile_w = *tile_width.read();
+    let row_h = if is_thumb_grid {
+        thumbnail_row_height(compact_view_on, show_tags_on)
+    } else {
+        geometry_row_h
+    };
+    let thumb_img_w = thumbnail_image_width(tile_w, compact_view_on);
+    // Both branches name `padding` explicitly: the renderer's style
+    // diff restores properties the new style string omits, so the
+    // compact `padding:0` would otherwise stick after toggling off.
+    let tile_padding_style = if compact_view_on { "padding:0;" } else { "padding:4px;" };
+    let caption_margin_style = if compact_view_on {
+        "margin:0;"
+    } else {
+        "margin:4px 0 0 0;"
+    };
     // Measured grid viewport (content width and available height of
     // the scroll container). Before the first ResizeObserver push both
     // values are 0 and the nominal constants stand in; afterwards the
@@ -3887,9 +4031,9 @@ pub fn HomeView(
             if grid_measured {
                 grid_view_w
             } else {
-                GRID_COLUMNS as f64 * TILE_W
+                GRID_COLUMNS as f64 * tile_w
             },
-            TILE_W,
+            tile_w,
         )
     } else {
         geometry_columns
@@ -3899,17 +4043,17 @@ pub fn HomeView(
             if grid_measured {
                 grid_view_h
             } else {
-                VISIBLE_ROWS as f64 * GRID_ROW_H as f64
+                VISIBLE_ROWS as f64 * row_h as f64
             },
-            GRID_ROW_H,
+            row_h,
         )
     } else {
         VISIBLE_ROWS
     };
     // The window starts at a partial row (scroll_top is not a row
     // multiple), so one overscan row covers the viewport bottom. The
-    // old fixed 840px viewport was exactly 5 × GRID_ROW_H, which hid
-    // this; a measured viewport always has a remainder.
+    // old fixed viewport was exactly 5 rows, which hid this; a
+    // measured viewport always has a remainder.
     let window_rows = if is_thumb_grid {
         visible_rows + 1
     } else {
@@ -3977,10 +4121,10 @@ pub fn HomeView(
         if grid_measured {
             format!(
                 "height:{}px;",
-                grid_viewport_height(grid_view_h, GRID_ROW_H)
+                grid_viewport_height(grid_view_h, row_h)
             )
         } else {
-            format!("height:{}px;", VISIBLE_ROWS * GRID_ROW_H)
+            format!("height:{}px;", VISIBLE_ROWS * row_h)
         }
     } else {
         format!("height:{view_height}px;")
@@ -3999,7 +4143,15 @@ pub fn HomeView(
         div {
             class: "home-fill",
             style: "width: 100%; flex: 1; min-height: 0; display: flex; flex-direction: column;",
-            div { class: "toolbar-row", style: "margin-bottom: 8px;",
+            // `hideRibbon` (toggleMinimalMode): the whole toolbar row
+            // stays mounted but hidden, so the search input keeps its
+            // text and view-mode handlers keep their Signals. Both
+            // branches spell out `display`: the renderer's style diff
+            // restores omitted properties, so a restore string without
+            // it would keep `display:none`.
+            div {
+                class: "toolbar-row",
+                style: if hide_ribbon_on { "display:none;" } else { "display:flex; margin-bottom: 8px;" },
                 input {
                     r#type: "text",
                     placeholder: "検索 (名前・ファイル名・パス)",
@@ -4128,6 +4280,7 @@ pub fn HomeView(
                         clear_aria: "clear tagUnion",
                         set: tag_union,
                         toggle_on: union_on,
+                        mounted_inputs: search_inputs_mounted,
                     }
                     TagFilterRow {
                         key: "tagIntersection",
@@ -4137,6 +4290,7 @@ pub fn HomeView(
                         clear_aria: "clear tagIntersection",
                         set: tag_intersection,
                         toggle_on: intersection_on,
+                        mounted_inputs: search_inputs_mounted,
                     }
                     TagFilterRow {
                         key: "tagExclusion",
@@ -4146,6 +4300,7 @@ pub fn HomeView(
                         clear_aria: "clear tagExclusion",
                         set: tag_exclusion,
                         toggle_on: exclusion_on,
+                        mounted_inputs: search_inputs_mounted,
                     }
                     if batch_on {
                         {
@@ -4216,11 +4371,15 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", "Magic検索" }
                         input {
+                            id: "magic",
                             "aria-label": "magic",
                             r#type: "text",
                             placeholder: "Magic検索 (パス・ファイル名・タグ・人物名)",
                             value: "{magic_now_text}",
                             oninput: move |e: FormEvent| magic_input.set(e.value()),
+                            onmounted: move |e: MountedEvent| {
+                                magic_mounted_input.write().insert("magic", e.data());
+                            },
                             class: "field search-input",
                         }
                     }
@@ -4245,11 +4404,15 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", "あいまい検索" }
                         input {
+                            id: "fuzzy",
                             "aria-label": "fuzzy",
                             r#type: "text",
                             placeholder: "あいまい検索 (3文字以上)",
                             value: "{fuzzy_now_text}",
                             oninput: move |e: FormEvent| fuzzy_input.set(e.value()),
+                            onmounted: move |e: MountedEvent| {
+                                fuzzy_mounted_input.write().insert("fuzzy", e.data());
+                            },
                             class: "field search-input",
                         }
                     }
@@ -4275,6 +4438,7 @@ pub fn HomeView(
                     clear_aria: "clear folderUnion",
                     set: folder_union,
                     toggle_on: folder_union_on,
+                    mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
                     key: "folderIntersection",
@@ -4284,6 +4448,7 @@ pub fn HomeView(
                     clear_aria: "clear folderIntersection",
                     set: folder_intersection,
                     toggle_on: folder_intersection_on,
+                    mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
                     key: "folderExclusion",
@@ -4293,6 +4458,7 @@ pub fn HomeView(
                     clear_aria: "clear folderExclusion",
                     set: folder_exclusion,
                     toggle_on: folder_exclusion_on,
+                    mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
                     key: "fileUnion",
@@ -4302,6 +4468,7 @@ pub fn HomeView(
                     clear_aria: "clear fileUnion",
                     set: file_union,
                     toggle_on: file_union_on,
+                    mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
                     key: "fileIntersection",
@@ -4311,6 +4478,7 @@ pub fn HomeView(
                     clear_aria: "clear fileIntersection",
                     set: file_intersection,
                     toggle_on: file_intersection_on,
+                    mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
                     key: "fileExclusion",
@@ -4320,6 +4488,7 @@ pub fn HomeView(
                     clear_aria: "clear exclude",
                     set: file_exclusion,
                     toggle_on: file_exclusion_on,
+                    mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
                     key: "videoNotes",
@@ -4329,6 +4498,7 @@ pub fn HomeView(
                     clear_aria: "clear videoNotes",
                     set: notes_tokens,
                     toggle_on: notes_on,
+                    mounted_inputs: search_inputs_mounted,
                 }
                 div { style: "display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 6px 0;",
                     for (toggle_key, toggle_label, toggle_checked) in [
@@ -4577,7 +4747,7 @@ pub fn HomeView(
                             div {
                                 style: match mode {
                                     ViewMode::Thumbnail | ViewMode::Clips => format!(
-                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({columns}, {TILE_W}px); grid-auto-rows: {GRID_ROW_H}px;",
+                                        "position:absolute; top:{}px; left:0; right:0; display:grid; grid-template-columns: repeat({columns}, {tile_w}px); grid-auto-rows: {row_h}px;",
                                         first * row_h
                                     ),
                                     // Details (Slice 11, Task 2): the
@@ -4673,6 +4843,28 @@ pub fn HomeView(
                                         let is_batch_selected =
                                             selection_indices.contains(&item.index);
                                         let title = if item.clean_name.is_empty() { item.file_name.clone() } else { item.clean_name.clone() };
+                                        // `showTags` shortcut: the displayed tag
+                                        // names under the tile caption (thumb
+                                        // grid only; the fixed row budget above
+                                        // reserves the extra line while on).
+                                        let tile_tags = if show_tags_on && is_thumb_grid {
+                                            let chips = display_tags(
+                                                &item.tags,
+                                                &item.clean_name,
+                                                &item.partial_path,
+                                                manual_tags_on,
+                                                auto_file_on,
+                                                auto_folder_on,
+                                                &tag_colors,
+                                            );
+                                            chips
+                                                .into_iter()
+                                                .map(|chip| chip.name)
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        } else {
+                                            String::new()
+                                        };
                                         // Files-row labels (Task 3): mapped
                                         // display strings with derived
                                         // fallbacks; cloned title so the
@@ -4745,7 +4937,11 @@ pub fn HomeView(
                                             // rounding can never stretch it.
                                             format!("width:100%; height:{full_height}px; position:relative; overflow:hidden;")
                                         } else {
-                                            "width:100%;".to_string()
+                                            // Thumbnail/Clips tile: compact
+                                            // view drops the 4px tile
+                                            // padding so the image fills
+                                            // more of the zoomed track.
+                                            format!("width:100%;{tile_padding_style}")
                                         };
                                         let tile_class = if is_batch_selected {
                                             "tile is-batch"
@@ -4972,7 +5168,7 @@ pub fn HomeView(
                                                             *film_w_move.read(),
                                                         ));
                                                     } else {
-                                                        scrub.set((x / TILE_W).clamp(0.0, 1.0));
+                                                        scrub.set((x / tile_w).clamp(0.0, 1.0));
                                                     }
                                                 },
                                                 onclick: move |e: MouseEvent| {
@@ -5163,14 +5359,14 @@ pub fn HomeView(
                                                             rsx! {
                                                                 div {
                                                                     style: format!(
-                                                                        "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
+                                                                        "width:{thumb_img_w}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
                                                                         (item.screens + 1) * 100
                                                                     ),
                                                                 }
                                                             }
                                                         } else {
                                                             rsx! {
-                                                                img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                                img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:{thumb_img_w}px; height:135px; object-fit:cover; display:block;" }
                                                             }
                                                         }
                                                     }
@@ -5192,12 +5388,12 @@ pub fn HomeView(
                                                                     muted: true,
                                                                     loop: true,
                                                                     playsinline: true,
-                                                                    style: "width:232px; height:135px; object-fit:cover; display:block;",
+                                                                    style: "width:{thumb_img_w}px; height:135px; object-fit:cover; display:block;",
                                                                 }
                                                             }
                                                         } else {
                                                             rsx! {
-                                                                img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                                img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:{thumb_img_w}px; height:135px; object-fit:cover; display:block;" }
                                                             }
                                                         }
                                                     }
@@ -5453,12 +5649,12 @@ pub fn HomeView(
                                                                     if is_hovered {
                                                                         div {
                                                                             style: format!(
-                                                                                "width:{TILE_W}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
+                                                                                "width:{thumb_img_w}px; height:135px; background-image:url('{film_url}'); background-repeat:no-repeat; background-size:{}% 100%; background-position-x:{scrub_pct}%; background-color:var(--media-bg);",
                                                                                 (item.screens + 1) * 100
                                                                             ),
                                                                         }
                                                                     } else {
-                                                                        img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:232px; height:135px; object-fit:cover; display:block;" }
+                                                                        img { key: "thumb-{media_epoch}-{item.hash}", src: thumb_url.clone(), style: "width:{thumb_img_w}px; height:135px; object-fit:cover; display:block;" }
                                                                     }
                                                                 }
                                                                 div { style: "flex: 1; min-width: 0; overflow: hidden;",
@@ -5507,7 +5703,14 @@ pub fn HomeView(
                                                     && mode != ViewMode::Details
                                                     && mode != ViewMode::Details2
                                                 {
-                                                    p { class: "tile-caption", style: "margin:4px 0 0 0;", "{title}" }
+                                                    p { class: "tile-caption", style: "{caption_margin_style}", "{title}" }
+                                                    if show_tags_on && is_thumb_grid {
+                                                        p {
+                                                            class: "meta",
+                                                            style: "margin:0; font-size: var(--fs-xs); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--text-muted);",
+                                                            "{tile_tags}"
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -5533,6 +5736,7 @@ pub fn HomeView(
                                                         folder_path,
                                                         first_row,
                                                         reduced_motion_on,
+                                                        tile_w,
                                                     }
                                                 }
                                             }
@@ -6261,6 +6465,40 @@ pub fn HomeView(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                // Bottom tag tray (`showTagTray` shortcut): the selected
+                // item's displayed tags plus the active tag filter sets,
+                // so the tray is useful with or without a selection.
+                if show_tag_tray_on {
+                    div {
+                        class: "tag-tray",
+                        style: "margin-top: 8px; padding: 6px 8px; border-top: 1px solid var(--border); display: flex; gap: 6px; align-items: center; flex-wrap: wrap;",
+                        span { style: "font-weight: bold; font-size: 12px;", "タグトレイ" }
+                        if selected_chips.is_empty()
+                            && union_now.is_empty()
+                            && intersection_now.is_empty()
+                            && exclusion_now.is_empty()
+                        {
+                            span { class: "meta", "選択中のアイテムのタグがここに表示されます" }
+                        }
+                        for chip in selected_chips.iter() {
+                            span {
+                                key: "tray-{chip.name}",
+                                class: "filter-chip",
+                                style: "border-color: {chip.color};",
+                                "{chip.name}"
+                            }
+                        }
+                        for token in union_now {
+                            span { key: "tray-or-{token}", class: "filter-chip", "OR: {token}" }
+                        }
+                        for token in intersection_now {
+                            span { key: "tray-and-{token}", class: "filter-chip", "AND: {token}" }
+                        }
+                        for token in exclusion_now {
+                            span { key: "tray-not-{token}", class: "filter-chip", "除外: {token}" }
                         }
                     }
                 }
@@ -7743,6 +7981,61 @@ mod tests {
         assert!(!folder_stage_active(false, ViewMode::Files));
         assert!(!folder_stage_active(false, ViewMode::Clips));
         assert!(!folder_stage_active(false, ViewMode::Filmstrip));
+    }
+
+    #[test]
+    fn next_tile_width_steps_and_clamps() {
+        // One step per press from the default.
+        assert_eq!(next_tile_width(TILE_W, true), 280.0);
+        assert_eq!(next_tile_width(TILE_W, false), 200.0);
+        // Clamped at both ends, including a partial step.
+        assert_eq!(next_tile_width(TILE_W_MAX, true), TILE_W_MAX);
+        assert_eq!(next_tile_width(TILE_W_MIN, false), TILE_W_MIN);
+        assert_eq!(next_tile_width(TILE_W_MAX - 10.0, true), TILE_W_MAX);
+        assert_eq!(next_tile_width(TILE_W_MIN + 10.0, false), TILE_W_MIN);
+        // Away from an edge the step is exact.
+        assert_eq!(next_tile_width(TILE_W_MAX, false), TILE_W_MAX - TILE_W_STEP);
+        assert_eq!(next_tile_width(TILE_W_MIN, true), TILE_W_MIN + TILE_W_STEP);
+        // Non-finite current restarts from the default.
+        assert_eq!(next_tile_width(f64::NAN, true), TILE_W + TILE_W_STEP);
+        assert_eq!(next_tile_width(f64::INFINITY, false), TILE_W - TILE_W_STEP);
+        assert_eq!(next_tile_width(f64::NEG_INFINITY, true), TILE_W + TILE_W_STEP);
+    }
+
+    #[test]
+    fn grid_columns_for_scales_with_tile_width() {
+        // Same viewport, narrower tiles -> more columns (zoom in),
+        // wider tiles -> fewer (zoom out).
+        assert_eq!(grid_columns_for(960.0, 160.0), 6);
+        assert_eq!(grid_columns_for(960.0, 240.0), 4);
+        assert_eq!(grid_columns_for(960.0, 480.0), 2);
+        // A tile wider than the viewport still yields one column.
+        assert_eq!(grid_columns_for(100.0, 480.0), 1);
+    }
+
+    #[test]
+    fn thumbnail_image_width_tracks_zoom_and_compact() {
+        // Default zoom matches the pre-zoom fixed 232px image.
+        assert_eq!(thumbnail_image_width(TILE_W, false), 232.0);
+        // Compact view drops the 4px padding per side.
+        assert_eq!(thumbnail_image_width(TILE_W, true), 240.0);
+        assert_eq!(thumbnail_image_width(320.0, false), 312.0);
+        // Degenerate widths never yield a non-positive image.
+        assert_eq!(thumbnail_image_width(4.0, false), 1.0);
+    }
+
+    #[test]
+    fn thumbnail_row_height_defaults_to_the_pinned_row() {
+        // Default density without tags reproduces the pinned row.
+        assert_eq!(thumbnail_row_height(false, false), GRID_ROW_H);
+        // Compact drops the padding and caption margin.
+        assert_eq!(thumbnail_row_height(true, false), 156);
+        // The tags line adds one caption line.
+        assert_eq!(thumbnail_row_height(false, true), 187);
+        assert_eq!(thumbnail_row_height(true, true), 175);
+        // Monotone: compact is never taller, tags never shorter.
+        assert!(thumbnail_row_height(true, false) < thumbnail_row_height(false, false));
+        assert!(thumbnail_row_height(false, true) > thumbnail_row_height(false, false));
     }
 
     #[test]
