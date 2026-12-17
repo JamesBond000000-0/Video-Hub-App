@@ -493,24 +493,42 @@ export function extractAnyMissingThumbs(fullArray: ImageElement[]): void {
 /**
  * !!! WARNING !!! THIS FUNCTION WILL DELETE STUFF !!!
  *
- * Scan the provided directory and delete any file not in `hashesPresent`
+ * Scan the generated-media folders inside `directory` and delete any file
+ * whose name is not in `hashesPresent`.
+ * Only `thumbnails`, `filmstrips`, `clips` and `previews` are ever scanned --
+ * other folders such as `faces` (face crops) are never touched.
  * @param hashesPresent
  * @param directory
  */
 export function removeThumbnailsNotInHub(hashesPresent: Map<string, 1>, directory: string): void {
 
+  if (hashesPresent.size === 0) {
+    // nothing to compare against: deleting now could wipe every screenshot
+    GLOBALS.angularApp.sender.send('number-of-screenshots-deleted', 0);
+    return;
+  }
+
   deleteThumbQueue.pause();
   numberOfThumbsDeleted = 0;
 
-  const crawler = new fdir()
-    .withFullPaths()
-    .filter((file: string) => {
-      const  it: string = file.toLowerCase();
-      return it.endsWith('.jpg') || it.endsWith('.mp4');
-    })
-    .crawl(directory);
+  const generatedMediaFolders: string[] = ['thumbnails', 'filmstrips', 'clips', 'previews'];
 
-  crawler.withPromise().then((files: string[]) => {
+  const crawls: Promise<string[]>[] = generatedMediaFolders
+    .map((subfolder: string) => path.join(directory, subfolder))
+    .filter((folderPath: string) => fs.existsSync(folderPath))
+    .map((folderPath: string) => new fdir()
+      .withFullPaths()
+      .filter((file: string) => {
+        const it: string = file.toLowerCase();
+        return it.endsWith('.jpg') || it.endsWith('.mp4');
+      })
+      .crawl(folderPath)
+      .withPromise()
+    );
+
+  Promise.all(crawls).then((results: string[][]) => {
+
+    const files: string[] = ([] as string[]).concat(...results);
 
     files.forEach((file: string) => {
       const parsedPath = path.parse(file);
@@ -528,6 +546,9 @@ export function removeThumbnailsNotInHub(hashesPresent: Map<string, 1>, director
       deleteThumbQueue.resume(); // else only send message after the delete queue is finished
     }
 
+  }).catch((err) => {
+    console.log('Error while scanning for old screenshots:', err);
+    GLOBALS.angularApp.sender.send('number-of-screenshots-deleted', 0);
   });
 
 }
