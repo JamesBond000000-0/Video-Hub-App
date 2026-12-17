@@ -19,6 +19,7 @@ use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use vha_core::events::CoreEvent;
 use vha_core::state::VhaState;
 
 use crate::close_state::{
@@ -281,11 +282,11 @@ fn trace_root_keydown(line: String) {
 }
 
 /// Route one core emission into the shell Signals. Called only from the
-/// `use_future` recv loop in the App (Dioxus runtime). Unknown channels
-/// are logged and dropped (later tasks extend this routing).
+/// `use_future` recv loop in the App (Dioxus runtime), which logs and
+/// drops channels that [`CoreEvent::from_channel`] does not know.
 #[allow(clippy::too_many_arguments)]
 fn handle_event(
-    channel: &str,
+    event: CoreEvent,
     args: Vec<Value>,
     mut error_dialog: Signal<Option<ErrorDialog>>,
     mut progress_text: Signal<String>,
@@ -335,9 +336,9 @@ fn handle_event(
     mut folder_path: Signal<String>,
     mut screenshots_deleted: Signal<Option<u64>>,
 ) {
-    match channel {
+    match event {
         // args: [title, content, details] exactly as core emits them.
-        "show-msg-dialog" => {
+        CoreEvent::ShowMsgDialog => {
             error_dialog.set(Some(ErrorDialog {
                 title: arg_text(&args, 0),
                 content: arg_text(&args, 1),
@@ -345,7 +346,7 @@ fn handle_event(
             }));
         }
         // args: [current, total, stage, ...]
-        "import-progress-update" => {
+        CoreEvent::ImportProgressUpdate => {
             let current = arg_text(&args, 0);
             let total = arg_text(&args, 1);
             let stage = arg_text(&args, 2);
@@ -390,7 +391,7 @@ fn handle_event(
         // stages (done -> false) plus the Err / please-fix-hub-name
         // / cancel resets, so cancel stays reachable (App-level
         // header button) for the whole extraction.
-        "final-object-returning" => {
+        CoreEvent::FinalObjectReturning => {
             let path = arg_text(&args, 1);
             let hub_value = args.into_iter().next();
             let hub_name = hub_value
@@ -541,7 +542,7 @@ fn handle_event(
         // exists; its own show-msg-dialog accompanies it. Angular
         // resets importStage='done' (home.component.ts:508-512),
         // re-enabling Create — mirror that here.
-        "please-fix-hub-name" => {
+        CoreEvent::PleaseFixHubName => {
             importing.set(false);
             status_note.set("hub already exists: please choose a different name".to_string());
         }
@@ -551,13 +552,13 @@ fn handle_event(
         // follows the wizard fallback so the user can create or pick
         // another hub; an extra dialog here would stack a second one
         // on top of core's.
-        "please-open-wizard" => {
+        CoreEvent::PleaseOpenWizard => {
             screen.set(Screen::Wizard);
         }
         // Fires once per connected source right after
         // `final-object-returning` on hub open. No UI action this
         // task beyond a status note; never an error.
-        "directory-now-connected" => {
+        CoreEvent::DirectoryNowConnected => {
             status_note.set(format!(
                 "directory connected: {}",
                 arg_text(&args, 1)
@@ -568,7 +569,7 @@ fn handle_event(
         // on disk is only written later (on save), so the shell
         // accumulates elements into the in-memory hub object — the
         // grid then grows to the imported count during the scan.
-        "new-video-meta" => {
+        CoreEvent::NewVideoMeta => {
             if let Some(element) = args.into_iter().next() {
                 let mut token = None;
                 {
@@ -602,7 +603,7 @@ fn handle_event(
         }
         // Emitted by core open handlers when the media file (or the
         // preferred player) cannot be started.
-        "file-not-found" => {
+        CoreEvent::FileNotFound => {
             error_dialog.set(Some(ErrorDialog {
                 title: "エラー".to_string(),
                 content: "ファイルが見つかりませんでした".to_string(),
@@ -613,7 +614,7 @@ fn handle_event(
         // the startup-loaded settings Signal (and its snapshot mirror).
         // Nothing in core emits this for the shell's own local saves,
         // so there is no save loop.
-        "settings-returning" => {
+        CoreEvent::SettingsReturning => {
             if let Some(value) = args.into_iter().next() {
                 if let Ok(mut snap) = snapshot.lock() {
                     snap.settings = value.clone();
@@ -626,7 +627,7 @@ fn handle_event(
         // deliberately NOT cleared here (spec amendment): indices
         // refresh it via face-person-faces-returning, which core
         // emits after the index (e.g. face-set-face-excluded).
-        "face-index-returning" => {
+        CoreEvent::FaceIndexReturning => {
             face_index.set(args.into_iter().next().unwrap_or(Value::Null));
             // Payload-version bump (Persons two-click arm resets key
             // off this; see persons.rs PersonsView).
@@ -634,18 +635,18 @@ fn handle_event(
             *version += 1;
         }
         // args: [status]
-        "face-model-status-returning" => {
+        CoreEvent::FaceModelStatusReturning => {
             face_model_status.set(args.into_iter().next().unwrap_or(Value::Null));
         }
         // args: [personId, faces[]]
-        "face-person-faces-returning" => {
+        CoreEvent::FacePersonFacesReturning => {
             let person_id = arg_text(&args, 0);
             let faces = args.into_iter().nth(1).unwrap_or(Value::Null);
             face_faces_person.set(person_id);
             face_faces.set(faces);
         }
         // args: [progress]
-        "face-download-progress" => {
+        CoreEvent::FaceDownloadProgress => {
             let payload = args.into_iter().next().unwrap_or(Value::Null);
             // Face packs and the speech model share this channel; the
             // speech model's "asr" pack feeds the transcription section.
@@ -656,7 +657,7 @@ fn handle_event(
             }
         }
         // args: [done, total, fileName]; the item at `done` is starting.
-        "transcription-progress" => {
+        CoreEvent::TranscriptionProgress => {
             transcription_progress.set(Some(crate::home::TranscriptionProgress {
                 done: arg_u64(&args, 0),
                 total: arg_u64(&args, 1),
@@ -667,7 +668,7 @@ fn handle_event(
         // saved. Bumping the version reloads the details-pane viewer,
         // and the hash's search-index entry refreshes so the transcript
         // filter and Magic search see the new text without a reopen.
-        "transcription-done" => {
+        CoreEvent::TranscriptionDone => {
             {
                 let mut version = transcript_version.write();
                 *version += 1;
@@ -690,7 +691,7 @@ fn handle_event(
         }
         // args: [hash, message]; the queue continues with the next
         // video, so only the row/status are updated.
-        "transcription-error" => {
+        CoreEvent::TranscriptionError => {
             let hash = arg_text(&args, 0);
             let message = arg_text(&args, 1);
             status_note.set(if hash.is_empty() {
@@ -704,7 +705,7 @@ fn handle_event(
         // Core notifies a completed scan (face_infer worker) with no
         // args; re-request the index through the sink like Angular's
         // FaceService handler.
-        "face-index-updated" => {
+        CoreEvent::FaceIndexUpdated => {
             sink.emit("face-get-index", vec![]);
         }
         // Sink loopback dispatch for face requests: the desktop has
@@ -717,10 +718,10 @@ fn handle_event(
         // re-enter above as *-returning channels. Errors here only
         // mean no reply is queued; the cleared/previous Signals
         // stand.
-        "face-get-index" => {
+        CoreEvent::FaceGetIndex => {
             let _ = vha_core::handlers::face_get_index(state, sink);
         }
-        "face-get-model-status" => {
+        CoreEvent::FaceGetModelStatus => {
             let _ = vha_core::handlers::face_model_status(state, sink);
         }
         // Warm open (Phase 4 Task 3): core `handle_external_hub_path`
@@ -737,7 +738,7 @@ fn handle_event(
         // shell only records the status note). The not-ready branch
         // never reaches here: core stashes the path and the
         // cold-open future pulls it at startup.
-        "open-hub-file-from-os" => {
+        CoreEvent::OpenHubFileFromOs => {
             let path = arg_text(&args, 0);
             if !path.is_empty() {
                 if let Err(error) = crate::close_state::flush_previous_hub_before_open(
@@ -767,7 +768,7 @@ fn handle_event(
         // `replaceFileNameInFinalArray`) and the hub saves once; on
         // failure the element is untouched and the error note carries
         // the core errMsg (a RIGHTCLICK.* localization key).
-        "rename-file-response" => {
+        CoreEvent::RenameFileResponse => {
             let image_index = match args.get(0) {
                 Some(Value::Number(number)) => {
                     number.as_u64().map(|value| value as usize)
@@ -832,7 +833,7 @@ fn handle_event(
         // it), drop it from the batch selection, and save the hub so
         // the removal survives a restart (`hub::save` drops deleted
         // elements from disk).
-        "file-deleted" => {
+        CoreEvent::FileDeleted => {
             if let Some(item) = args.into_iter().next() {
                 let file_name = item
                     .get("fileName")
@@ -879,7 +880,7 @@ fn handle_event(
         // with no args from its worker thread through the sink):
         // bump the media epoch so thumbnails re-request with the
         // replaced pixels. No hub JSON changes for this action.
-        "thumbnail-replaced" => {
+        CoreEvent::ThumbnailReplaced => {
             let mut epoch = media_epoch.write();
             *epoch += 1;
             status_note.set("thumbnail replaced".to_string());
@@ -893,13 +894,19 @@ fn handle_event(
         // because the sweep runs in the background and may finish on
         // another screen - clearing immediately would hide the
         // number before anyone reads it.
-        "number-of-screenshots-deleted" => {
+        CoreEvent::NumberOfScreenshotsDeleted => {
             if let Some(count) = args.first().and_then(Value::as_u64) {
                 screenshots_deleted.set(Some(count));
             }
         }
-        other => {
-            eprintln!("vha-desktop: unhandled event channel '{other}' (dropped)");
+        // Scan bookkeeping with no shell-side action yet: kept as
+        // explicit no-ops (with the old dropped-channel log) so the
+        // exhaustive match stays the single list of routed channels.
+        CoreEvent::StartedWatchingThisDir | CoreEvent::AllFilesFoundInDir => {
+            eprintln!(
+                "vha-desktop: unhandled event channel '{}' (dropped)",
+                event.channel_name()
+            );
         }
     }
 }
@@ -1734,8 +1741,14 @@ pub fn App() -> Element {
             let receiver = event_rx_slot.lock().unwrap().take();
             if let Some(mut rx) = receiver {
                 while let Some((channel, args)) = rx.recv().await {
+                    let Some(event) = CoreEvent::from_channel(&channel) else {
+                        eprintln!(
+                            "vha-desktop: unhandled event channel '{channel}' (dropped)"
+                        );
+                        continue;
+                    };
                     handle_event(
-                        &channel,
+                        event,
                         args,
                         error_dialog,
                         progress_text,
