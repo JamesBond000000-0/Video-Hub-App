@@ -3191,6 +3191,244 @@ fn MetaEditor(
     }
 }
 
+/// Search/filter pipeline state for [`HomeView`]: the query text,
+/// token sets, range bounds, duplicate mode and every filter/sort
+/// toggle. Bundled from the former individual props; field names
+/// are unchanged.
+#[derive(Clone, Copy, PartialEq)]
+pub struct FilterProps {
+    /// App-owned search query text (Task 2: lifted alongside
+    /// `view_mode` so `clearAllFilters` can clear it from the root
+    /// dispatcher; the search input writes it here).
+    pub search_query: Signal<String>,
+    /// App-owned duplicate grouping mode for the panel (captured by
+    /// smart bins; independent of the duplicate filter checkboxes).
+    pub duplicate_mode: Signal<DupMode>,
+    // Tag props (Phase 3 Slice 3): the editor (Task 3) and the
+    // filter/batch UI (Task 4) consume these Signals, callbacks,
+    // and toggle bools. The blurbs below pin each prop's meaning.
+    /// App-owned tag filter set (union: include any).
+    pub tag_union: Signal<Vec<String>>,
+    /// App-owned tag filter set (intersection: include all).
+    pub tag_intersection: Signal<Vec<String>>,
+    /// App-owned tag filter set (exclusion: have none).
+    pub tag_exclusion: Signal<Vec<String>>,
+    /// `buttonSettings.tagUnion.toggled` (default false).
+    pub union_on: bool,
+    /// `buttonSettings.tagIntersection.toggled` (default false).
+    pub intersection_on: bool,
+    /// `buttonSettings.tagExclusion.toggled` (default false).
+    pub exclusion_on: bool,
+    // Query pipeline props (Phase 3 Slice 7, Task 2): App-owned
+    // Signals (sort mode + shuffle seed, seven token sets, six
+    // range bounds, connected sources, the three search-variant
+    // strings + regex error flag) and the settings-toggle bools
+    // the pipeline reads at render. Task 3 renders the controls
+    // that write the Signals / flip the toggles; its inputs bind
+    // `regex_query`/`fuzzy_query`/`starts_with_query` directly.
+    /// App-owned sort mode (init/persisted in app.rs).
+    pub sort_mode: Signal<SortMode>,
+    /// App-owned Random shuffle seed (reseeded by Task 3 on select).
+    pub sort_shuffle_seed: Signal<u64>,
+    /// App-owned folder token sets (union/intersection/exclusion).
+    pub folder_union: Signal<Vec<String>>,
+    pub folder_intersection: Signal<Vec<String>>,
+    pub folder_exclusion: Signal<Vec<String>>,
+    /// App-owned file token sets (union/intersection/exclusion).
+    pub file_union: Signal<Vec<String>>,
+    pub file_intersection: Signal<Vec<String>>,
+    pub file_exclusion: Signal<Vec<String>>,
+    /// App-owned notes tokens (intersection mode, Angular filters[9]).
+    pub notes_tokens: Signal<Vec<String>>,
+    /// App-owned range bounds (pipe-field inits in app.rs,
+    /// ruling (d)).
+    pub duration_range: Signal<RangeState>,
+    pub size_range: Signal<RangeState>,
+    pub times_played_range: Signal<RangeState>,
+    pub year_range: Signal<RangeState>,
+    pub resolution_range: Signal<RangeState>,
+    pub star_range: Signal<RangeState>,
+    /// App-owned connected input-source numbers (hide-offline).
+    pub connected_sources: Signal<std::collections::HashSet<i64>>,
+    /// App-owned regex search string (fileName, case-insensitive).
+    pub regex_query: Signal<String>,
+    /// App-owned fuzzy search string (cleanName, len >= 3 engages).
+    pub fuzzy_query: Signal<String>,
+    /// App-owned startsWith search string (cleanName words).
+    pub starts_with_query: Signal<String>,
+    /// App-owned regex compile-error flag (HomeView effect syncs it;
+    /// Task 3 styles the note from it).
+    pub regex_error: Signal<bool>,
+    /// App-owned magic search string (its own pipeline stage,
+    /// ruling (a): separate from the main `search_query`, which
+    /// always uses the slice-3 fields).
+    pub magic_string: Signal<String>,
+    /// App-owned settings-toggle callback for the filters-panel
+    /// checkboxes: `(buttonSettings key, next value)` persisted
+    /// through the App-side settings write (controlled checkboxes
+    /// revert when the save fails).
+    pub on_query_toggle: EventHandler<(&'static str, bool)>,
+    /// `buttonSettings.showOnlyPlaylist.toggled` (default false).
+    pub playlist_only_on: bool,
+    /// `buttonSettings.showOnlyFavorites.toggled` (default false).
+    pub favorites_only_on: bool,
+    /// `buttonSettings.hideOffline.toggled` (default false).
+    pub hide_offline_on: bool,
+    /// `buttonSettings.magic.toggled` (default true): gates the
+    /// separate magic input + pipeline stage (ruling (a)).
+    pub magic_on: bool,
+    /// `buttonSettings.regex.toggled` (default false).
+    pub regex_on: bool,
+    /// `buttonSettings.fuzzy.toggled` (default true).
+    pub fuzzy_on: bool,
+    /// `buttonSettings.startsWith.toggled` (default false).
+    pub starts_with_on: bool,
+    /// Duplicate toggles (defaults false).
+    pub dup_length_on: bool,
+    pub dup_size_on: bool,
+    pub dup_hash_on: bool,
+    /// Range-filter toggles (defaults false).
+    pub duration_filter_on: bool,
+    pub size_filter_on: bool,
+    pub times_played_filter_on: bool,
+    pub year_filter_on: bool,
+    pub resolution_filter_on: bool,
+    pub star_filter_on: bool,
+    /// Token-set toggles gating the typed rows (defaults:
+    /// folder/file intersection true, the rest false; notes =
+    /// `videoNotes` false).
+    pub folder_union_on: bool,
+    pub folder_intersection_on: bool,
+    pub folder_exclusion_on: bool,
+    pub file_union_on: bool,
+    pub file_intersection_on: bool,
+    pub file_exclusion_on: bool,
+    pub notes_on: bool,
+    /// `buttonSettings.sortOrder.toggled` (default true): master
+    /// gate for the sort dropdown.
+    pub sort_order_on: bool,
+    /// Per-mode `sortOption*` gates for dropdown entries
+    /// (defaults: alphabetical/modified/size/time true, others
+    /// false; `Hash` has no Angular dropdown entry).
+    pub sort_opt_alphabetical: bool,
+    pub sort_opt_alphabetical2: bool,
+    pub sort_opt_aspect_ratio: bool,
+    /// `buttonSettings.sortOptionFolderSize.toggled` (default
+    /// false): gates the `folderSizeAsc/Desc` dropdown entries
+    /// (sort-order.component.html position, after AspectRatio).
+    pub sort_opt_folder_size: bool,
+    pub sort_opt_created: bool,
+    pub sort_opt_fps: bool,
+    pub sort_opt_last_played: bool,
+    pub sort_opt_modified: bool,
+    pub sort_opt_playlist: bool,
+    pub sort_opt_size: bool,
+    pub sort_opt_star: bool,
+    pub sort_opt_tags: bool,
+    pub sort_opt_time: bool,
+    pub sort_opt_times_played: bool,
+    pub sort_opt_year: bool,
+}
+
+/// Display state for [`HomeView`]: view mode, tile width, focus
+/// requests and the visibility toggles. Bundled from the former
+/// individual props; field names are unchanged.
+#[derive(Clone, Copy, PartialEq)]
+pub struct DisplayProps {
+    /// App-owned grid view mode (Phase 3 Slice 6, Task 2: lifted
+    /// from a HomeView-local Signal so the root shortcut dispatcher
+    /// can switch it; the toolbar buttons set it here too).
+    pub view_mode: Signal<ViewMode>,
+    /// `buttonSettings.showPersonsSidebar.toggled` gate (App-computed,
+    /// default true when absent).
+    pub show_persons_sidebar: bool,
+    /// `prefers-reduced-motion: reduce` (App-evaluated once at
+    /// startup): autoplaying hover/folder preview videos render their
+    /// poster image instead when true (UI review HIGH, 2.2.2).
+    pub reduced_motion_on: bool,
+    // Folder-view props (Phase 3 Slice 8, Task 2): the showFolders
+    // gate Signal (init/clear/persistence in app.rs) and the
+    // App-computed `randomizeFoldersScreenshots` bool. App reads the
+    // settings Signal once per render (the same `get_tag_toggle`
+    // pattern as every other toggle bool) and passes plain bools
+    // down — HomeView never reads settings itself.
+    /// App-owned `buttonSettings.showFolders.toggled` gate
+    /// (default false; the toolbar toggle flips this Signal and
+    /// the App-side effect persists it).
+    pub show_folders: Signal<bool>,
+    /// `buttonSettings.randomizeFoldersScreenshots.toggled`
+    /// (default true): preview-hash selection mode for
+    /// `folder_view` (deterministic seeded-random in query.rs).
+    pub randomize_folders_screenshots: bool,
+    // Meta-row visibility props (Phase 3 Slice 9, Task 2): App
+    // reads the `buttonSettings.metaShow*` / `showVideoNotes`
+    // toggles from the settings Signal each render (defaults in
+    // app.rs; the Settings UI rows are Task 3) and threads plain
+    // bools down — HomeView never reads settings itself.
+    /// `buttonSettings.metaShowDuration.toggled` (default true).
+    pub meta_show_duration_on: bool,
+    /// `buttonSettings.metaShowSize.toggled` (default true).
+    pub meta_show_size_on: bool,
+    /// `buttonSettings.metaShowResolution.toggled` (default true).
+    pub meta_show_resolution_on: bool,
+    /// `buttonSettings.metaShowBitrate.toggled` (default false).
+    pub meta_show_bitrate_on: bool,
+    /// `buttonSettings.metaShowFps.toggled` (default false).
+    pub meta_show_fps_on: bool,
+    /// `buttonSettings.metaShowTimesPlayed.toggled` (default true).
+    pub meta_show_times_played_on: bool,
+    /// `buttonSettings.metaShowYear.toggled` (default true).
+    pub meta_show_year_on: bool,
+    /// `buttonSettings.showVideoNotes.toggled` (default false) —
+    /// distinct from the `videoNotes` token-filter toggle above.
+    pub show_video_notes_on: bool,
+    /// `buttonSettings.showMoreInfo.toggled` (default true;
+    /// Angular `showMeta`): gates the Full block's title text.
+    /// The title AREA keeps its fixed height either way (Angular's
+    /// container height is `rows * imgHeight + 30` regardless), so
+    /// toggling it never changes a Full block's height.
+    pub show_more_info_on: bool,
+    /// `buttonSettings.hoverScrub.toggled` (default true; Slice
+    /// 12): gates Filmstrip-row pan rendering only — off keeps
+    /// the static `<img>` first frame. The click thumb-index
+    /// derivation (Ctrl+Shift gesture + double-click open) is
+    /// NOT gated: it always derives from the click's pan
+    /// fraction. Thumbnail-tile hover scrub is likewise
+    /// ungated (Slice 9 behavior, out of this slice's scope).
+    pub hover_scrub_on: bool,
+    /// `buttonSettings.hideSidebar.toggled` (default false): hides
+    /// the persons side rail while on.
+    pub hide_sidebar_on: bool,
+    /// `buttonSettings.hideRibbon.toggled` (default false): hides
+    /// the top toolbar row (search + view-mode buttons). The
+    /// Angular equivalent is `appState.menuHidden`; the shell keeps
+    /// it as a buttonSettings toggle so the shortcut write path is
+    /// uniform.
+    pub hide_ribbon_on: bool,
+    /// `buttonSettings.showTags.toggled` (default false): shows the
+    /// displayed tags under each Thumbnail/Clips caption
+    /// (`showAutoTags` shortcut).
+    pub show_tags_on: bool,
+    /// `buttonSettings.showTagTray.toggled` (default false): shows
+    /// the bottom tag tray with the selected item's tags
+    /// (`showTagTray` shortcut).
+    pub show_tag_tray_on: bool,
+    /// `buttonSettings.compactView.toggled` (default false):
+    /// compact tile padding and caption spacing
+    /// (`compactView` shortcut).
+    pub compact_view_on: bool,
+    /// App-owned tile width (default `TILE_W`), stepped by the
+    /// `makeLarger`/`makeSmaller` shortcuts and clamped in
+    /// `next_tile_width`. Not persisted.
+    pub tile_width: Signal<f64>,
+    /// App-owned focus request for the search inputs
+    /// (`focusOnFile`/`focusOnMagic`/`fuzzySearch`): the named input
+    /// (`"fileIntersection"` / `"magic"` / `"fuzzy"`) takes focus
+    /// once mounted, then clears the request. Resolved against the
+    /// mounted-input registry every search input writes.
+    pub focus_request: Signal<Option<&'static str>>,
+}
+
 #[component]
 pub fn HomeView(
     hub_object: Option<Value>,
@@ -3198,6 +3436,12 @@ pub fn HomeView(
     /// `hubPath` for display, and the context menu derives the hub asset
     /// folder from its parent plus the hub object's `hubName`.
     hub_path: Signal<String>,
+    /// Search/filter pipeline state (queries, token sets, range
+    /// bounds, duplicate mode, filter toggles and the sort controls).
+    filters: FilterProps,
+    /// Display state (view mode, tile width, focus requests and the
+    /// visibility toggles).
+    display: DisplayProps,
     on_open: EventHandler<(usize, Option<usize>)>,
     /// Open one item at an exact time (transcript timestamp click):
     /// the App seeks the player to that position.
@@ -3225,21 +3469,6 @@ pub fn HomeView(
     /// App-owned home person filter (empty = no filter); sidebar
     /// clicks toggle it here.
     person_filter: Signal<String>,
-    /// App-owned grid view mode (Phase 3 Slice 6, Task 2: lifted
-    /// from a HomeView-local Signal so the root shortcut dispatcher
-    /// can switch it; the toolbar buttons set it here too).
-    view_mode: Signal<ViewMode>,
-    /// App-owned search query text (Task 2: lifted alongside
-    /// `view_mode` so `clearAllFilters` can clear it from the root
-    /// dispatcher; the search input writes it here).
-    search_query: Signal<String>,
-    /// `buttonSettings.showPersonsSidebar.toggled` gate (App-computed,
-    /// default true when absent).
-    show_persons_sidebar: bool,
-    /// `prefers-reduced-motion: reduce` (App-evaluated once at
-    /// startup): autoplaying hover/folder preview videos render their
-    /// poster image instead when true (UI review HIGH, 2.2.2).
-    reduced_motion_on: bool,
     /// Sidebar "view all" (すべて表示): navigate to the Persons screen.
     on_view_persons: EventHandler<()>,
     /// Open the hub file picker (the same handler as the header's
@@ -3285,22 +3514,10 @@ pub fn HomeView(
     /// App-owned duplicates panel visibility (the toolbar button
     /// toggles it; Esc or the backdrop closes it).
     duplicate_panel_open: Signal<bool>,
-    /// App-owned duplicate grouping mode for the panel (captured by
-    /// smart bins; independent of the duplicate filter checkboxes).
-    duplicate_mode: Signal<DupMode>,
     /// App-owned settings object: the playlist detail reads it once per
     /// gesture to launch an item or the whole playlist (preferred player
     /// and its args template) - the only part of HomeView that does.
     settings: Signal<Value>,
-    // Tag props (Phase 3 Slice 3): the editor (Task 3) and the
-    // filter/batch UI (Task 4) consume these Signals, callbacks,
-    // and toggle bools. The blurbs below pin each prop's meaning.
-    /// App-owned tag filter set (union: include any).
-    tag_union: Signal<Vec<String>>,
-    /// App-owned tag filter set (intersection: include all).
-    tag_intersection: Signal<Vec<String>>,
-    /// App-owned tag filter set (exclusion: have none).
-    tag_exclusion: Signal<Vec<String>>,
     /// App-owned batch-mode gate (cleared on hub open).
     batch_mode: Signal<bool>,
     /// App-owned batch selection: hub `images` indices (shell
@@ -3324,211 +3541,13 @@ pub fn HomeView(
     auto_file_on: bool,
     /// `buttonSettings.autoFolderTags.toggled` (default false).
     auto_folder_on: bool,
-    /// `buttonSettings.tagUnion.toggled` (default false).
-    union_on: bool,
-    /// `buttonSettings.tagIntersection.toggled` (default false).
-    intersection_on: bool,
-    /// `buttonSettings.tagExclusion.toggled` (default false).
-    exclusion_on: bool,
-    // Query pipeline props (Phase 3 Slice 7, Task 2): App-owned
-    // Signals (sort mode + shuffle seed, seven token sets, six
-    // range bounds, connected sources, the three search-variant
-    // strings + regex error flag) and the settings-toggle bools
-    // the pipeline reads at render. Task 3 renders the controls
-    // that write the Signals / flip the toggles; its inputs bind
-    // `regex_query`/`fuzzy_query`/`starts_with_query` directly.
-    /// App-owned sort mode (init/persisted in app.rs).
-    sort_mode: Signal<SortMode>,
-    /// App-owned Random shuffle seed (reseeded by Task 3 on select).
-    sort_shuffle_seed: Signal<u64>,
-    /// App-owned folder token sets (union/intersection/exclusion).
-    folder_union: Signal<Vec<String>>,
-    folder_intersection: Signal<Vec<String>>,
-    folder_exclusion: Signal<Vec<String>>,
-    /// App-owned file token sets (union/intersection/exclusion).
-    file_union: Signal<Vec<String>>,
-    file_intersection: Signal<Vec<String>>,
-    file_exclusion: Signal<Vec<String>>,
-    /// App-owned notes tokens (intersection mode, Angular filters[9]).
-    notes_tokens: Signal<Vec<String>>,
-    /// App-owned range bounds (pipe-field inits in app.rs,
-    /// ruling (d)).
-    duration_range: Signal<RangeState>,
-    size_range: Signal<RangeState>,
-    times_played_range: Signal<RangeState>,
-    year_range: Signal<RangeState>,
-    resolution_range: Signal<RangeState>,
-    star_range: Signal<RangeState>,
-    /// App-owned connected input-source numbers (hide-offline).
-    connected_sources: Signal<std::collections::HashSet<i64>>,
-    /// App-owned regex search string (fileName, case-insensitive).
-    regex_query: Signal<String>,
-    /// App-owned fuzzy search string (cleanName, len >= 3 engages).
-    fuzzy_query: Signal<String>,
-    /// App-owned startsWith search string (cleanName words).
-    starts_with_query: Signal<String>,
-    /// App-owned regex compile-error flag (HomeView effect syncs it;
-    /// Task 3 styles the note from it).
-    regex_error: Signal<bool>,
-    /// App-owned magic search string (its own pipeline stage,
-    /// ruling (a): separate from the main `search_query`, which
-    /// always uses the slice-3 fields).
-    magic_string: Signal<String>,
-    /// App-owned settings-toggle callback for the filters-panel
-    /// checkboxes: `(buttonSettings key, next value)` persisted
-    /// through the App-side settings write (controlled checkboxes
-    /// revert when the save fails).
-    on_query_toggle: EventHandler<(&'static str, bool)>,
-    /// `buttonSettings.showOnlyPlaylist.toggled` (default false).
-    playlist_only_on: bool,
-    /// `buttonSettings.showOnlyFavorites.toggled` (default false).
-    favorites_only_on: bool,
-    /// `buttonSettings.hideOffline.toggled` (default false).
-    hide_offline_on: bool,
-    /// `buttonSettings.magic.toggled` (default true): gates the
-    /// separate magic input + pipeline stage (ruling (a)).
-    magic_on: bool,
-    /// `buttonSettings.regex.toggled` (default false).
-    regex_on: bool,
-    /// `buttonSettings.fuzzy.toggled` (default true).
-    fuzzy_on: bool,
-    /// `buttonSettings.startsWith.toggled` (default false).
-    starts_with_on: bool,
-    /// Duplicate toggles (defaults false).
-    dup_length_on: bool,
-    dup_size_on: bool,
-    dup_hash_on: bool,
-    /// Range-filter toggles (defaults false).
-    duration_filter_on: bool,
-    size_filter_on: bool,
-    times_played_filter_on: bool,
-    year_filter_on: bool,
-    resolution_filter_on: bool,
-    star_filter_on: bool,
-    /// Token-set toggles gating the typed rows (defaults:
-    /// folder/file intersection true, the rest false; notes =
-    /// `videoNotes` false).
-    folder_union_on: bool,
-    folder_intersection_on: bool,
-    folder_exclusion_on: bool,
-    file_union_on: bool,
-    file_intersection_on: bool,
-    file_exclusion_on: bool,
-    notes_on: bool,
-    /// `buttonSettings.sortOrder.toggled` (default true): master
-    /// gate for the sort dropdown.
-    sort_order_on: bool,
-    /// Per-mode `sortOption*` gates for dropdown entries
-    /// (defaults: alphabetical/modified/size/time true, others
-    /// false; `Hash` has no Angular dropdown entry).
-    sort_opt_alphabetical: bool,
-    sort_opt_alphabetical2: bool,
-    sort_opt_aspect_ratio: bool,
-    /// `buttonSettings.sortOptionFolderSize.toggled` (default
-    /// false): gates the `folderSizeAsc/Desc` dropdown entries
-    /// (sort-order.component.html position, after AspectRatio).
-    sort_opt_folder_size: bool,
-    sort_opt_created: bool,
-    sort_opt_fps: bool,
-    sort_opt_last_played: bool,
-    sort_opt_modified: bool,
-    sort_opt_playlist: bool,
-    sort_opt_size: bool,
-    sort_opt_star: bool,
-    sort_opt_tags: bool,
-    sort_opt_time: bool,
-    sort_opt_times_played: bool,
-    sort_opt_year: bool,
-    // Folder-view props (Phase 3 Slice 8, Task 2): App-owned
-    // navigation path + showFolders gate Signals (init/clear/
-    // persistence in app.rs), and the App-computed
-    // `randomizeFoldersScreenshots` bool. Choice recorded: App
-    // reads the settings Signal once per render (the same
-    // `get_tag_toggle` pattern as every other toggle bool above)
-    // and passes plain bools down — HomeView never reads settings
-    // itself.
     /// App-owned folder navigation path (`""` = root, else a core
     /// `partialPath` like `"/sub/inner"`).
     folder_path: Signal<String>,
-    /// App-owned `buttonSettings.showFolders.toggled` gate
-    /// (default false; the toolbar toggle flips this Signal and
-    /// the App-side effect persists it).
-    show_folders: Signal<bool>,
-    /// `buttonSettings.randomizeFoldersScreenshots.toggled`
-    /// (default true): preview-hash selection mode for
-    /// `folder_view` (deterministic seeded-random in query.rs).
-    randomize_folders_screenshots: bool,
-    // Meta-row visibility props (Phase 3 Slice 9, Task 2): App
-    // reads the `buttonSettings.metaShow*` / `showVideoNotes`
-    // toggles from the settings Signal each render (defaults in
-    // app.rs; the Settings UI rows are Task 3) and threads plain
-    // bools down — HomeView never reads settings itself.
     /// App-owned status note Signal (read-only here): the rename
     /// UI derives its local error note from the bridge arm's
     /// `rename failed: ...` status (`rename_error_from_status`).
     status_note: Signal<String>,
-    /// `buttonSettings.metaShowDuration.toggled` (default true).
-    meta_show_duration_on: bool,
-    /// `buttonSettings.metaShowSize.toggled` (default true).
-    meta_show_size_on: bool,
-    /// `buttonSettings.metaShowResolution.toggled` (default true).
-    meta_show_resolution_on: bool,
-    /// `buttonSettings.metaShowBitrate.toggled` (default false).
-    meta_show_bitrate_on: bool,
-    /// `buttonSettings.metaShowFps.toggled` (default false).
-    meta_show_fps_on: bool,
-    /// `buttonSettings.metaShowTimesPlayed.toggled` (default true).
-    meta_show_times_played_on: bool,
-    /// `buttonSettings.metaShowYear.toggled` (default true).
-    meta_show_year_on: bool,
-    /// `buttonSettings.showVideoNotes.toggled` (default false) —
-    /// distinct from the `videoNotes` token-filter toggle above.
-    show_video_notes_on: bool,
-    /// `buttonSettings.showMoreInfo.toggled` (default true;
-    /// Angular `showMeta`): gates the Full block's title text.
-    /// The title AREA keeps its fixed height either way (Angular's
-    /// container height is `rows * imgHeight + 30` regardless), so
-    /// toggling it never changes a Full block's height.
-    show_more_info_on: bool,
-    /// `buttonSettings.hoverScrub.toggled` (default true; Slice
-    /// 12): gates Filmstrip-row pan rendering only — off keeps
-    /// the static `<img>` first frame. The click thumb-index
-    /// derivation (Ctrl+Shift gesture + double-click open) is
-    /// NOT gated: it always derives from the click's pan
-    /// fraction. Thumbnail-tile hover scrub is likewise
-    /// ungated (Slice 9 behavior, out of this slice's scope).
-    hover_scrub_on: bool,
-    /// `buttonSettings.hideSidebar.toggled` (default false): hides
-    /// the persons side rail while on.
-    hide_sidebar_on: bool,
-    /// `buttonSettings.hideRibbon.toggled` (default false): hides
-    /// the top toolbar row (search + view-mode buttons). The
-    /// Angular equivalent is `appState.menuHidden`; the shell keeps
-    /// it as a buttonSettings toggle so the shortcut write path is
-    /// uniform.
-    hide_ribbon_on: bool,
-    /// `buttonSettings.showTags.toggled` (default false): shows the
-    /// displayed tags under each Thumbnail/Clips caption
-    /// (`showAutoTags` shortcut).
-    show_tags_on: bool,
-    /// `buttonSettings.showTagTray.toggled` (default false): shows
-    /// the bottom tag tray with the selected item's tags
-    /// (`showTagTray` shortcut).
-    show_tag_tray_on: bool,
-    /// `buttonSettings.compactView.toggled` (default false):
-    /// compact tile padding and caption spacing
-    /// (`compactView` shortcut).
-    compact_view_on: bool,
-    /// App-owned tile width (default `TILE_W`), stepped by the
-    /// `makeLarger`/`makeSmaller` shortcuts and clamped in
-    /// `next_tile_width`. Not persisted.
-    tile_width: Signal<f64>,
-    /// App-owned focus request for the search inputs
-    /// (`focusOnFile`/`focusOnMagic`/`fuzzySearch`): the named input
-    /// (`"fileIntersection"` / `"magic"` / `"fuzzy"`) takes focus
-    /// once mounted, then clears the request. Resolved against the
-    /// mounted-input registry every search input writes.
-    focus_request: Signal<Option<&'static str>>,
 ) -> Element {
     // All tag props are consumed below: the editor (Task 3) uses the
     // mutation/autoset callbacks, intersection/exclusion sets,
@@ -3543,11 +3562,11 @@ pub fn HomeView(
     let on_tag_filter_autoset = on_tag_filter_autoset;
     let mut person_filter = person_filter;
     let folder_path = folder_path;
-    let show_folders = show_folders;
+    let show_folders = display.show_folders;
     // App-owned props (Task 2 lifts): bound under the local names
     // the toolbar/grid code below already uses.
-    let mut query = search_query;
-    let mut view_mode = view_mode;
+    let mut query = filters.search_query;
+    let mut view_mode = display.view_mode;
     let mut selected_hash = use_signal(|| None::<String>);
     // Last plain/Ctrl-clicked hub index: the anchor a Shift+click
     // range extends from. Kept as a hub index (stable across
@@ -3707,8 +3726,8 @@ pub fn HomeView(
     // local compile result (toggle-gated); this effect keys off
     // the pattern string alone so no prop capture goes stale.
     // The equality guard keeps the write from looping.
-    let regex_query_for_effect = regex_query;
-    let mut regex_error_for_effect = regex_error;
+    let regex_query_for_effect = filters.regex_query;
+    let mut regex_error_for_effect = filters.regex_error;
     use_effect(move || {
         let pattern = regex_query_for_effect.read().clone();
         let invalid = regex_pattern_is_invalid(&pattern);
@@ -3742,7 +3761,7 @@ pub fn HomeView(
     // The side rail is the persons list: shown when that sidebar is
     // enabled, not hidden by the `hideSidebar` shortcut toggle, and
     // there are persons to list.
-    let show_sidebar = show_persons_sidebar && !hide_sidebar_on && !persons.is_empty();
+    let show_sidebar = display.show_persons_sidebar && !display.hide_sidebar_on && !persons.is_empty();
     let sidebar_persons: Vec<PersonVm> = sidebar_person_ids(&persons)
         .iter()
         .filter_map(|id| persons.iter().find(|person| &person.person_id == id).cloned())
@@ -3753,9 +3772,9 @@ pub fn HomeView(
     // below (empty = pass; no double-gating on the settings
     // toggles — see `matches_tag_filters_for_item`). Read here so
     // the toolbar filter rows below render from the same snapshot.
-    let union_now = tag_union.read().clone();
-    let intersection_now = tag_intersection.read().clone();
-    let exclusion_now = tag_exclusion.read().clone();
+    let union_now = filters.tag_union.read().clone();
+    let intersection_now = filters.tag_intersection.read().clone();
+    let exclusion_now = filters.tag_exclusion.read().clone();
     let tag_colors = hub_object
         .get("tagColors")
         .cloned()
@@ -3791,23 +3810,23 @@ pub fn HomeView(
         })
         .cloned()
         .collect();
-    if playlist_only_on {
+    if filters.playlist_only_on {
         filtered.retain(|item| item.playlist.is_some());
     }
-    if favorites_only_on {
+    if filters.favorites_only_on {
         filtered.retain(|item| item.stars == 5.5);
     }
-    if hide_offline_on {
-        let connected = connected_sources.read().clone();
+    if filters.hide_offline_on {
+        let connected = filters.connected_sources.read().clone();
         filtered.retain(|item| connected.contains(&(item.input_source as i64)));
     }
-    let folder_union_now = folder_union.read().clone();
-    let folder_intersection_now = folder_intersection.read().clone();
-    let folder_exclusion_now = folder_exclusion.read().clone();
-    let file_union_now = file_union.read().clone();
-    let file_intersection_now = file_intersection.read().clone();
-    let file_exclusion_now = file_exclusion.read().clone();
-    let notes_now = notes_tokens.read().clone();
+    let folder_union_now = filters.folder_union.read().clone();
+    let folder_intersection_now = filters.folder_intersection.read().clone();
+    let folder_exclusion_now = filters.folder_exclusion.read().clone();
+    let file_union_now = filters.file_union.read().clone();
+    let file_intersection_now = filters.file_intersection.read().clone();
+    let file_exclusion_now = filters.file_exclusion.read().clone();
+    let notes_now = filters.notes_tokens.read().clone();
     filtered.retain(|item| {
         folder_token_matches(&item.partial_path, &folder_union_now, TokenMode::Union)
             && folder_token_matches(
@@ -3855,8 +3874,8 @@ pub fn HomeView(
     // `video_hashes` contains the item hash — the shell's reverse
     // index for Angular's per-item `persons` ids. Built only when
     // magic can engage.
-    let magic_now = magic_string.read().clone();
-    if magic_on && !magic_now.is_empty() {
+    let magic_now = filters.magic_string.read().clone();
+    if filters.magic_on && !magic_now.is_empty() {
         let mut magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         for person in &persons {
@@ -3882,22 +3901,22 @@ pub fn HomeView(
     // Regex (toggle-gated): compiled once this render; invalid ⇒
     // pass-all (compiled stays None) with the error note shown at
     // the regex input in the filters panel below.
-    let regex_now = regex_query.read().clone();
-    let regex_compiled = if regex_on {
+    let regex_now = filters.regex_query.read().clone();
+    let regex_compiled = if filters.regex_on {
         compile_regex_pattern(&regex_now)
     } else {
         None
     };
-    let regex_is_error = regex_on && regex_pattern_is_invalid(&regex_now);
+    let regex_is_error = filters.regex_on && regex_pattern_is_invalid(&regex_now);
     if let Some(compiled) = &regex_compiled {
         filtered.retain(|item| compiled.is_match(&item.file_name));
     }
     // Fuzzy (toggle-gated): when engaged (>= 3 chars, Some), its
     // score order replaces the input order and sorting is skipped
     // below. Later retain stages preserve that order.
-    let fuzzy_now = fuzzy_query.read().clone();
+    let fuzzy_now = filters.fuzzy_query.read().clone();
     let mut fuzzy_active = false;
-    if fuzzy_on && fuzzy_now.chars().count() >= 3 {
+    if filters.fuzzy_on && fuzzy_now.chars().count() >= 3 {
         // fuzzy_rank consumes the vec; its None path (query < 3) is
         // excluded by the gate above, so the None arm is unreachable
         // but must still produce a vec for the compiler.
@@ -3909,56 +3928,56 @@ pub fn HomeView(
             None => filtered = Vec::new(),
         }
     }
-    if starts_with_on {
-        let needle = starts_with_query.read().clone();
+    if filters.starts_with_on {
+        let needle = filters.starts_with_query.read().clone();
         filtered.retain(|item| starts_with_matches(&item.clean_name, &needle));
     }
     // Duplicates (Angular order Length→Size→Hash when several are
     // on); sorting is skipped while any duplicate toggle is on.
-    let any_dup_on = dup_length_on || dup_size_on || dup_hash_on;
-    if dup_length_on {
+    let any_dup_on = filters.dup_length_on || filters.dup_size_on || filters.dup_hash_on;
+    if filters.dup_length_on {
         filtered = apply_duplicate_filter(filtered, DupMode::Length);
     }
-    if dup_size_on {
+    if filters.dup_size_on {
         filtered = apply_duplicate_filter(filtered, DupMode::Size);
     }
-    if dup_hash_on {
+    if filters.dup_hash_on {
         filtered = apply_duplicate_filter(filtered, DupMode::Hash);
     }
     // Ranges (only when their toggles are on; strict bounds).
     // timesPlayed's right bound gets +1 per the Angular pipe;
     // a missing year never matches; star uses the pipe's
     // `stars || 0.5` value (0 ⇒ 0.5 sentinel).
-    if duration_filter_on {
-        let range = *duration_range.read();
+    if filters.duration_filter_on {
+        let range = *filters.duration_range.read();
         filtered.retain(|item| in_strict_range(item.duration, &range));
     }
-    if size_filter_on {
-        let range = *size_range.read();
+    if filters.size_filter_on {
+        let range = *filters.size_range.read();
         filtered.retain(|item| in_strict_range(item.file_size as f64, &range));
     }
-    if times_played_filter_on {
-        let base = *times_played_range.read();
+    if filters.times_played_filter_on {
+        let base = *filters.times_played_range.read();
         let range = RangeState {
             left: base.left,
             right: base.right + 1.0,
         };
         filtered.retain(|item| in_strict_range(item.times_played as f64, &range));
     }
-    if year_filter_on {
-        let range = *year_range.read();
+    if filters.year_filter_on {
+        let range = *filters.year_range.read();
         filtered.retain(|item| {
             item.year
                 .map(|year| in_strict_range(year as f64, &range))
                 .unwrap_or(false)
         });
     }
-    if resolution_filter_on {
-        let range = *resolution_range.read();
+    if filters.resolution_filter_on {
+        let range = *filters.resolution_range.read();
         filtered.retain(|item| in_strict_range(item.res_bucket, &range));
     }
-    if star_filter_on {
-        let range = *star_range.read();
+    if filters.star_filter_on {
+        let range = *filters.star_range.read();
         filtered.retain(|item| {
             let value = if item.stars == 0.0 { 0.5 } else { item.stars };
             in_strict_range(value, &range)
@@ -3982,18 +4001,18 @@ pub fn HomeView(
     // any duplicate toggle is on or fuzzy is active (the fuzzy /
     // duplicate order stands).
     let rows: Vec<GridRow> = if folder_active {
-        let mut folded = folder_view(filtered, &nav_path_now, randomize_folders_screenshots);
+        let mut folded = folder_view(filtered, &nav_path_now, display.randomize_folders_screenshots);
         if !any_dup_on && !fuzzy_active {
-            let sort_now = *sort_mode.read();
-            let seed = *sort_shuffle_seed.read();
+            let sort_now = *filters.sort_mode.read();
+            let seed = *filters.sort_shuffle_seed.read();
             sort_rows(&mut folded, sort_now, seed);
         }
         folded
     } else {
         let mut files = filtered;
         if !any_dup_on && !fuzzy_active {
-            let sort_now = *sort_mode.read();
-            let seed = *sort_shuffle_seed.read();
+            let sort_now = *filters.sort_mode.read();
+            let seed = *filters.sort_shuffle_seed.read();
             sort_items(&mut files, sort_now, seed);
         }
         files.into_iter().map(GridRow::File).collect()
@@ -4222,66 +4241,66 @@ pub fn HomeView(
     // entry, so it never appears as a gated entry. If the
     // persisted/current mode has no entry (gated off or hash), it
     // is appended so the select never misreports the active sort.
-    let sort_mode_now = *sort_mode.read();
+    let sort_mode_now = *filters.sort_mode.read();
     let mut sort_entries: Vec<(SortMode, &'static str)> =
         vec![(SortMode::Default, "デフォルト")];
-    if sort_opt_alphabetical {
+    if filters.sort_opt_alphabetical {
         sort_entries.push((SortMode::AlphabetAsc, "名前順 ▲"));
         sort_entries.push((SortMode::AlphabetDesc, "名前順 ▼"));
     }
-    if sort_opt_alphabetical2 {
+    if filters.sort_opt_alphabetical2 {
         sort_entries.push((SortMode::AlphabetAsc2, "名前順2 ▲"));
         sort_entries.push((SortMode::AlphabetDesc2, "名前順2 ▼"));
     }
-    if sort_opt_time {
+    if filters.sort_opt_time {
         sort_entries.push((SortMode::TimeAsc, "長さ ▲"));
         sort_entries.push((SortMode::TimeDesc, "長さ ▼"));
     }
-    if sort_opt_size {
+    if filters.sort_opt_size {
         sort_entries.push((SortMode::SizeAsc, "サイズ ▲"));
         sort_entries.push((SortMode::SizeDesc, "サイズ ▼"));
     }
-    if sort_opt_last_played {
+    if filters.sort_opt_last_played {
         sort_entries.push((SortMode::LastPlayedAsc, "最終再生 ▲"));
         sort_entries.push((SortMode::LastPlayedDesc, "最終再生 ▼"));
     }
-    if sort_opt_times_played {
+    if filters.sort_opt_times_played {
         sort_entries.push((SortMode::TimesPlayedAsc, "再生回数 ▲"));
         sort_entries.push((SortMode::TimesPlayedDesc, "再生回数 ▼"));
     }
-    if sort_opt_star {
+    if filters.sort_opt_star {
         sort_entries.push((SortMode::StarAsc, "スター ▲"));
         sort_entries.push((SortMode::StarDesc, "スター ▼"));
     }
-    if sort_opt_year {
+    if filters.sort_opt_year {
         sort_entries.push((SortMode::YearAsc, "年 ▲"));
         sort_entries.push((SortMode::YearDesc, "年 ▼"));
     }
-    if sort_opt_modified {
+    if filters.sort_opt_modified {
         sort_entries.push((SortMode::ModifiedAsc, "更新日 ▲"));
         sort_entries.push((SortMode::ModifiedDesc, "更新日 ▼"));
     }
-    if sort_opt_created {
+    if filters.sort_opt_created {
         sort_entries.push((SortMode::CreatedAsc, "作成日 ▲"));
         sort_entries.push((SortMode::CreatedDesc, "作成日 ▼"));
     }
-    if sort_opt_tags {
+    if filters.sort_opt_tags {
         sort_entries.push((SortMode::TagsAsc, "タグ数 ▲"));
         sort_entries.push((SortMode::TagsDesc, "タグ数 ▼"));
     }
-    if sort_opt_aspect_ratio {
+    if filters.sort_opt_aspect_ratio {
         sort_entries.push((SortMode::AspectAsc, "アスペクト比 ▲"));
         sort_entries.push((SortMode::AspectDesc, "アスペクト比 ▼"));
     }
-    if sort_opt_folder_size {
+    if filters.sort_opt_folder_size {
         sort_entries.push((SortMode::FolderSizeAsc, "動画数 ▲"));
         sort_entries.push((SortMode::FolderSizeDesc, "動画数 ▼"));
     }
-    if sort_opt_fps {
+    if filters.sort_opt_fps {
         sort_entries.push((SortMode::FpsAsc, "FPS ▲"));
         sort_entries.push((SortMode::FpsDesc, "FPS ▼"));
     }
-    if sort_opt_playlist {
+    if filters.sort_opt_playlist {
         sort_entries.push((SortMode::PlaylistAsc, "プレイリスト ▲"));
         sort_entries.push((SortMode::PlaylistDesc, "プレイリスト ▼"));
     }
@@ -4293,12 +4312,12 @@ pub fn HomeView(
     // App-owned Signals; the sort select sets `sort_mode` — the
     // App-side persistence effect writes `appState.currentSort` —
     // and reseeds the shuffle on Random (re)selection).
-    let mut sort_mode_set = sort_mode;
-    let mut sort_seed_set = sort_shuffle_seed;
-    let mut magic_input = magic_string;
-    let mut regex_input = regex_query;
-    let mut fuzzy_input = fuzzy_query;
-    let mut starts_with_input = starts_with_query;
+    let mut sort_mode_set = filters.sort_mode;
+    let mut sort_seed_set = filters.sort_shuffle_seed;
+    let mut magic_input = filters.magic_string;
+    let mut regex_input = filters.regex_query;
+    let mut fuzzy_input = filters.fuzzy_query;
+    let mut starts_with_input = filters.starts_with_query;
     let magic_now_text = magic_now.clone();
     // One-shot focus for the search inputs (`focusOnFile` /
     // `focusOnMagic` / `fuzzySearch`): every search input registers its
@@ -4311,7 +4330,7 @@ pub fn HomeView(
         std::collections::HashMap::<&'static str, std::rc::Rc<MountedData>>::new,
     );
     {
-        let mut focus_request_effect = focus_request;
+        let mut focus_request_effect = display.focus_request;
         let mounted_inputs_effect = search_inputs_mounted;
         use_effect(move || {
             let Some(target) = *focus_request_effect.read() else {
@@ -4330,7 +4349,7 @@ pub fn HomeView(
     let mut fuzzy_mounted_input = search_inputs_mounted;
     let regex_now_text = regex_now.clone();
     let fuzzy_now_text = fuzzy_now.clone();
-    let starts_with_now_text = starts_with_query.read().clone();
+    let starts_with_now_text = filters.starts_with_query.read().clone();
     // Range rows: (input-id prefix, label, toggle-on, current
     // bounds, left-clear default, Signal). Left-clear defaults
     // per ruling (d): 0 everywhere except timesPlayed (-1).
@@ -4345,50 +4364,50 @@ pub fn HomeView(
         (
             "duration",
             "長さ",
-            duration_filter_on,
-            *duration_range.read(),
+            filters.duration_filter_on,
+            *filters.duration_range.read(),
             0.0,
-            duration_range,
+            filters.duration_range,
         ),
         (
             "size",
             "サイズ",
-            size_filter_on,
-            *size_range.read(),
+            filters.size_filter_on,
+            *filters.size_range.read(),
             0.0,
-            size_range,
+            filters.size_range,
         ),
         (
             "timesPlayed",
             "再生回数",
-            times_played_filter_on,
-            *times_played_range.read(),
+            filters.times_played_filter_on,
+            *filters.times_played_range.read(),
             -1.0,
-            times_played_range,
+            filters.times_played_range,
         ),
         (
             "year",
             "年",
-            year_filter_on,
-            *year_range.read(),
+            filters.year_filter_on,
+            *filters.year_range.read(),
             0.0,
-            year_range,
+            filters.year_range,
         ),
         (
             "resolution",
             "解像度",
-            resolution_filter_on,
-            *resolution_range.read(),
+            filters.resolution_filter_on,
+            *filters.resolution_range.read(),
             0.0,
-            resolution_range,
+            filters.resolution_range,
         ),
         (
             "star",
             "スター",
-            star_filter_on,
-            *star_range.read(),
+            filters.star_filter_on,
+            *filters.star_range.read(),
             0.0,
-            star_range,
+            filters.star_range,
         ),
     ];
 
@@ -4398,18 +4417,18 @@ pub fn HomeView(
     // zoom Signal (makeLarger/makeSmaller); the row pitch recomputes
     // from it (image height stays 135) plus the compact/showTags
     // caption budget. Every other mode keeps its fixed geometry row.
-    let tile_w = *tile_width.read();
+    let tile_w = *display.tile_width.read();
     let row_h = if is_thumb_grid {
-        thumbnail_row_height(compact_view_on, show_tags_on)
+        thumbnail_row_height(display.compact_view_on, display.show_tags_on)
     } else {
         geometry_row_h
     };
-    let thumb_img_w = thumbnail_image_width(tile_w, compact_view_on);
+    let thumb_img_w = thumbnail_image_width(tile_w, display.compact_view_on);
     // Both branches name `padding` explicitly: the renderer's style
     // diff restores properties the new style string omits, so the
     // compact `padding:0` would otherwise stick after toggling off.
-    let tile_padding_style = if compact_view_on { "padding:0;" } else { "padding:4px;" };
-    let caption_margin_style = if compact_view_on {
+    let tile_padding_style = if display.compact_view_on { "padding:0;" } else { "padding:4px;" };
+    let caption_margin_style = if display.compact_view_on {
         "margin:0;"
     } else {
         "margin:4px 0 0 0;"
@@ -4583,7 +4602,7 @@ pub fn HomeView(
             // it would keep `display:none`.
             div {
                 class: "toolbar-row",
-                style: if hide_ribbon_on { "display:none;" } else { "display:flex; margin-bottom: 8px;" },
+                style: if display.hide_ribbon_on { "display:none;" } else { "display:flex; margin-bottom: 8px;" },
                 input {
                     r#type: "text",
                     placeholder: "検索 (名前・ファイル名・パス)",
@@ -4696,7 +4715,7 @@ pub fn HomeView(
                 PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: hub_object.clone() }
                 SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
                 BinsPanel { bins, bins_load_failed, hub_path, hub_object: hub_object.clone(), selection: tag_selection, items: items.clone(), settings }
-                DuplicatesPanel { duplicate_panel_open, duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
+                DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
                 button {
                     class: "btn",
                     title: "ハブのメタデータを CSV に書き出し",
@@ -4925,9 +4944,9 @@ pub fn HomeView(
             if !union_now.is_empty()
                 || !intersection_now.is_empty()
                 || !exclusion_now.is_empty()
-                || union_on
-                || intersection_on
-                || exclusion_on
+                || filters.union_on
+                || filters.intersection_on
+                || filters.exclusion_on
                 || batch_on
             {
                 div { class: "toolbar",
@@ -4937,8 +4956,8 @@ pub fn HomeView(
                         input_id: "tagUnion",
                         placeholder: "いずれかのタグを入力してEnter",
                         clear_aria: "clear tagUnion",
-                        set: tag_union,
-                        toggle_on: union_on,
+                        set: filters.tag_union,
+                        toggle_on: filters.union_on,
                         mounted_inputs: search_inputs_mounted,
                     }
                     TagFilterRow {
@@ -4947,8 +4966,8 @@ pub fn HomeView(
                         input_id: "tagIntersection",
                         placeholder: "すべてのタグを入力してEnter",
                         clear_aria: "clear tagIntersection",
-                        set: tag_intersection,
-                        toggle_on: intersection_on,
+                        set: filters.tag_intersection,
+                        toggle_on: filters.intersection_on,
                         mounted_inputs: search_inputs_mounted,
                     }
                     TagFilterRow {
@@ -4957,8 +4976,8 @@ pub fn HomeView(
                         input_id: "tagExclusion",
                         placeholder: "除外するタグを入力してEnter",
                         clear_aria: "clear tagExclusion",
-                        set: tag_exclusion,
-                        toggle_on: exclusion_on,
+                        set: filters.tag_exclusion,
+                        toggle_on: filters.exclusion_on,
                         mounted_inputs: search_inputs_mounted,
                     }
                     if batch_on {
@@ -5001,7 +5020,7 @@ pub fn HomeView(
             // (controlled by their settings toggles via
             // `on_query_toggle`).
             div { class: "filter-panel",
-                if sort_order_on {
+                if filters.sort_order_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 6px;",
                         label {
                             "並び替え: "
@@ -5026,7 +5045,7 @@ pub fn HomeView(
                         }
                     }
                 }
-                if magic_on {
+                if filters.magic_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", "Magic検索" }
                         input {
@@ -5043,7 +5062,7 @@ pub fn HomeView(
                         }
                     }
                 }
-                if regex_on {
+                if filters.regex_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", "正規表現" }
                         input {
@@ -5059,7 +5078,7 @@ pub fn HomeView(
                         }
                     }
                 }
-                if fuzzy_on {
+                if filters.fuzzy_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", "あいまい検索" }
                         input {
@@ -5076,7 +5095,7 @@ pub fn HomeView(
                         }
                     }
                 }
-                if starts_with_on {
+                if filters.starts_with_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", "前方一致" }
                         input {
@@ -5095,8 +5114,8 @@ pub fn HomeView(
                     input_id: "folderUnion",
                     placeholder: "いずれかのフォルダを入力してEnter",
                     clear_aria: "clear folderUnion",
-                    set: folder_union,
-                    toggle_on: folder_union_on,
+                    set: filters.folder_union,
+                    toggle_on: filters.folder_union_on,
                     mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
@@ -5105,8 +5124,8 @@ pub fn HomeView(
                     input_id: "folderIntersection",
                     placeholder: "すべてのフォルダを入力してEnter",
                     clear_aria: "clear folderIntersection",
-                    set: folder_intersection,
-                    toggle_on: folder_intersection_on,
+                    set: filters.folder_intersection,
+                    toggle_on: filters.folder_intersection_on,
                     mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
@@ -5115,8 +5134,8 @@ pub fn HomeView(
                     input_id: "folderExclusion",
                     placeholder: "除外するフォルダを入力してEnter",
                     clear_aria: "clear folderExclusion",
-                    set: folder_exclusion,
-                    toggle_on: folder_exclusion_on,
+                    set: filters.folder_exclusion,
+                    toggle_on: filters.folder_exclusion_on,
                     mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
@@ -5125,8 +5144,8 @@ pub fn HomeView(
                     input_id: "fileUnion",
                     placeholder: "いずれかのファイルを入力してEnter",
                     clear_aria: "clear fileUnion",
-                    set: file_union,
-                    toggle_on: file_union_on,
+                    set: filters.file_union,
+                    toggle_on: filters.file_union_on,
                     mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
@@ -5135,8 +5154,8 @@ pub fn HomeView(
                     input_id: "fileIntersection",
                     placeholder: "すべてのファイルを入力してEnter",
                     clear_aria: "clear fileIntersection",
-                    set: file_intersection,
-                    toggle_on: file_intersection_on,
+                    set: filters.file_intersection,
+                    toggle_on: filters.file_intersection_on,
                     mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
@@ -5145,8 +5164,8 @@ pub fn HomeView(
                     input_id: "exclude",
                     placeholder: "除外するファイルを入力してEnter",
                     clear_aria: "clear exclude",
-                    set: file_exclusion,
-                    toggle_on: file_exclusion_on,
+                    set: filters.file_exclusion,
+                    toggle_on: filters.file_exclusion_on,
                     mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
@@ -5155,8 +5174,8 @@ pub fn HomeView(
                     input_id: "videoNotes",
                     placeholder: "メモを入力してEnter",
                     clear_aria: "clear videoNotes",
-                    set: notes_tokens,
-                    toggle_on: notes_on,
+                    set: filters.notes_tokens,
+                    toggle_on: filters.notes_on,
                     mounted_inputs: search_inputs_mounted,
                 }
                 TagFilterRow {
@@ -5172,16 +5191,16 @@ pub fn HomeView(
                 }
                 div { style: "display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 6px 0;",
                     for (toggle_key, toggle_label, toggle_checked) in [
-                        ("showOnlyFavorites", "お気に入りのみ", favorites_only_on),
-                        ("showOnlyPlaylist", "再生リストのみ", playlist_only_on),
-                        ("hideOffline", "オフラインを非表示", hide_offline_on),
-                        ("duplicateLength", "重複(長さ)", dup_length_on),
-                        ("duplicateSize", "重複(サイズ)", dup_size_on),
-                        ("duplicateHash", "重複(ハッシュ)", dup_hash_on),
+                        ("showOnlyFavorites", "お気に入りのみ", filters.favorites_only_on),
+                        ("showOnlyPlaylist", "再生リストのみ", filters.playlist_only_on),
+                        ("hideOffline", "オフラインを非表示", filters.hide_offline_on),
+                        ("duplicateLength", "重複(長さ)", filters.dup_length_on),
+                        ("duplicateSize", "重複(サイズ)", filters.dup_size_on),
+                        ("duplicateHash", "重複(ハッシュ)", filters.dup_hash_on),
                     ] {
                         {
                             let next_value = !toggle_checked;
-                            let query_toggle_box = on_query_toggle;
+                            let query_toggle_box = filters.on_query_toggle;
                             rsx! {
                                 label { style: "font-size: 12px;",
                                     input {
@@ -5517,7 +5536,7 @@ pub fn HomeView(
                                         // names under the tile caption (thumb
                                         // grid only; the fixed row budget above
                                         // reserves the extra line while on).
-                                        let tile_tags = if show_tags_on && is_thumb_grid {
+                                        let tile_tags = if display.show_tags_on && is_thumb_grid {
                                             let chips = display_tags(
                                                 &item.tags,
                                                 &item.clean_name,
@@ -6048,7 +6067,7 @@ pub fn HomeView(
                                                         // Reduced motion (UI review HIGH,
                                                         // 2.2.2): the poster stands in for
                                                         // the autoplaying hover clip.
-                                                        if is_hovered && !item.is_photo && !reduced_motion_on {
+                                                        if is_hovered && !item.is_photo && !display.reduced_motion_on {
                                                             rsx! {
                                                                 video {
                                                                     key: "clip-{media_epoch}-{item.hash}",
@@ -6106,7 +6125,7 @@ pub fn HomeView(
                                                     // media-epoch bump remounts
                                                     // and re-requests the strip.
                                                     ViewMode::Filmstrip => {
-                                                        if hover_scrub_on {
+                                                        if display.hover_scrub_on {
                                                             rsx! {
                                                                 div {
                                                                     key: "film-{media_epoch}-{item.hash}",
@@ -6263,7 +6282,7 @@ pub fn HomeView(
                                                         div {
                                                             class: "full-view",
                                                             style: format!("height:{full_title_h}px; line-height:{full_title_h}px;"),
-                                                            if show_more_info_on {
+                                                            if display.show_more_info_on {
                                                                 "{full_title}"
                                                             }
                                                         }
@@ -6339,8 +6358,8 @@ pub fn HomeView(
                                                                         tag_note,
                                                                         picker_tag,
                                                                         picker_pos,
-                                                                        tag_intersection,
-                                                                        tag_exclusion,
+                                                                        tag_intersection: filters.tag_intersection,
+                                                                        tag_exclusion: filters.tag_exclusion,
                                                                         year_wip,
                                                                         notes_wip,
                                                                         rename_wip,
@@ -6354,14 +6373,14 @@ pub fn HomeView(
                                                                         on_open,
                                                                         compact: true,
                                                                         manual_tags_on,
-                                                                        show_video_notes_on,
-                                                                        meta_show_duration_on,
-                                                                        meta_show_size_on,
-                                                                        meta_show_resolution_on,
-                                                                        meta_show_bitrate_on,
-                                                                        meta_show_fps_on,
-                                                                        meta_show_times_played_on,
-                                                                        meta_show_year_on,
+                                                                        show_video_notes_on: display.show_video_notes_on,
+                                                                        meta_show_duration_on: display.meta_show_duration_on,
+                                                                        meta_show_size_on: display.meta_show_size_on,
+                                                                        meta_show_resolution_on: display.meta_show_resolution_on,
+                                                                        meta_show_bitrate_on: display.meta_show_bitrate_on,
+                                                                        meta_show_fps_on: display.meta_show_fps_on,
+                                                                        meta_show_times_played_on: display.meta_show_times_played_on,
+                                                                        meta_show_year_on: display.meta_show_year_on,
                                                                     }
                                                                 }
                                                             }
@@ -6374,7 +6393,7 @@ pub fn HomeView(
                                                     && mode != ViewMode::Details2
                                                 {
                                                     p { class: "tile-caption", style: "{caption_margin_style}", "{title}" }
-                                                    if show_tags_on && is_thumb_grid {
+                                                    if display.show_tags_on && is_thumb_grid {
                                                         p {
                                                             class: "meta",
                                                             style: "margin:0; font-size: var(--fs-xs); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--text-muted);",
@@ -6405,7 +6424,7 @@ pub fn HomeView(
                                                         media_epoch,
                                                         folder_path,
                                                         first_row,
-                                                        reduced_motion_on,
+                                                        reduced_motion_on: display.reduced_motion_on,
                                                         tile_w,
                                                     }
                                                 }
@@ -6455,8 +6474,8 @@ pub fn HomeView(
                                 tag_note,
                                 picker_tag,
                                 picker_pos,
-                                tag_intersection,
-                                tag_exclusion,
+                                tag_intersection: filters.tag_intersection,
+                                tag_exclusion: filters.tag_exclusion,
                                 year_wip,
                                 notes_wip,
                                 rename_wip,
@@ -6470,14 +6489,14 @@ pub fn HomeView(
                                 on_open,
                                 compact: false,
                                 manual_tags_on,
-                                show_video_notes_on,
-                                meta_show_duration_on,
-                                meta_show_size_on,
-                                meta_show_resolution_on,
-                                meta_show_bitrate_on,
-                                meta_show_fps_on,
-                                meta_show_times_played_on,
-                                meta_show_year_on,
+                                show_video_notes_on: display.show_video_notes_on,
+                                meta_show_duration_on: display.meta_show_duration_on,
+                                meta_show_size_on: display.meta_show_size_on,
+                                meta_show_resolution_on: display.meta_show_resolution_on,
+                                meta_show_bitrate_on: display.meta_show_bitrate_on,
+                                meta_show_fps_on: display.meta_show_fps_on,
+                                meta_show_times_played_on: display.meta_show_times_played_on,
+                                meta_show_year_on: display.meta_show_year_on,
                             }
                             if let Some(result) = selected_transcript.clone() {
                                 div { class: "section",
@@ -7182,7 +7201,7 @@ pub fn HomeView(
                 // Bottom tag tray (`showTagTray` shortcut): the selected
                 // item's displayed tags plus the active tag filter sets,
                 // so the tray is useful with or without a selection.
-                if show_tag_tray_on {
+                if display.show_tag_tray_on {
                     div {
                         class: "tag-tray",
                         style: "margin-top: 8px; padding: 6px 8px; border-top: 1px solid var(--border); display: flex; gap: 6px; align-items: center; flex-wrap: wrap;",
