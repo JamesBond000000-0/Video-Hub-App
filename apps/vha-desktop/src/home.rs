@@ -32,6 +32,13 @@ use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::bins::{
+    Bin, BinsFile, can_set_parent, depth_first, new_bin_id as new_tree_bin_id, save_bins, subtree_ids,
+    unique_name as tree_unique_name,
+};
+use crate::contact_sheet::{
+    SHEET_COLUMNS, SHEET_GAP, SHEET_TILE_H, SHEET_TILE_W, compose_sheet, load_thumbnail, save_sheet,
+};
 use crate::export::csv::{input_dir_paths, metadata_csv};
 use crate::export::nfo::{nfo_for_image, nfo_relative_path};
 use crate::export::nle::{edl_contents, final_cut_xml, mpv_edl, playlist_csv};
@@ -2913,6 +2920,13 @@ pub fn HomeView(
     /// App-owned playlist shown in the panel's detail view (`None` =
     /// the playlist list). The back row clears it.
     open_playlist: Signal<Option<String>>,
+    /// App-owned hierarchical bins (loaded once at startup beside
+    /// settings). The panel mutates and persists them through
+    /// `persist_bins`.
+    bins: Signal<BinsFile>,
+    /// True when `bins.json` failed to load: every bins save is
+    /// refused so a malformed file is never overwritten.
+    bins_load_failed: Signal<bool>,
     /// App-owned smart bins (loaded once at startup beside settings).
     /// The panel mutates and persists them through
     /// `persist_smart_bins`.
@@ -3762,28 +3776,9 @@ pub fn HomeView(
         let added_at = unix_now();
         let targets: Vec<PlaylistItem> = context_targets
             .iter()
-            .filter_map(|index| {
-                let item = items.iter().find(|item| item.index == *index)?;
-                let path = full_path_for(&hub_object, item)?;
-                Some(PlaylistItem {
-                    hub_path: hub_path_now.clone(),
-                    partial_path: item.partial_path.clone(),
-                    file_name: item.file_name.clone(),
-                    hash: item.hash.clone(),
-                    path: path.to_string_lossy().to_string(),
-                    title: if item.clean_name.is_empty() {
-                        item.file_name.clone()
-                    } else {
-                        item.clean_name.clone()
-                    },
-                    kind: if item.is_photo {
-                        "photo".to_string()
-                    } else {
-                        "video".to_string()
-                    },
-                    added_at,
-                    duration: positive_duration(item.duration),
-                })
+            .filter_map(|index| items.iter().find(|item| item.index == *index))
+            .filter_map(|item| {
+                playlist_item_from_grid_item(item, &hub_path_now, &hub_object, added_at)
             })
             .collect();
         (targets, asset_folder)
@@ -4183,6 +4178,12 @@ pub fn HomeView(
     let nfo_hub = hub_object.clone();
     let csv_export_status = status_note;
     let nfo_export_status = status_note;
+    // Contact-sheet export: same async-dialog guard as the CSV/NFO rows
+    // (one dialog at a time), composing from the filtered display order.
+    let sheet_hub = hub_object.clone();
+    let sheet_items = items.clone();
+    let sheet_display = display_indices.clone();
+    let sheet_status = status_note;
 
     rsx! {
         div {
@@ -4308,6 +4309,7 @@ pub fn HomeView(
                 }
                 PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: hub_object.clone() }
                 SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
+                BinsPanel { bins, bins_load_failed, hub_path, hub_object: hub_object.clone(), selection: tag_selection, items: items.clone(), settings }
                 DuplicatesPanel { duplicate_panel_open, duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
                 button {
                     class: "btn",
@@ -4414,6 +4416,72 @@ pub fn HomeView(
                         });
                     },
                     "NFO書き出し"
+                }
+                button {
+                    class: "btn",
+                    title: "表示中のアイテムからコンタクトシート (PNG) を書き出し",
+                    onclick: move |_| {
+                        if *export_dialog_open.read() {
+                            return;
+                        }
+                        export_dialog_open.set(true);
+                        let display = sheet_display.clone();
+                        let items_for_sheet = sheet_items.clone();
+                        let hub = sheet_hub.clone();
+                        let hub_path_now = hub_path.read().clone();
+                        let mut open = export_dialog_open;
+                        let mut note = sheet_status;
+                        spawn(async move {
+                            let picked = rfd::AsyncFileDialog::new()
+                                .set_file_name("contact-sheet.png")
+                                .add_filter("PNG", &["png"])
+                                .save_file()
+                                .await;
+                            open.set(false);
+                            let Some(handle) = picked else { return };
+                            let Some(asset_folder) = hub_asset_folder(&hub_path_now, &hub) else {
+                                note.set("コンタクトシート: ハブのフォルダが特定できません".to_string());
+                                return;
+                            };
+                            let sources =
+                                contact_sheet_sources(&items_for_sheet, &display, &asset_folder);
+                            let mut tiles = Vec::new();
+                            for source in &sources {
+                                if let Some(tile) =
+                                    load_thumbnail(source, SHEET_TILE_W, SHEET_TILE_H)
+                                {
+                                    tiles.push(tile);
+                                }
+                            }
+                            if tiles.is_empty() {
+                                note.set("コンタクトシート: 対象がありません".to_string());
+                                return;
+                            }
+                            let skipped = sources.len() - tiles.len();
+                            let sheet = compose_sheet(
+                                &tiles,
+                                SHEET_COLUMNS,
+                                SHEET_TILE_W,
+                                SHEET_TILE_H,
+                                SHEET_GAP,
+                            );
+                            match save_sheet(handle.path(), &sheet) {
+                                Ok(()) => note.set(if skipped > 0 {
+                                    format!(
+                                        "コンタクトシートを書き出しました: {} 件（{} 件はサムネイルなし）",
+                                        tiles.len(),
+                                        skipped
+                                    )
+                                } else {
+                                    format!("コンタクトシートを書き出しました: {} 件", tiles.len())
+                                }),
+                                Err(error) => note.set(format!(
+                                    "コンタクトシートの書き出しに失敗しました: {error}"
+                                )),
+                            }
+                        });
+                    },
+                    "コンタクトシート"
                 }
             }
             if !union_now.is_empty()
@@ -6703,6 +6771,102 @@ fn positive_duration(seconds: f64) -> Option<f64> {
     (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
+/// Snapshot of one grid item for a playlist/bin row: identity, title,
+/// hash and kind captured at add time (the playlist model's shape).
+/// `None` when the item's source directory is unknown
+/// (`full_path_for` has no path to store).
+fn playlist_item_from_grid_item(
+    item: &GridItem,
+    hub_path: &str,
+    hub_object: &Value,
+    added_at: u64,
+) -> Option<PlaylistItem> {
+    let path = full_path_for(hub_object, item)?;
+    Some(PlaylistItem {
+        hub_path: hub_path.to_string(),
+        partial_path: item.partial_path.clone(),
+        file_name: item.file_name.clone(),
+        hash: item.hash.clone(),
+        path: path.to_string_lossy().to_string(),
+        title: if item.clean_name.is_empty() {
+            item.file_name.clone()
+        } else {
+            item.clean_name.clone()
+        },
+        kind: if item.is_photo {
+            "photo".to_string()
+        } else {
+            "video".to_string()
+        },
+        added_at,
+        duration: positive_duration(item.duration),
+    })
+}
+
+/// Snapshots for the selected hub indices, in hub index order (the
+/// selection is a set, so it is sorted first for a stable result).
+/// Unknown indices and items without a resolvable source are skipped.
+fn playlist_items_from_selection(
+    items: &[GridItem],
+    selection: &std::collections::HashSet<usize>,
+    hub_path: &str,
+    hub_object: &Value,
+    added_at: u64,
+) -> Vec<PlaylistItem> {
+    let mut indices: Vec<usize> = selection.iter().copied().collect();
+    indices.sort_unstable();
+    indices
+        .into_iter()
+        .filter_map(|index| items.iter().find(|item| item.index == index))
+        .filter_map(|item| playlist_item_from_grid_item(item, hub_path, hub_object, added_at))
+        .collect()
+}
+
+/// Thumbnail files for the contact sheet, in display order:
+/// `<asset_folder>/thumbnails/<hash>.jpg` for every display index that
+/// still maps to a grid item (photos included; `items` is the
+/// `map_images` output, so deleted/hashless entries are already gone).
+fn contact_sheet_sources(
+    items: &[GridItem],
+    display: &[usize],
+    asset_folder: &Path,
+) -> Vec<PathBuf> {
+    let by_index: std::collections::HashMap<usize, &GridItem> =
+        items.iter().map(|item| (item.index, item)).collect();
+    display
+        .iter()
+        .filter_map(|index| by_index.get(index).copied())
+        .filter(|item| !item.hash.is_empty())
+        .map(|item| {
+            asset_folder
+                .join("thumbnails")
+                .join(format!("{}.jpg", item.hash))
+        })
+        .collect()
+}
+
+/// Bins and items removed with bin `id`: (descendant bins, items across
+/// the whole subtree including the bin itself). An unknown id yields
+/// zeros.
+fn bin_subtree_totals(bins: &[Bin], id: &str) -> (usize, usize) {
+    let ids = subtree_ids(bins, id);
+    let items = bins
+        .iter()
+        .filter(|bin| ids.iter().any(|candidate| candidate == &bin.id))
+        .map(|bin| bin.items.len())
+        .sum();
+    (ids.len().saturating_sub(1), items)
+}
+
+/// Confirmation copy for deleting a bin: names what the subtree delete
+/// takes with it, and reassures that media files stay.
+fn bin_delete_confirm(name: &str, descendants: usize, items: usize) -> String {
+    format!(
+        "Bin『{name}』を削除しますか？（子孫 Bin {descendants} 件・アイテム {items} 件も削除されます。メディアファイルは削除されません）"
+    )
+}
+
+
 /// Unix seconds for a new item's `addedAt`.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -6893,6 +7057,77 @@ fn commit_playlist_rename(
             }
         },
         playlists,
+        load_failed,
+        error_note,
+    );
+}
+
+/// Persist one bins mutation: mirror it into the in-memory Signal
+/// first, then save `bins.json` unless the startup load failed (a
+/// malformed file must never be overwritten). A failed save keeps the
+/// in-memory state and surfaces the error in the panel note.
+fn persist_bins(
+    file: &BinsFile,
+    bins: &mut Signal<BinsFile>,
+    load_failed: bool,
+    error_note: &mut Signal<String>,
+) {
+    bins.set(file.clone());
+    if load_failed {
+        error_note.set("bins.json を読み込めなかったため保存できません".to_string());
+        return;
+    }
+    let result = match crate::app::bins_config_path() {
+        Ok(path) => save_bins(&path, file),
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(()) => error_note.set(String::new()),
+        Err(error) => error_note.set(error),
+    }
+}
+
+/// Apply `change` to a copy of the in-memory bins and persist it
+/// through `persist_bins` (the one save path every panel action uses).
+fn apply_bins_change(
+    change: impl FnOnce(&mut BinsFile),
+    mut bins: Signal<BinsFile>,
+    load_failed: bool,
+    mut error_note: Signal<String>,
+) {
+    let mut next = bins.read().clone();
+    change(&mut next);
+    persist_bins(&next, &mut bins, load_failed, &mut error_note);
+}
+
+/// Rename one bin: trims, ignores an empty name (the rename reverts),
+/// and suffixes a duplicate (`tree_unique_name` over the other bins).
+fn commit_bin_rename(
+    id: &str,
+    draft: &str,
+    bins: Signal<BinsFile>,
+    load_failed: bool,
+    error_note: Signal<String>,
+) {
+    let wanted = draft.trim().to_string();
+    if wanted.is_empty() {
+        return;
+    }
+    apply_bins_change(
+        move |file| {
+            let existing: Vec<String> = file
+                .bins
+                .iter()
+                .filter(|other| other.id != id)
+                .map(|other| other.name.clone())
+                .collect();
+            let existing_refs: Vec<&str> = existing.iter().map(String::as_str).collect();
+            let name = tree_unique_name(&wanted, &existing_refs);
+            if let Some(target) = file.bins.iter_mut().find(|other| other.id == id) {
+                target.name = name;
+            }
+        },
+        bins,
         load_failed,
         error_note,
     );
@@ -8237,6 +8472,673 @@ fn PlaylistItemRow(
                             remove_item(file, &remove_id, &remove_path);
                         },
                         remove_playlists,
+                        load_failed,
+                        remove_note,
+                    );
+                },
+                "✕"
+            }
+        }
+    }
+}
+
+/// Bins panel: a toolbar button plus the popover holding the hierarchical
+/// bin tree, or one bin's item list once a bin is opened. The tree is the
+/// saved order walked depth-first (`depth_first`) with a 12px indent per
+/// level. Every mutation goes through `persist_bins`, so a failed startup
+/// load blocks saving and the note says why.
+#[component]
+fn BinsPanel(
+    bins: Signal<BinsFile>,
+    bins_load_failed: Signal<bool>,
+    hub_path: Signal<String>,
+    hub_object: Value,
+    selection: Signal<std::collections::HashSet<usize>>,
+    items: Vec<GridItem>,
+    settings: Signal<Value>,
+) -> Element {
+    let mut panel_open = use_signal(|| false);
+    let mut open_bin = use_signal(|| None::<String>);
+    let error_note = use_signal(String::new);
+    let mut anchor = use_signal(|| (0.0f64, 0.0f64));
+    let open_now = *panel_open.read();
+    let open_id_now = open_bin.read().clone();
+    let load_failed_now = *bins_load_failed.read();
+    let note_now = error_note.read().clone();
+    let note_display = if !note_now.is_empty() {
+        note_now
+    } else if load_failed_now {
+        "bins.json を読み込めなかったため保存できません".to_string()
+    } else {
+        String::new()
+    };
+
+    rsx! {
+        button {
+            class: "btn",
+            "aria-label": "Bins",
+            onclick: move |e: MouseEvent| {
+                if *panel_open.read() {
+                    panel_open.set(false);
+                    open_bin.set(None);
+                    return;
+                }
+                let point = (e.client_coordinates().x, e.client_coordinates().y);
+                // Keyboard activation reports (0, 0): fall back to the
+                // focused button's origin so the panel opens under it.
+                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
+                    None
+                } else {
+                    Some(point)
+                };
+                spawn(async move {
+                    let (x, y) = clamped_menu_origin(pointer).await;
+                    anchor.set((x, y + 24.0));
+                    panel_open.set(true);
+                });
+            },
+            "Bins"
+        }
+        if open_now {
+            {
+                let file = bins.read().clone();
+                let (anchor_x, anchor_y) = *anchor.read();
+                let mut backdrop_close = panel_open;
+                let mut backdrop_detail = open_bin;
+                let mut esc_close = panel_open;
+                let mut esc_detail = open_bin;
+                // Detail only while the open id still names a bin: a
+                // deleted or hand-edited file falls back to the tree.
+                let detail_id = open_id_now
+                    .clone()
+                    .filter(|id| file.bins.iter().any(|bin| &bin.id == id));
+                rsx! {
+                    div {
+                        style: "position: fixed; inset: 0; z-index: 40;",
+                        onclick: move |_| {
+                            backdrop_close.set(false);
+                            backdrop_detail.set(None);
+                        },
+                    }
+                    div {
+                        class: "playlist-panel popover",
+                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50;",
+                        tabindex: "0",
+                        autofocus: true,
+                        onclick: move |e: MouseEvent| e.stop_propagation(),
+                        onkeydown: move |e: KeyboardEvent| {
+                            if e.key() == Key::Escape {
+                                e.stop_propagation();
+                                esc_close.set(false);
+                                esc_detail.set(None);
+                            }
+                        },
+                        if let Some(id) = detail_id {
+                            BinDetail {
+                                key: "{id}",
+                                bin_id: id,
+                                bins,
+                                bins_load_failed,
+                                error_note,
+                                open_bin,
+                                hub_path,
+                                hub_object: hub_object.clone(),
+                                selection,
+                                items: items.clone(),
+                                settings,
+                            }
+                        } else {
+                            div { class: "playlist-header", "Bins" }
+                            if file.bins.is_empty() {
+                                p { class: "playlist-empty", "まだ Bin がありません" }
+                            }
+                            for (index, depth) in depth_first(&file.bins) {
+                                {
+                                    let row = file.bins[index].clone();
+                                    rsx! {
+                                        BinTreeRow {
+                                            key: "{row.id}",
+                                            bin: row,
+                                            depth,
+                                            bins,
+                                            bins_load_failed,
+                                            error_note,
+                                            open_bin,
+                                        }
+                                    }
+                                }
+                            }
+                            if !note_display.is_empty() {
+                                p { class: "playlist-empty", "{note_display}" }
+                            }
+                            div { class: "playlist-create",
+                                button {
+                                    class: "btn",
+                                    "aria-label": "新しいBin",
+                                    onclick: move |_| {
+                                        apply_bins_change(
+                                            |file| {
+                                                let existing: Vec<String> = file
+                                                    .bins
+                                                    .iter()
+                                                    .map(|bin| bin.name.clone())
+                                                    .collect();
+                                                let existing_refs: Vec<&str> =
+                                                    existing.iter().map(String::as_str).collect();
+                                                let name = tree_unique_name("", &existing_refs);
+                                                let id = new_tree_bin_id(&file.bins);
+                                                file.bins.push(Bin {
+                                                    id,
+                                                    name,
+                                                    parent_id: None,
+                                                    items: Vec::new(),
+                                                });
+                                            },
+                                            bins,
+                                            load_failed_now,
+                                            error_note,
+                                        );
+                                    },
+                                    "＋ 新しいBin"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One bin row in the tree: indented by depth, with the name (opens the
+/// bin), add-child, inline rename, parent move (cycle-checked through
+/// `can_set_parent`) and the subtree delete confirmation.
+#[component]
+fn BinTreeRow(
+    bin: Bin,
+    depth: usize,
+    bins: Signal<BinsFile>,
+    bins_load_failed: Signal<bool>,
+    error_note: Signal<String>,
+    open_bin: Signal<Option<String>>,
+) -> Element {
+    let load_failed = *bins_load_failed.read();
+    let mut renaming = use_signal(|| false);
+    let mut draft = use_signal(|| bin.name.clone());
+    let moving = use_signal(|| false);
+    let confirming_delete = use_signal(|| false);
+
+    let id = bin.id.clone();
+    let name = bin.name.clone();
+    let parent_now = bin.parent_id.clone();
+    let item_count = bin.items.len();
+    let renaming_now = *renaming.read();
+    let draft_now = draft.read().clone();
+    let moving_now = *moving.read();
+    let confirming_now = *confirming_delete.read();
+    let indent = depth * 12;
+    let file_now = bins.read().clone();
+    let (descendants, subtree_items) = bin_subtree_totals(&file_now.bins, &id);
+    let parent_options: Vec<(String, String)> = file_now
+        .bins
+        .iter()
+        .filter(|candidate| can_set_parent(&file_now.bins, &id, Some(candidate.id.as_str())))
+        .map(|candidate| (candidate.id.clone(), candidate.name.clone()))
+        .collect();
+    let confirm_text = bin_delete_confirm(&name, descendants, subtree_items);
+
+    let mut open_row = open_bin;
+    let open_row_id = id.clone();
+    let add_child = bins;
+    let add_child_note = error_note;
+    let add_child_id = id.clone();
+    let mut cancel_rename = renaming;
+    let mut rename_enter = renaming;
+    let rename_enter_bins = bins;
+    let rename_enter_note = error_note;
+    let rename_enter_id = id.clone();
+    let mut rename_ok = renaming;
+    let rename_ok_bins = bins;
+    let rename_ok_note = error_note;
+    let rename_ok_id = id.clone();
+    let mut open_move = moving;
+    let mut close_move = moving;
+    let move_bins = bins;
+    let move_note = error_note;
+    let move_id = id.clone();
+    let mut open_confirm = confirming_delete;
+    let mut cancel_backdrop = confirming_delete;
+    let mut cancel_button = confirming_delete;
+    let mut esc_confirm = confirming_delete;
+    let mut close_confirm = confirming_delete;
+    let delete_bins = bins;
+    let delete_note = error_note;
+    let delete_id = id.clone();
+    let mut close_open_after_delete = open_bin;
+
+    rsx! {
+        div {
+            class: "playlist-row",
+            style: "margin-left: {indent}px;",
+            if renaming_now {
+                input {
+                    class: "field",
+                    style: "flex: 1; min-width: 0;",
+                    "aria-label": "Bin名",
+                    value: "{draft_now}",
+                    autofocus: true,
+                    oninput: move |e: FormEvent| draft.set(e.value()),
+                    onkeydown: move |e: KeyboardEvent| {
+                        match e.key() {
+                            Key::Enter => {
+                                e.prevent_default();
+                                let wanted = draft.read().clone();
+                                commit_bin_rename(
+                                    &rename_enter_id,
+                                    &wanted,
+                                    rename_enter_bins,
+                                    load_failed,
+                                    rename_enter_note,
+                                );
+                                rename_enter.set(false);
+                            }
+                            Key::Escape => {
+                                e.stop_propagation();
+                                cancel_rename.set(false);
+                            }
+                            _ => {}
+                        }
+                    },
+                }
+                button {
+                    class: "btn btn-icon",
+                    title: "決定",
+                    "aria-label": "決定",
+                    onclick: move |_| {
+                        let wanted = draft.read().clone();
+                        commit_bin_rename(
+                            &rename_ok_id,
+                            &wanted,
+                            rename_ok_bins,
+                            load_failed,
+                            rename_ok_note,
+                        );
+                        rename_ok.set(false);
+                    },
+                    "✓"
+                }
+            } else if moving_now {
+                select {
+                    class: "field",
+                    style: "flex: 1; min-width: 0;",
+                    "aria-label": "移動先の親Bin",
+                    onchange: move |e: FormEvent| {
+                        let value = e.value();
+                        let next = if value.is_empty() { None } else { Some(value) };
+                        apply_bins_change(
+                            |file| {
+                                if can_set_parent(&file.bins, &move_id, next.as_deref()) {
+                                    if let Some(target) =
+                                        file.bins.iter_mut().find(|other| other.id == move_id)
+                                    {
+                                        target.parent_id = next.clone();
+                                    }
+                                }
+                            },
+                            move_bins,
+                            load_failed,
+                            move_note,
+                        );
+                        close_move.set(false);
+                    },
+                    option { value: "", selected: parent_now.is_none(), "（ルート）" }
+                    for (candidate_id, candidate_name) in parent_options {
+                        option {
+                            value: "{candidate_id}",
+                            selected: parent_now.as_deref() == Some(candidate_id.as_str()),
+                            "{candidate_name}"
+                        }
+                    }
+                }
+                button {
+                    class: "btn btn-icon",
+                    title: "移動をやめる",
+                    "aria-label": "移動をやめる",
+                    onclick: move |_| open_move.set(false),
+                    "✕"
+                }
+            } else {
+                button {
+                    class: "btn playlist-name",
+                    style: "justify-content: flex-start; text-align: left;",
+                    title: "Bin を開く",
+                    onclick: move |_| open_row.set(Some(open_row_id.clone())),
+                    "{name}"
+                }
+                span { class: "meta", "{item_count}" }
+                button {
+                    class: "btn btn-icon",
+                    title: "子Binを追加",
+                    "aria-label": "子Binを追加",
+                    onclick: move |_| {
+                        apply_bins_change(
+                            |file| {
+                                let existing: Vec<String> = file
+                                    .bins
+                                    .iter()
+                                    .map(|bin| bin.name.clone())
+                                    .collect();
+                                let existing_refs: Vec<&str> =
+                                    existing.iter().map(String::as_str).collect();
+                                let name = tree_unique_name("", &existing_refs);
+                                let id = new_tree_bin_id(&file.bins);
+                                file.bins.push(Bin {
+                                    id,
+                                    name,
+                                    parent_id: Some(add_child_id.clone()),
+                                    items: Vec::new(),
+                                });
+                            },
+                            add_child,
+                            load_failed,
+                            add_child_note,
+                        );
+                    },
+                    "＋"
+                }
+                button {
+                    class: "btn btn-icon",
+                    title: "名前を変更",
+                    "aria-label": "名前を変更",
+                    onclick: move |_| {
+                        draft.set(name.clone());
+                        renaming.set(true);
+                    },
+                    "✎"
+                }
+                button {
+                    class: "btn btn-icon",
+                    title: "親Binを変更",
+                    "aria-label": "親Binを変更",
+                    onclick: move |_| open_move.set(true),
+                    "⇄"
+                }
+                button {
+                    class: "btn btn-icon btn-danger",
+                    title: "削除",
+                    "aria-label": "削除",
+                    onclick: move |_| open_confirm.set(true),
+                    "🗑"
+                }
+            }
+        }
+        if confirming_now {
+            div {
+                style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
+                onclick: move |_| cancel_backdrop.set(false),
+                div {
+                    class: "popover",
+                    role: "dialog",
+                    "aria-modal": "true",
+                    "aria-label": "Binを削除",
+                    tabindex: "0",
+                    autofocus: true,
+                    style: "width: min(460px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
+                    onclick: move |e: MouseEvent| e.stop_propagation(),
+                    onkeydown: move |e: KeyboardEvent| {
+                        if e.key() == Key::Escape {
+                            e.stop_propagation();
+                            esc_confirm.set(false);
+                        }
+                    },
+                    h2 { style: "margin-top: 0;", "Binを削除" }
+                    p { "{confirm_text}" }
+                    div {
+                        style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
+                        button {
+                            class: "btn",
+                            onclick: move |_| cancel_button.set(false),
+                            "キャンセル"
+                        }
+                        button {
+                            class: "btn btn-danger",
+                            onclick: move |_| {
+                                let doomed = subtree_ids(&bins.read().bins, &delete_id);
+                                if close_open_after_delete
+                                    .read()
+                                    .as_deref()
+                                    .is_some_and(|current| doomed.iter().any(|id| id == current))
+                                {
+                                    close_open_after_delete.set(None);
+                                }
+                                apply_bins_change(
+                                    |file| {
+                                        let doomed = subtree_ids(&file.bins, &delete_id);
+                                        file.bins
+                                            .retain(|other| !doomed.iter().any(|id| id == &other.id));
+                                    },
+                                    delete_bins,
+                                    load_failed,
+                                    delete_note,
+                                );
+                                close_confirm.set(false);
+                            },
+                            "削除"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One bin's detail inside the panel: back row, name, ▶ (whole bin) and
+/// the item rows. 「選択中の動画を追加」 snapshots the gallery's current
+/// multi-selection into the bin; with no selection it does nothing.
+#[component]
+fn BinDetail(
+    bin_id: String,
+    bins: Signal<BinsFile>,
+    bins_load_failed: Signal<bool>,
+    error_note: Signal<String>,
+    open_bin: Signal<Option<String>>,
+    hub_path: Signal<String>,
+    hub_object: Value,
+    selection: Signal<std::collections::HashSet<usize>>,
+    items: Vec<GridItem>,
+    settings: Signal<Value>,
+) -> Element {
+    let load_failed = *bins_load_failed.read();
+    let bin_now = bins
+        .read()
+        .bins
+        .iter()
+        .find(|bin| bin.id == bin_id)
+        .cloned();
+    let name = bin_now
+        .as_ref()
+        .map(|bin| bin.name.clone())
+        .unwrap_or_default();
+    let bin_items = bin_now
+        .as_ref()
+        .map(|bin| bin.items.clone())
+        .unwrap_or_default();
+    let playable = playable_video_count(&bin_items);
+    let note = error_note.read().clone();
+
+    let mut back = open_bin;
+    let play_bin = bin_now.clone();
+    let play_settings = settings;
+    let mut play_note = error_note;
+    let add_bins = bins;
+    let add_note = error_note;
+    let add_id = bin_id.clone();
+    let add_hub_path = hub_path;
+    let add_hub_object = hub_object;
+    let add_selection = selection;
+    let add_items = items;
+
+    rsx! {
+        div { class: "playlist-detail-header",
+            button {
+                class: "btn",
+                title: "一覧へ戻る",
+                "aria-label": "一覧へ戻る",
+                onclick: move |_| back.set(None),
+                "‹ 一覧へ"
+            }
+            span { class: "playlist-detail-name", "{name}" }
+            button {
+                class: "btn btn-icon",
+                title: "再生",
+                "aria-label": "再生",
+                disabled: playable == 0,
+                onclick: move |_| {
+                    let Some(bin) = play_bin.clone() else { return };
+                    // Same playback path as the playlist detail ▶: hand the
+                    // bin's items over as a playlist.
+                    let playlist = Playlist {
+                        id: bin.id,
+                        name: bin.name,
+                        pinned: false,
+                        items: bin.items,
+                    };
+                    let settings_now = play_settings.read().clone();
+                    match crate::app::play_playlist(&playlist, &settings_now) {
+                        Ok(None) => play_note.set(String::new()),
+                        Ok(Some(note)) => play_note.set(note),
+                        Err(error) => play_note.set(error),
+                    }
+                },
+                "▶"
+            }
+        }
+        button {
+            class: "btn",
+            style: "margin-bottom: 8px;",
+            title: "ギャラリーで選択中のアイテムをこの Bin に追加",
+            onclick: move |_| {
+                let selected = add_selection.read().clone();
+                if selected.is_empty() {
+                    return;
+                }
+                let hub_path_now = add_hub_path.read().clone();
+                let snapshots = playlist_items_from_selection(
+                    &add_items,
+                    &selected,
+                    &hub_path_now,
+                    &add_hub_object,
+                    unix_now(),
+                );
+                if snapshots.is_empty() {
+                    return;
+                }
+                apply_bins_change(
+                    |file| {
+                        if let Some(target) =
+                            file.bins.iter_mut().find(|bin| bin.id == add_id)
+                        {
+                            for snapshot in snapshots {
+                                if !contains_path(&target.items, &snapshot.path) {
+                                    target.items.push(snapshot);
+                                }
+                            }
+                        }
+                    },
+                    add_bins,
+                    load_failed,
+                    add_note,
+                );
+            },
+            "選択中の動画を追加"
+        }
+        if !note.is_empty() {
+            p { class: "playlist-note", "{note}" }
+        }
+        if bin_now.is_none() {
+            p { class: "playlist-empty", "Binが見つかりません" }
+        }
+        for item in bin_items {
+            BinItemRow {
+                key: "{item.path}",
+                bin_id: bin_id.clone(),
+                item,
+                bins,
+                bins_load_failed,
+                error_note,
+                settings,
+            }
+        }
+    }
+}
+
+/// One item row in a bin: launch the stored path, remove it from the bin,
+/// and show the source hub / missing note. Media files are never touched.
+#[component]
+fn BinItemRow(
+    bin_id: String,
+    item: PlaylistItem,
+    bins: Signal<BinsFile>,
+    bins_load_failed: Signal<bool>,
+    error_note: Signal<String>,
+    settings: Signal<Value>,
+) -> Element {
+    let load_failed = *bins_load_failed.read();
+    let missing = !Path::new(&item.path).exists();
+    let title = item.title.clone();
+    let hub_name = hub_display_name(&item.hub_path);
+    let is_photo = item.kind == "photo";
+    let path = item.path.clone();
+
+    let launch_settings = settings;
+    let launch_item = item.clone();
+    let mut launch_note = error_note;
+    let remove_id = bin_id;
+    let remove_path = path;
+    let remove_bins = bins;
+    let remove_note = error_note;
+
+    rsx! {
+        div {
+            class: if missing { "playlist-item-row is-missing" } else { "playlist-item-row" },
+            onclick: move |_| {
+                let settings_now = launch_settings.read().clone();
+                match crate::app::launch_playlist_item(&launch_item, &settings_now) {
+                    Ok(()) => launch_note.set(String::new()),
+                    Err(error) => launch_note.set(error),
+                }
+            },
+            span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
+                if is_photo { "🖼" } else { "▶" }
+            }
+            div { class: "playlist-item-text",
+                span { class: "playlist-item-title", title: "{title}", "{title}" }
+                span { class: "playlist-item-hub meta",
+                    "{hub_name}"
+                    if missing {
+                        span { class: "playlist-missing", " ・見つかりません" }
+                    }
+                }
+            }
+            button {
+                class: "btn btn-icon",
+                title: "Bin から外す",
+                "aria-label": "Bin から外す",
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    apply_bins_change(
+                        |file| {
+                            if let Some(target) =
+                                file.bins.iter_mut().find(|bin| bin.id == remove_id)
+                            {
+                                if let Some(index) =
+                                    playlist_item_index(&target.items, &remove_path)
+                                {
+                                    target.items.remove(index);
+                                }
+                            }
+                        },
+                        remove_bins,
                         load_failed,
                         remove_note,
                     );
@@ -9789,6 +10691,119 @@ mod tests {
         // Unknown path or name: no folder to copy thumbnails from.
         assert_eq!(hub_asset_folder("", &hub), None);
         assert_eq!(hub_asset_folder("C:\\hubs\\demo.vha2", &json!({})), None);
+    }
+
+    #[test]
+    fn playlist_item_from_grid_item_captures_identity_and_skips_unknown_source() {
+        let hub = sample_hub();
+        let items = map_images(&hub);
+        let first = &items[0];
+        let expected_path = full_path_for(&hub, first).unwrap().to_string_lossy().to_string();
+        let snapshot =
+            playlist_item_from_grid_item(first, "C:\\hubs\\demo.vha2", &hub, 7).unwrap();
+        assert_eq!(snapshot.hub_path, "C:\\hubs\\demo.vha2");
+        assert_eq!(snapshot.path, expected_path);
+        assert_eq!(snapshot.partial_path, first.partial_path);
+        assert_eq!(snapshot.file_name, first.file_name);
+        assert_eq!(snapshot.hash, first.hash);
+        assert_eq!(snapshot.title, "Jeremy Song");
+        assert_eq!(snapshot.kind, "video");
+        assert_eq!(snapshot.added_at, 7);
+        assert_eq!(snapshot.duration, Some(180.0));
+        // No inputDirs entry for this source: no path to store.
+        let orphan = GridItem {
+            input_source: 99,
+            ..first.clone()
+        };
+        assert_eq!(playlist_item_from_grid_item(&orphan, "h", &hub, 0), None);
+    }
+
+    #[test]
+    fn playlist_items_from_selection_is_hub_ordered_and_skips_unknown() {
+        let hub = sample_hub();
+        let items = map_images(&hub);
+        let selection: std::collections::HashSet<usize> =
+            [items[1].index, items[0].index, 999].into_iter().collect();
+        let snapshots = playlist_items_from_selection(&items, &selection, "h", &hub, 3);
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].hash, items[0].hash);
+        assert_eq!(snapshots[1].hash, items[1].hash);
+        assert!(snapshots.iter().all(|snapshot| snapshot.added_at == 3));
+        assert!(
+            playlist_items_from_selection(
+                &items,
+                &std::collections::HashSet::new(),
+                "h",
+                &hub,
+                0
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn contact_sheet_sources_follows_display_order_and_includes_photos() {
+        let hub = sample_hub();
+        let items = map_images(&hub);
+        // A photo tile: the sheet includes every media kind.
+        let photo = GridItem {
+            index: 50,
+            hash: "photo1".into(),
+            is_photo: true,
+            ..items[0].clone()
+        };
+        let mut all = items.clone();
+        all.push(photo);
+        let display = vec![items[1].index, 12345, items[0].index, 50];
+        let folder = PathBuf::from("C:\\hubs\\vha-demo");
+        assert_eq!(
+            contact_sheet_sources(&all, &display, &folder),
+            vec![
+                folder
+                    .join("thumbnails")
+                    .join(format!("{}.jpg", items[1].hash)),
+                folder
+                    .join("thumbnails")
+                    .join(format!("{}.jpg", items[0].hash)),
+                folder.join("thumbnails").join("photo1.jpg"),
+            ]
+        );
+        assert!(contact_sheet_sources(&all, &[], &folder).is_empty());
+    }
+
+    fn tree_bin(id: &str, parent: Option<&str>, items: usize) -> Bin {
+        Bin {
+            id: id.into(),
+            name: id.into(),
+            parent_id: parent.map(str::to_string),
+            items: (0..items)
+                .map(|n| item_at(&format!("C:\\v\\{id}-{n}.mp4"), "video"))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn bin_subtree_totals_counts_descendants_and_every_item() {
+        let bins = vec![
+            tree_bin("r", None, 1),
+            tree_bin("a", Some("r"), 2),
+            tree_bin("b", Some("a"), 3),
+            tree_bin("x", None, 0),
+        ];
+        // Descendants exclude the bin itself; items cover the whole subtree.
+        assert_eq!(bin_subtree_totals(&bins, "r"), (2, 6));
+        assert_eq!(bin_subtree_totals(&bins, "a"), (1, 5));
+        assert_eq!(bin_subtree_totals(&bins, "b"), (0, 3));
+        assert_eq!(bin_subtree_totals(&bins, "x"), (0, 0));
+        assert_eq!(bin_subtree_totals(&bins, "missing"), (0, 0));
+    }
+
+    #[test]
+    fn bin_delete_confirm_names_counts_and_keeps_media() {
+        assert_eq!(
+            bin_delete_confirm("旅行", 2, 5),
+            "Bin『旅行』を削除しますか？（子孫 Bin 2 件・アイテム 5 件も削除されます。メディアファイルは削除されません）"
+        );
     }
 
     #[test]

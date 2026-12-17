@@ -1209,6 +1209,12 @@ pub(crate) fn smart_bins_config_path() -> Result<std::path::PathBuf, String> {
     Ok(crate::smart_bins::smart_bins_path(&settings_directory()?))
 }
 
+/// `bins.json` path beside `settings.json` (same directory
+/// resolution as the playlists store).
+pub(crate) fn bins_config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::bins::bins_path(&settings_directory()?))
+}
+
 /// Play a whole playlist: collect the video paths that still exist
 /// (photos and missing files are skipped), write them as a UTF-8
 /// `playlist-play.pls` beside `playlists.json`, and hand that file to
@@ -1339,6 +1345,19 @@ pub fn App() -> Element {
     let smart_bins_load_failed = use_signal(|| initial_smart_bins.1);
     // Smart Bins panel visibility (toggled in home.rs).
     let smart_bins_panel_open = use_signal(|| false);
+    // Startup bins load (once): `bins.json` beside `settings.json`,
+    // same failure contract as the playlists load (default kept +
+    // load-failed flag blocks every later save so a malformed file
+    // is never overwritten; the panel shows the error).
+    let initial_bins = use_hook(|| match bins_config_path() {
+        Ok(path) => match crate::bins::load_bins(&path) {
+            Ok(file) => (file, false),
+            Err(_) => (crate::bins::BinsFile::default(), true),
+        },
+        Err(_) => (crate::bins::BinsFile::default(), true),
+    });
+    let bins = use_signal(|| initial_bins.0.clone());
+    let bins_load_failed = use_signal(|| initial_bins.1);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -3236,6 +3255,8 @@ pub fn App() -> Element {
                                 playlists_load_failed,
                                 playlist_panel_open,
                                 open_playlist,
+                                bins,
+                                bins_load_failed,
                                 smart_bins,
                                 smart_bins_load_failed,
                                 smart_bins_panel_open,
