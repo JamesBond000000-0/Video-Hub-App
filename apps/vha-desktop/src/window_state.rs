@@ -1,8 +1,8 @@
 //! Window geometry sidecar (`window-state.json`) next to
 //! `settings.json` (Phase 4 Task 4).
 //!
-//! The settings directory resolution below is THE shell-side copy of
-//! core's (`crates/vha-core/src/state.rs`): the portable override
+//! The settings directory comes from core
+//! (`vha_core::state::resolved_settings_dir`): the portable override
 //! (`PORTABLE_EXECUTABLE_DIR`, set by the portable detection in
 //! `main.rs` before `VhaState::new()`) wins, otherwise
 //! `config_dir()/video-hub-app-2`. Both the launch-time load in
@@ -20,7 +20,6 @@
 //! locally — the sidecar is shell-owned and must not grow core
 //! surface for it).
 
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -78,23 +77,10 @@ pub(crate) struct MonitorRect {
     pub scale: f64,
 }
 
-/// The settings directory: `PORTABLE_EXECUTABLE_DIR` when set, else
-/// `config_dir()/video-hub-app-2`. Mirrors core `state.rs` exactly.
+/// The settings directory, resolved by core so the sidecar always
+/// lands beside `settings.json`.
 pub(crate) fn settings_dir() -> Option<PathBuf> {
-    settings_dir_from(
-        std::env::var_os("PORTABLE_EXECUTABLE_DIR"),
-        dirs::config_dir(),
-    )
-}
-
-/// Testable core of [`settings_dir`]: portable env wins over the
-/// config-dir fallback; both absent means no directory.
-fn settings_dir_from(portable: Option<OsString>, config_dir: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(portable) = portable {
-        Some(PathBuf::from(portable))
-    } else {
-        config_dir.map(|dir| dir.join("video-hub-app-2"))
-    }
+    vha_core::state::resolved_settings_dir()
 }
 
 /// Full sidecar path in the settings directory.
@@ -545,10 +531,9 @@ pub(crate) fn save_from_window(window: &dioxus::desktop::tao::window::Window) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        builder_inner_size, clamp_to_visible, load, save, settings_dir_from, MonitorRect,
-        WindowStateData, WINDOW_STATE_FILE,
+        builder_inner_size, clamp_to_visible, load, save, MonitorRect, WindowStateData,
+        WINDOW_STATE_FILE,
     };
-    use std::ffi::OsString;
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -927,29 +912,5 @@ mod tests {
         };
         let monitors = [monitor(0, 0, 1920, 1080)]; // scale 1.0
         assert_eq!(builder_inner_size(&data, &monitors), (1266, 762));
-    }
-
-    #[test]
-    fn settings_dir_portable_env_wins_over_config_dir() {
-        let portable = OsString::from(r"C:\portable");
-        let config = PathBuf::from(r"C:\Users\x\AppData\Roaming");
-        assert_eq!(
-            settings_dir_from(Some(portable), Some(config)),
-            Some(PathBuf::from(r"C:\portable"))
-        );
-    }
-
-    #[test]
-    fn settings_dir_falls_back_to_config_dir_video_hub_app_2() {
-        let config = PathBuf::from(r"C:\Users\x\AppData\Roaming");
-        assert_eq!(
-            settings_dir_from(None, Some(config.clone())),
-            Some(config.join("video-hub-app-2"))
-        );
-    }
-
-    #[test]
-    fn settings_dir_without_either_source_is_none() {
-        assert_eq!(settings_dir_from(None, None), None);
     }
 }

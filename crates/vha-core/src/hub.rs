@@ -50,6 +50,9 @@ fn input_source_key(image: &Map<String, Value>) -> String {
   }
 }
 
+/// Stored `durationDisplay`: floored `mm:ss`/`h:mm:ss`, empty for
+/// zero or non-finite so the shell can fall back to its own rounded
+/// formatter.
 fn duration_display(seconds: f64) -> String {
   if seconds == 0.0 || !seconds.is_finite() {
     return String::new();
@@ -66,6 +69,9 @@ fn duration_display(seconds: f64) -> String {
   }
 }
 
+/// Stored `fileSizeDisplay`: whole MB, one-decimal GB above 999 MB,
+/// empty for zero or non-finite. Kept separate from the statistics
+/// label (ties round differently) and the binary-unit details formatter.
 fn file_size_display(size_in_bytes: f64) -> String {
   if size_in_bytes == 0.0 || !size_in_bytes.is_finite() {
     return String::new();
@@ -481,6 +487,21 @@ mod tests {
     assert_eq!(hub["images"][0]["durationDisplay"], "01:05");
     assert_eq!(hub["images"][0]["resolution"], "1080");
     assert_eq!(hub["images"][0]["lastPlayed"], 0);
+  }
+
+  #[test]
+  fn display_helpers_pin_their_contracts() {
+    // Floored and zero-padded, empty at zero/non-finite; the shell's
+    // own duration formatter rounds and prints "0:00" instead.
+    assert_eq!(duration_display(0.0), "");
+    assert_eq!(duration_display(59.9), "00:59");
+    assert_eq!(duration_display(65.0), "01:05");
+    assert_eq!(duration_display(3661.5), "1:01:01");
+    assert_eq!(duration_display(f64::NAN), "");
+    // MB labels, empty at zero; the statistics label prints "0 MB".
+    assert_eq!(file_size_display(0.0), "");
+    assert_eq!(file_size_display(999.0), "0 MB");
+    assert_eq!(file_size_display(1_000_000.0), "1 MB");
   }
 
   #[test]

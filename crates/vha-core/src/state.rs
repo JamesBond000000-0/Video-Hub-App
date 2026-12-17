@@ -11,6 +11,27 @@ use std::{
 
 use serde_json::{Value, json};
 
+/// The settings directory: the portable executable dir when set, else
+/// the OS config dir under `video-hub-app-2`. Pure so the precedence
+/// is testable without touching the process environment.
+pub fn settings_dir(
+  portable_executable_dir: Option<&Path>,
+  config_dir: Option<&Path>,
+) -> Option<PathBuf> {
+  match portable_executable_dir {
+    Some(portable) => Some(portable.to_path_buf()),
+    None => config_dir.map(|dir| dir.join("video-hub-app-2")),
+  }
+}
+
+/// [`settings_dir`] resolved from this process's environment:
+/// `PORTABLE_EXECUTABLE_DIR` first, else `dirs::config_dir()`.
+pub fn resolved_settings_dir() -> Option<PathBuf> {
+  let portable = std::env::var_os("PORTABLE_EXECUTABLE_DIR").map(PathBuf::from);
+  let config_dir = dirs::config_dir();
+  settings_dir(portable.as_deref(), config_dir.as_deref())
+}
+
 #[derive(Clone)]
 pub struct CurrentHub {
   pub path: PathBuf,
@@ -57,13 +78,9 @@ pub struct VhaState {
 
 impl VhaState {
   pub fn new() -> Result<Self, String> {
-    let settings_directory = if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
-      PathBuf::from(portable)
-    } else {
-      dirs::config_dir()
-        .ok_or_else(|| "Cannot determine the operating system configuration directory".to_string())?
-        .join("video-hub-app-2")
-    };
+    let settings_directory = resolved_settings_dir().ok_or_else(|| {
+      "Cannot determine the operating system configuration directory".to_string()
+    })?;
 
     let english: Value = serde_json::from_str(include_str!("../../../i18n/en.json"))
       .map_err(|error| format!("Cannot load English system messages: {error}"))?;
@@ -527,5 +544,29 @@ mod tests {
     assert!(lock.try_lock().is_err(), "second holder must be excluded");
     drop(_guard);
     assert!(lock.try_lock().is_ok(), "lock frees after the holder drops");
+  }
+
+  #[test]
+  fn settings_dir_portable_env_wins_over_config_dir() {
+    let portable = Path::new(r"C:\portable");
+    let config = Path::new(r"C:\Users\x\AppData\Roaming");
+    assert_eq!(
+      settings_dir(Some(portable), Some(config)),
+      Some(PathBuf::from(r"C:\portable"))
+    );
+  }
+
+  #[test]
+  fn settings_dir_falls_back_to_config_dir_video_hub_app_2() {
+    let config = Path::new(r"C:\Users\x\AppData\Roaming");
+    assert_eq!(
+      settings_dir(None, Some(config)),
+      Some(config.join("video-hub-app-2"))
+    );
+  }
+
+  #[test]
+  fn settings_dir_without_either_source_is_none() {
+    assert_eq!(settings_dir(None, None), None);
   }
 }

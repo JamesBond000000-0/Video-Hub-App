@@ -1331,14 +1331,11 @@ fn open_hub_item(
     }
 }
 
-/// The settings directory `VhaState` resolved: the portable override
+/// The settings directory `VhaState` resolved (core's
+/// `vha_core::state::resolved_settings_dir`): the portable override
 /// first, else the OS config dir under `video-hub-app-2`.
 fn settings_directory() -> Result<std::path::PathBuf, String> {
-    if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
-        return Ok(std::path::PathBuf::from(portable));
-    }
-    dirs::config_dir()
-        .map(|directory| directory.join("video-hub-app-2"))
+    vha_core::state::resolved_settings_dir()
         .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())
 }
 

@@ -101,6 +101,8 @@ pub(crate) fn compute_hub_stats(images: &Value) -> HubStats {
 /// else `m != 0` => `"{m} min"`, else `"<1 min"`. The pipe's early
 /// returns also apply before the mode branch: `undefined` (here:
 /// NaN, which no hub value produces) => `""`, `Infinity` => `"every"`.
+/// Word-form summary, not a clock format, so it stays separate from
+/// the duration formatters.
 pub(crate) fn format_length_folder(secs: f64) -> String {
     if secs.is_nan() {
         return String::new();
@@ -137,6 +139,9 @@ pub(crate) fn format_length_folder(secs: f64) -> String {
 /// divisors are powers of two, so `rounded/divisor` is exact in
 /// binary and JS picks the nearest tenth, ties going up (e.g.
 /// 1280/1024 = 1.25 -> "1.3", where Rust `{:.1}` would give "1.2").
+/// Kept separate from the hub display: ties round up here and zero
+/// prints `0 MB`, where the hub uses the float formatter and prints
+/// nothing.
 pub(crate) fn format_file_size_mb(bytes: u64) -> String {
     let rounded = (bytes as f64 / 1_048_576.0).round() as u64;
     if rounded > 999_000 {

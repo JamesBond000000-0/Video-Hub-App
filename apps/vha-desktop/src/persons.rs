@@ -441,6 +441,8 @@ pub(crate) fn join_player_args(args: &[String]) -> String {
 
 /// Angular persons `formatTime`: floored seconds as `m:ss` with no
 /// hours rollover (3661s -> `"61:01"`), negatives clamped to 0.
+/// Kept separate from the details-pane formatter, which rounds and
+/// rolls into hours.
 pub(crate) fn format_time(seconds: f64) -> String {
     if !seconds.is_finite() || seconds <= 0.0 {
         return "0:00".to_string();

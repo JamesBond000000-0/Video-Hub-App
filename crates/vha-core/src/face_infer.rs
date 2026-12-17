@@ -237,6 +237,8 @@ pub fn face_frame_args(video_path: &Path, t: f64, max_width: u32, out_path: &Pat
 /// JS Number -> string for the values sampleTimes produces (integers
 /// print without a fraction, everything else in shortest round-trip
 /// form; Rust's f64 Display matches that for these magnitudes).
+/// A raw seek argument, not display text, so it is unrelated to the
+/// display formatters.
 fn format_time(t: f64) -> String {
   format!("{t}")
 }

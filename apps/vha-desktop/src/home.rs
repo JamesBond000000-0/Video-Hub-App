@@ -1612,7 +1612,9 @@ async fn focus_pane_rename(index: usize) {
     let _ = document::eval(&script).await;
 }
 
-/// Format a duration in seconds as `m:ss` or `h:mm:ss`.
+/// Format a duration in seconds as `m:ss` or `h:mm:ss`, rounded to
+/// the nearest second. Kept separate from the hub's stored display
+/// text (floored) and the persons chip (`m:ss`, no hours rollover).
 pub fn format_duration(seconds: f64) -> String {
     if !seconds.is_finite() || seconds <= 0.0 {
         return "0:00".to_string();
@@ -1626,7 +1628,9 @@ pub fn format_duration(seconds: f64) -> String {
     }
 }
 
-/// Format a byte size with binary units, one decimal place.
+/// Format a byte size with binary units, one decimal place. Kept
+/// separate from the hub display and the statistics label, which both
+/// print MB/GB.
 pub fn format_file_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
