@@ -9,7 +9,9 @@
 //! core `handlers::close_with_save`) against that snapshot.
 
 mod app;
+mod bins;
 mod close_state;
+mod contact_sheet;
 mod duplicates;
 mod export;
 mod home;

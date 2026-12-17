@@ -5249,6 +5249,7 @@ dependencies = [
  "dioxus",
  "dirs",
  "fuzzy-matcher",
+ "image",
  "regex",
  "rfd 0.18.0",
  "serde",
