@@ -2487,9 +2487,8 @@ pub fn SettingsView(
             // settings.json plus the speech model's on-disk status and
             // download. The download shares the model-download slot and
             // reports through the same progress channel under pack
-            // "asr". The language choice is saved here only: the core
-            // worker currently always runs with auto detection, so it
-            // is not passed to the engine yet.
+            // "asr". The language choice is passed to the core worker
+            // when a transcription run starts.
             h3 { "文字起こし" }
             div { class: "section",
                 label { class: "toggle-row",

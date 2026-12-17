@@ -1047,6 +1047,35 @@ fn smart_bin_settings_toggles(filter: &FilterSnapshot) -> [(&'static str, bool);
     ]
 }
 
+/// Start a transcription run and mirror it in the header: the progress
+/// row appears as soon as the job is queued (the `transcription-*`
+/// events update it later), or the status note carries the failure.
+fn start_transcription_run(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    engine: &Arc<Mutex<vha_core::transcription::TranscriptionEngine>>,
+    model_dir: &std::path::Path,
+    language: &str,
+    paths: Vec<(String, std::path::PathBuf)>,
+    progress: &mut Signal<Option<crate::home::TranscriptionProgress>>,
+    status: &mut Signal<String>,
+) {
+    let total = paths.len() as u64;
+    match vha_core::transcription::start_transcription_job(
+        state, sink, engine, model_dir, language, paths,
+    ) {
+        Ok(()) => {
+            status.set("文字起こしを開始しました".to_string());
+            progress.set(Some(crate::home::TranscriptionProgress {
+                done: 0,
+                total,
+                file_name: String::new(),
+            }));
+        }
+        Err(error) => status.set(format!("文字起こしを開始できません: {error}")),
+    }
+}
+
 /// Connected input-source numbers of a hub object for the
 /// hide-offline stage: core `hub::connected_sources` returns
 /// `(index: u64, path: String)` for each `inputDirs` entry whose
@@ -1619,6 +1648,10 @@ pub fn App() -> Element {
     // transcript, and the speech-model download payload (routed from
     // `face-download-progress` events whose pack is "asr").
     let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
+    // True while the first-run speech model load runs on a background
+    // thread; the toolbar handler turns a second click into a note
+    // instead of a parallel load.
+    let transcription_loading = use_signal(|| false);
     let transcript_version = use_signal(|| 0u64);
     // Transcript search index + filter tokens (Task 6): the index maps
     // hash -> lowercased full text for the open hub (rebuilt on hub open,
@@ -2163,19 +2196,26 @@ pub fn App() -> Element {
         );
     });
 
-    // Transcription start (Home toolbar): the model and the enabled
-    // setting are validated synchronously so every click ends in either
-    // a queued job or a clear status note (never a crash), then the
-    // shared engine runs the queue on a worker thread.
+    // Transcription start (Home toolbar): the model, the enabled
+    // setting and the saved language are validated synchronously so
+    // every click ends in either a queued job or a clear status note
+    // (never a crash). The first run loads the model on a background
+    // thread (the status shows "読み込み中…") and starts the queue once
+    // it is ready; later runs reuse the cached engine.
     let state_for_transcribe = state.clone();
     let sink_for_transcribe = sink.clone();
     let engine_for_transcribe = transcription_engine.clone();
     let settings_for_transcribe = settings;
+    let mut loading_for_transcribe = transcription_loading;
     let mut progress_for_transcribe = transcription_progress;
     let mut status_for_transcribe = status_note;
     let on_transcribe = EventHandler::new(move |paths: Vec<(String, std::path::PathBuf)>| {
         if paths.is_empty() {
             status_for_transcribe.set("文字起こし: 対象がありません".to_string());
+            return;
+        }
+        if *loading_for_transcribe.read() {
+            status_for_transcribe.set("文字起こし: モデルを読み込み中です…".to_string());
             return;
         }
         if progress_for_transcribe.read().is_some() {
@@ -2210,50 +2250,93 @@ pub fn App() -> Element {
             ));
             return;
         }
-        let engine = {
-            let mut cache = match engine_for_transcribe.lock() {
-                Ok(cache) => cache,
-                Err(_) => {
-                    status_for_transcribe
-                        .set("文字起こし: エンジン状態を利用できません".to_string());
-                    return;
-                }
-            };
-            match cache.as_ref() {
-                Some(engine) => engine.clone(),
-                None => match vha_core::transcription::TranscriptionEngine::load(&model_dir) {
-                    Ok(loaded) => {
+        let language = crate::settings::transcription_language(&settings_for_transcribe.read());
+        let cached = match engine_for_transcribe.lock() {
+            Ok(cache) => cache.as_ref().cloned(),
+            Err(_) => {
+                status_for_transcribe
+                    .set("文字起こし: エンジン状態を利用できません".to_string());
+                return;
+            }
+        };
+        let Some(engine) = cached else {
+            // First run: load the weights off the UI thread and start
+            // the queued job from the async completion. The loading flag
+            // turns a second click into a note instead of a parallel load.
+            loading_for_transcribe.set(true);
+            status_for_transcribe.set("文字起こし: モデルを読み込み中…".to_string());
+            let generation = vha_core::transcription::transcribe_cancel_flag(&state_for_transcribe);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let model_dir_for_load = model_dir.clone();
+            std::thread::spawn(move || {
+                let result =
+                    vha_core::transcription::TranscriptionEngine::load(&model_dir_for_load);
+                let _ = tx.send(result);
+            });
+            let cache_for_load = engine_for_transcribe.clone();
+            let state_for_load = state_for_transcribe.clone();
+            let sink_for_load = sink_for_transcribe.clone();
+            let mut progress_for_load = progress_for_transcribe;
+            let mut status_for_load = status_for_transcribe;
+            spawn(async move {
+                let result = rx.await;
+                loading_for_transcribe.set(false);
+                let loaded = match result {
+                    Ok(Ok(loaded)) => loaded,
+                    Ok(Err(error)) => {
+                        status_for_load.set(format!("文字起こし: {error}"));
+                        return;
+                    }
+                    Err(_) => {
+                        status_for_load
+                            .set("文字起こし: モデルの読み込み結果を受け取れませんでした"
+                                .to_string());
+                        return;
+                    }
+                };
+                let engine = match cache_for_load.lock() {
+                    Ok(mut cache) => {
                         let engine = Arc::new(Mutex::new(loaded));
                         *cache = Some(engine.clone());
                         engine
                     }
-                    Err(error) => {
-                        status_for_transcribe.set(format!("文字起こし: {error}"));
+                    Err(_) => {
+                        status_for_load
+                            .set("文字起こし: エンジン状態を利用できません".to_string());
                         return;
                     }
-                },
-            }
+                };
+                // A hub switch or cancel during the load invalidates the
+                // queued paths: drop the run instead of transcribing them
+                // into the new hub.
+                if !state_for_load.background_work_is_current(generation) {
+                    status_for_load
+                        .set("文字起こし: 読み込み中に対象が変わったため中止しました".to_string());
+                    return;
+                }
+                start_transcription_run(
+                    &state_for_load,
+                    &sink_for_load,
+                    &engine,
+                    &model_dir,
+                    &language,
+                    paths,
+                    &mut progress_for_load,
+                    &mut status_for_load,
+                );
+            });
+            return;
         };
-        let total = paths.len() as u64;
-        match vha_core::transcription::start_transcription_job(
+        start_transcription_run(
             &state_for_transcribe,
             &sink_for_transcribe,
             &engine,
             &model_dir,
+            &language,
             paths,
-        ) {
-            Ok(()) => {
-                status_for_transcribe.set("文字起こしを開始しました".to_string());
-                progress_for_transcribe.set(Some(crate::home::TranscriptionProgress {
-                    done: 0,
-                    total,
-                    file_name: String::new(),
-                }));
-            }
-            Err(error) => {
-                status_for_transcribe.set(format!("文字起こしを開始できません: {error}"))
-            }
-        }
+            &mut progress_for_transcribe,
+            &mut status_for_transcribe,
+        );
     });
 
     // Transcription cancel (App progress row, same pattern as the
@@ -2601,6 +2684,7 @@ pub fn App() -> Element {
     let mut file_intersection_for_bin_apply = file_intersection;
     let mut file_exclusion_for_bin_apply = file_exclusion;
     let mut notes_for_bin_apply = notes_tokens;
+    let mut transcript_tokens_for_bin_apply = transcript_tokens;
     let mut magic_for_bin_apply = magic_string;
     let mut regex_for_bin_apply = regex_query;
     let mut fuzzy_for_bin_apply = fuzzy_query;
@@ -2628,6 +2712,7 @@ pub fn App() -> Element {
         file_intersection_for_bin_apply.set(filter.file_intersection);
         file_exclusion_for_bin_apply.set(filter.file_exclusion);
         notes_for_bin_apply.set(filter.notes_tokens);
+        transcript_tokens_for_bin_apply.set(filter.transcript_tokens);
         magic_for_bin_apply.set(filter.magic);
         regex_for_bin_apply.set(filter.regex);
         fuzzy_for_bin_apply.set(filter.fuzzy);
@@ -2915,6 +3000,7 @@ pub fn App() -> Element {
         file_intersection: file_intersection.read().clone(),
         file_exclusion: file_exclusion.read().clone(),
         notes_tokens: notes_tokens.read().clone(),
+        transcript_tokens: transcript_tokens.read().clone(),
         duration_range: range_snapshot(*duration_range.read()),
         size_range: range_snapshot(*size_range.read()),
         times_played_range: range_snapshot(*times_played_range.read()),

@@ -1436,14 +1436,48 @@ pub fn subtitle_targets(
 
 /// Subtitle sidecar name for one video: its file stem plus the format
 /// extension (`clip.mp4` -> `clip.srt`; a name without an extension is
-/// kept whole).
-pub fn subtitle_file_name(video_file_name: &str, extension: &str) -> String {
+/// kept whole). `disambiguator` is appended before the extension when
+/// another target would write the same name (`clip - 1a2b3c4d.srt`).
+pub fn subtitle_file_name(
+    video_file_name: &str,
+    extension: &str,
+    disambiguator: Option<&str>,
+) -> String {
     let stem = Path::new(video_file_name)
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| video_file_name.to_string());
-    format!("{stem}.{extension}")
+    match disambiguator {
+        Some(token) if !token.is_empty() => format!("{stem} - {token}.{extension}"),
+        _ => format!("{stem}.{extension}"),
+    }
+}
+
+/// Subtitle sidecar names for a batch, one per target in order: the
+/// plain name unless two targets share the same base name (compared
+/// case-insensitively, like Windows folders), in which case the first
+/// eight characters of the target hash disambiguate them.
+pub fn subtitle_file_names(targets: &[SubtitleTarget], extension: &str) -> Vec<String> {
+    let mut counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for target in targets {
+        *counts
+            .entry(subtitle_file_name(&target.file_name, extension, None).to_lowercase())
+            .or_insert(0) += 1;
+    }
+    targets
+        .iter()
+        .map(|target| {
+            let plain = subtitle_file_name(&target.file_name, extension, None);
+            if counts.get(&plain.to_lowercase()).copied().unwrap_or(0) > 1 {
+                let token: String = target.hash.chars().take(8).collect();
+                subtitle_file_name(&target.file_name, extension, Some(&token))
+            } else {
+                plain
+            }
+        })
+        .collect()
 }
 
 /// Write one subtitle sidecar per target under `root`, reading each
@@ -1458,7 +1492,8 @@ fn export_subtitles(
 ) -> Result<(usize, usize), String> {
     let mut written = 0;
     let mut skipped = 0;
-    for target in targets {
+    let names = subtitle_file_names(targets, format.extension());
+    for (target, name) in targets.iter().zip(names) {
         let transcript = match vha_core::transcript::load_transcript(asset_folder, &target.hash) {
             Ok(Some(transcript)) => transcript,
             _ => {
@@ -1466,7 +1501,7 @@ fn export_subtitles(
                 continue;
             }
         };
-        let path = root.join(subtitle_file_name(&target.file_name, format.extension()));
+        let path = root.join(name);
         std::fs::write(&path, format.contents(&transcript).as_bytes())
             .map_err(|error| format!("{}: {error}", path.display()))?;
         written += 1;
@@ -11380,10 +11415,68 @@ mod tests {
 
     #[test]
     fn subtitle_file_name_strips_the_video_extension() {
-        assert_eq!(subtitle_file_name("clip.mp4", "srt"), "clip.srt");
-        assert_eq!(subtitle_file_name("clip.tar.mp4", "vtt"), "clip.tar.vtt");
-        assert_eq!(subtitle_file_name("制作メモ.mkv", "srt"), "制作メモ.srt");
-        assert_eq!(subtitle_file_name("no-extension", "srt"), "no-extension.srt");
+        assert_eq!(subtitle_file_name("clip.mp4", "srt", None), "clip.srt");
+        assert_eq!(subtitle_file_name("clip.tar.mp4", "vtt", None), "clip.tar.vtt");
+        assert_eq!(subtitle_file_name("制作メモ.mkv", "srt", None), "制作メモ.srt");
+        assert_eq!(subtitle_file_name("no-extension", "srt", None), "no-extension.srt");
+        assert_eq!(
+            subtitle_file_name("clip.mp4", "srt", Some("1a2b3c4d")),
+            "clip - 1a2b3c4d.srt"
+        );
+    }
+
+    #[test]
+    fn subtitle_file_names_disambiguate_only_duplicate_stems() {
+        // Unique stems keep the plain names.
+        let unique = vec![
+            SubtitleTarget {
+                hash: "aaaa1111ffff".to_string(),
+                file_name: "one.mp4".to_string(),
+            },
+            SubtitleTarget {
+                hash: "bbbb2222ffff".to_string(),
+                file_name: "two.mkv".to_string(),
+            },
+        ];
+        assert_eq!(
+            subtitle_file_names(&unique, "srt"),
+            vec!["one.srt".to_string(), "two.srt".to_string()]
+        );
+        // Same stem from different folders: only these get a hash suffix,
+        // and the extension of the source file does not matter.
+        let duplicates = vec![
+            SubtitleTarget {
+                hash: "1a2b3c4d5555".to_string(),
+                file_name: "clip.mp4".to_string(),
+            },
+            SubtitleTarget {
+                hash: "9f8e7d6c5555".to_string(),
+                file_name: "clip.mkv".to_string(),
+            },
+        ];
+        assert_eq!(
+            subtitle_file_names(&duplicates, "vtt"),
+            vec![
+                "clip - 1a2b3c4d.vtt".to_string(),
+                "clip - 9f8e7d6c.vtt".to_string()
+            ]
+        );
+        // The comparison is case-insensitive (Windows folders are), and
+        // a short hash keeps whatever it has.
+        let case = vec![
+            SubtitleTarget {
+                hash: "abc".to_string(),
+                file_name: "Clip.mp4".to_string(),
+            },
+            SubtitleTarget {
+                hash: "def".to_string(),
+                file_name: "clip.mp4".to_string(),
+            },
+        ];
+        assert_eq!(
+            subtitle_file_names(&case, "srt"),
+            vec!["Clip - abc.srt".to_string(), "clip - def.srt".to_string()]
+        );
     }
 
     #[test]

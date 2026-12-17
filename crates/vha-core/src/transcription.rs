@@ -35,7 +35,7 @@ const MODEL_FILES: [&str; 4] = [
   "model.safetensors",
 ];
 
-/// Language used by the job worker: the model detects the spoken language.
+/// Fallback language for a run: the model detects the spoken language.
 const JOB_LANGUAGE: &str = "auto";
 
 /// Maximum decoder tokens per audio chunk.
@@ -190,6 +190,20 @@ fn model_name(model_dir: &Path) -> String {
     .unwrap_or_else(|| "cohere-transcribe".to_string())
 }
 
+/// Pick the language a run uses: the trimmed request when the model
+/// supports it (`auto` included), automatic detection otherwise, so an
+/// empty or unknown code never becomes a per-item error.
+fn choose_language<'a>(requested: &'a str, supported: &[String], supports_auto: bool) -> &'a str {
+  let requested = requested.trim();
+  if requested == JOB_LANGUAGE && supports_auto {
+    return requested;
+  }
+  if supported.iter().any(|code| code == requested) {
+    return requested;
+  }
+  JOB_LANGUAGE
+}
+
 /// One loaded model, shared through `Arc<Mutex<...>>` by every job.
 pub struct TranscriptionEngine {
   model: Model,
@@ -214,23 +228,29 @@ impl TranscriptionEngine {
     })
   }
 
+  /// The language this engine will actually run with: the request when
+  /// the model supports it, automatic detection otherwise.
+  fn resolved_language(&self, requested: &str) -> String {
+    choose_language(
+      requested,
+      &self.model.supported_languages,
+      self.model.supports_auto_language(),
+    )
+    .to_string()
+  }
+
   /// Transcribe 16 kHz mono samples and shape the result as a transcript
   /// sidecar document. Word timings are requested when the checkpoint has
   /// the timestamp heads; segments are grouped from them, or the whole
   /// text becomes one segment otherwise.
   pub fn transcribe(&self, samples: &[f32], language: &str) -> Result<TranscriptFile, String> {
-    let language = language.trim();
-    let language = if language.is_empty() {
-      JOB_LANGUAGE
-    } else {
-      language
-    };
+    let language = self.resolved_language(language);
     self
       .model
-      .validate_language(language)
+      .validate_language(&language)
       .map_err(|error| format!("言語設定が正しくありません: {error}"))?;
     let options = TranscribeOptions {
-      language,
+      language: &language,
       punctuation: true,
       transcript_mode: None,
       max_tokens: MAX_TOKENS,
@@ -244,7 +264,7 @@ impl TranscriptionEngine {
       eprintln!("word timestamp alignment failed: {error}");
     }
     let duration = samples.len() as f64 / self.model.mel_cfg.sample_rate as f64;
-    let no_space = joins_without_spaces(language, &transcription.text);
+    let no_space = joins_without_spaces(&language, &transcription.text);
     let segments = match transcription.words {
       Some(words) if !words.is_empty() => segments_from_words(&words, no_space),
       _ => single_segment(&transcription.text, duration),
@@ -252,7 +272,7 @@ impl TranscriptionEngine {
     Ok(TranscriptFile {
       version: 1,
       model: self.model_name.clone(),
-      language: language.to_string(),
+      language,
       created_at: unix_now(),
       segments,
     })
@@ -408,6 +428,7 @@ fn transcribe_path(
   asset_folder: &Path,
   engine: &Arc<Mutex<TranscriptionEngine>>,
   model_name: &str,
+  language: &str,
   hash: &str,
   video_path: &Path,
 ) -> Result<(), String> {
@@ -421,7 +442,7 @@ fn transcribe_path(
       let engine = engine
         .lock()
         .map_err(|_| "transcription engine state is unavailable".to_string())?;
-      engine.transcribe(&samples, JOB_LANGUAGE)?
+      engine.transcribe(&samples, language)?
     };
     // The job's model directory is authoritative for the saved sidecar.
     transcript.model = model_name.to_string();
@@ -440,12 +461,15 @@ fn transcribe_path(
 ///   continues with the next video).
 ///
 /// The job stops between videos when the background generation changes.
-/// `model_dir` names the model recorded in the transcripts.
+/// `model_dir` names the model recorded in the transcripts, and
+/// `language` is the requested language code (`auto` for detection); an
+/// empty or unsupported code falls back to `auto`.
 pub fn start_transcription_job(
   state: &Arc<VhaState>,
   sink: &Arc<dyn EventSink>,
   engine: &Arc<Mutex<TranscriptionEngine>>,
   model_dir: &Path,
+  language: &str,
   paths: Vec<(String, PathBuf)>,
 ) -> Result<(), String> {
   let hub = state
@@ -456,8 +480,15 @@ pub fn start_transcription_job(
   let state = Arc::clone(state);
   let sink = Arc::clone(sink);
   let engine = Arc::clone(engine);
+  let language = language.to_string();
   std::thread::spawn(move || {
     let _sleep_guard = crate::sleep::SleepGuard::acquire();
+    // Resolve once per run: the model knows which codes it supports,
+    // and the same language applies to every queued video.
+    let language = match engine.lock() {
+      Ok(engine) => engine.resolved_language(&language),
+      Err(_) => JOB_LANGUAGE.to_string(),
+    };
     let total = paths.len();
     for (done, (hash, video_path)) in paths.into_iter().enumerate() {
       if !state.background_work_is_current(generation) {
@@ -480,6 +511,7 @@ pub fn start_transcription_job(
         &hub.asset_folder,
         &engine,
         &model_name,
+        &language,
         &hash,
         &video_path,
       ) {
@@ -674,6 +706,18 @@ mod tests {
     assert!(segments[0].words.is_empty());
     // A non-finite duration degrades to zero instead of NaN.
     assert_eq!(single_segment("hello", f64::NAN)[0].end, 0.0);
+  }
+
+  // -- language selection ---------------------------------------------------
+
+  #[test]
+  fn choose_language_falls_back_to_auto_for_empty_or_unknown_codes() {
+    let supported = vec!["en".to_string(), "ja".to_string()];
+    assert_eq!(choose_language(" ja ", &supported, true), "ja");
+    assert_eq!(choose_language("auto", &supported, true), "auto");
+    assert_eq!(choose_language("", &supported, true), "auto");
+    assert_eq!(choose_language("   ", &supported, true), "auto");
+    assert_eq!(choose_language("xx", &supported, true), "auto");
   }
 
   // -- cancellation ---------------------------------------------------------
