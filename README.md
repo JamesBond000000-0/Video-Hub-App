@@ -13,9 +13,9 @@
 
 顔データは各ハブのフォルダ内の `faces/` に保存されます。元の動画ファイルには触れず、本家のデータ形式（`.vha2`）への追加は人物 ID のキャッシュのみに留めています。
 
-## 写真対応（Tauri 版のみ）
+## 写真対応
 
-設定の「写真」セクションで有効化すると、ソースフォルダ内の画像ファイル（jpg / png / webp など、お使いの ffmpeg が読み込める形式）も動画と一緒に取り込まれます。既定は OFF で、OFF に戻しても取り込み済みの写真は残ります。写真はギャラリーでダブルクリックすると内蔵ビューアで開きます（前後送り、クリックで等倍⇔全体表示、Esc で閉じる）。顔認識を有効にしている場合、写真は1フレームとして顔スキャンの対象になります。設計の詳細は `docs/PHOTO_SUPPORT_DESIGN.md` を参照してください。Electron 版への対応は後続作業です。
+設定の「写真」セクションで有効化すると、ソースフォルダ内の画像ファイル（jpg / png / webp / avif / heic など、お使いの ffmpeg が読み込める形式）も動画と一緒に取り込まれます。既定は OFF で、OFF に戻しても取り込み済みの写真は残ります（設定はハブごとに保存され、変更は次回の取り込みから反映されます）。写真はギャラリーでダブルクリックすると内蔵ビューアで開きます（前後送り、クリックで等倍⇔全体表示、Esc で閉じる）。顔認識を有効にしている場合、写真は1フレームとして顔スキャンの対象になります。Tauri 版と Dioxus デスクトップ版の両方で使えます。設計の詳細は `docs/PHOTO_SUPPORT_DESIGN.md` を参照してください。Electron 版への対応は後続作業です。
 
 ## Dioxus デスクトップ版（apps/vha-desktop）
 
@@ -26,6 +26,7 @@
 - スタイル: `apps/vha-desktop/assets/app.css`（デザイントークンと `data-theme` によるライト/ダーク）。アプリに `include_str!` で埋め込まれます
 - インストーラー: `apps/vha-desktop/packaging/build-payload.ps1` で payload を作り、`makensis apps/vha-desktop/packaging/VideoHubApp.nsi` で `VideoHubApp3-Setup.exe` を生成します（NSIS、ユーザー単位インストール）
 - 回帰確認スクリプト: `apps/vha-desktop/gate-regression/*.ps1`
+- 二重起動の抑止と起動ファイル転送（単一インスタンス）は Windows のみです
 - UI の再設計は `ui-redesign` ブランチで進行中です（トークン化とダークモード対応）
 
 ## 使い方（顔認識）
