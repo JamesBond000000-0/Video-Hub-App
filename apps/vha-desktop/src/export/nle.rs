@@ -156,12 +156,14 @@ pub(crate) fn playlist_csv(items: &[PlaylistItem]) -> String {
 }
 
 /// An mpv EDL v0 document: a header line then one path per item in
-/// order. Lines end with CRLF, including the last one.
+/// order. Lines end with LF only, including the last one: mpv's EDL
+/// parser splits on `\n`, so a CRLF would leave a trailing `\r` on
+/// every path.
 pub(crate) fn mpv_edl(items: &[PlaylistItem]) -> String {
-    let mut out = String::from("# mpv EDL v0\r\n");
+    let mut out = String::from("# mpv EDL v0\n");
     for item in items {
         out.push_str(&item.path);
-        out.push_str("\r\n");
+        out.push('\n');
     }
     out
 }
@@ -228,11 +230,8 @@ mod tests {
         let csv = playlist_csv(&items);
         assert!(csv.starts_with("order,title,kind,path,duration,addedAt\r\n"));
         assert!(csv.contains("1,a.mp4,video,C:\\v\\a.mp4,1,0\r\n"));
-        assert_eq!(
-            mpv_edl(&items),
-            "# mpv EDL v0\r\nC:\\v\\a.mp4\r\nC:\\v\\b.mp4\r\n"
-        );
-        assert_eq!(mpv_edl(&[]), "# mpv EDL v0\r\n");
+        assert_eq!(mpv_edl(&items), "# mpv EDL v0\nC:\\v\\a.mp4\nC:\\v\\b.mp4\n");
+        assert_eq!(mpv_edl(&[]), "# mpv EDL v0\n");
     }
 
     #[test]

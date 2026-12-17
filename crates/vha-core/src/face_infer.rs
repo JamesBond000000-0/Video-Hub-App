@@ -1452,25 +1452,95 @@ pub fn attributes_pass(
   if store.model_mismatch {
     return None;
   }
-  let index = store.payload()["index"].clone();
-  let persons = index.get("persons").and_then(Value::as_array)?.clone();
-  if persons.is_empty() {
-    return None;
-  }
   let samples_per_group = settings
     .get("attributeSamplesPerGroup")
     .and_then(Value::as_i64)
     .unwrap_or(5);
-
-  // Sample faces per person: per (video, group), the top-N by quality.
-  struct SampleRequest {
-    face_id: String,
-    video_path: PathBuf,
-    t: f64,
-    bbox: [f64; 4],
+  let job_persons = attribute_sample_requests(store.index(), registry, samples_per_group);
+  if job_persons.is_empty() {
+    return None;
   }
+
+  let mut factory = OrtSessionFactory::new(&crate::face::normalize_provider(settings));
+  let mut gender_age = match GenderAge::create(&genderage_path, &mut factory) {
+    Ok(created) => created,
+    Err(error) => {
+      eprintln!("genderage unavailable: {error}");
+      return None;
+    }
+  };
+  let faces_dir = store.faces_dir_path().to_path_buf();
+  let tmp_dir = faces_dir.join("tmp").join("attributes");
+  let _ = std::fs::create_dir_all(&tmp_dir);
+  // Bounded cache: a decoded 1280px frame is ~3-5 MB, so retaining
+  // every distinct sample frame for the whole pass (persons x samples)
+  // grows into gigabytes on large hubs. Evict (drop all) past the cap;
+  // same-video samples are usually consecutive, so hits mostly survive.
+  const MAX_CACHED_FRAMES: usize = 4;
+  let mut frame_cache: HashMap<String, Option<RawImage>> = HashMap::new();
+  let mut results: Vec<(String, Value)> = Vec::new();
+  for (person_id, faces) in &job_persons {
+    let mut samples: Vec<AttributeSample> = Vec::new();
+    for sample in faces {
+      let cache_key = format!("{}@{}", sample.video_path.display(), sample.t);
+      if !frame_cache.contains_key(&cache_key) {
+        if frame_cache.len() >= MAX_CACHED_FRAMES {
+          frame_cache.clear();
+        }
+        let frame_path = tmp_dir.join(format!("frame-{}.jpg", frame_cache.len()));
+        let image = grab_frame_image(&sample.video_path, sample.t, &frame_path);
+        frame_cache.insert(cache_key.clone(), image);
+      }
+      let Some(Some(img)) = frame_cache.get(&cache_key) else {
+        continue;
+      };
+      let bbox_abs = [
+        sample.bbox[0] * img.width as f64,
+        sample.bbox[1] * img.height as f64,
+        (sample.bbox[0] + sample.bbox[2]) * img.width as f64,
+        (sample.bbox[1] + sample.bbox[3]) * img.height as f64,
+      ];
+      match gender_age.get(img, bbox_abs) {
+        Ok(attribute) => samples.push(attribute),
+        Err(error) => eprintln!("genderage failed for face {}: {error}", sample.face_id),
+      }
+    }
+    if let Some(attributes) = aggregate_attributes(&samples) {
+      results.push((person_id.clone(), attributes));
+    }
+  }
+  let _ = std::fs::remove_dir_all(&tmp_dir);
+  if !results.is_empty() {
+    if let Err(error) = store.set_persons_attributes(&results) {
+      eprintln!("face attributes could not be stored: {error}");
+    }
+  }
+  Some(factory.provider_info())
+}
+
+/// One face the attribute job reads: the face id, the video it belongs
+/// to, and the frame time and normalized bbox to crop.
+struct SampleRequest {
+  face_id: String,
+  video_path: PathBuf,
+  t: f64,
+  bbox: [f64; 4],
+}
+
+/// Sample requests per person: per (video, group), the top-N faces by
+/// quality. Reads the full index (`FaceStore::index`), never the slim
+/// payload, which keeps group summaries but drops the per-video `faces`
+/// records these samples come from.
+fn attribute_sample_requests(
+  index: &Value,
+  registry: &HashMap<String, PathBuf>,
+  samples_per_group: i64,
+) -> Vec<(String, Vec<SampleRequest>)> {
+  let Some(persons) = index.get("persons").and_then(Value::as_array) else {
+    return Vec::new();
+  };
   let mut job_persons: Vec<(String, Vec<SampleRequest>)> = Vec::new();
-  for person in &persons {
+  for person in persons {
     let person_id = person
       .get("personId")
       .and_then(Value::as_str)
@@ -1535,65 +1605,7 @@ pub fn attributes_pass(
       job_persons.push((person_id, faces));
     }
   }
-  if job_persons.is_empty() {
-    return None;
-  }
-
-  let mut factory = OrtSessionFactory::new(&crate::face::normalize_provider(settings));
-  let mut gender_age = match GenderAge::create(&genderage_path, &mut factory) {
-    Ok(created) => created,
-    Err(error) => {
-      eprintln!("genderage unavailable: {error}");
-      return None;
-    }
-  };
-  let faces_dir = store.faces_dir_path().to_path_buf();
-  let tmp_dir = faces_dir.join("tmp").join("attributes");
-  let _ = std::fs::create_dir_all(&tmp_dir);
-  // Bounded cache: a decoded 1280px frame is ~3-5 MB, so retaining
-  // every distinct sample frame for the whole pass (persons x samples)
-  // grows into gigabytes on large hubs. Evict (drop all) past the cap;
-  // same-video samples are usually consecutive, so hits mostly survive.
-  const MAX_CACHED_FRAMES: usize = 4;
-  let mut frame_cache: HashMap<String, Option<RawImage>> = HashMap::new();
-  let mut results: Vec<(String, Value)> = Vec::new();
-  for (person_id, faces) in &job_persons {
-    let mut samples: Vec<AttributeSample> = Vec::new();
-    for sample in faces {
-      let cache_key = format!("{}@{}", sample.video_path.display(), sample.t);
-      if !frame_cache.contains_key(&cache_key) {
-        if frame_cache.len() >= MAX_CACHED_FRAMES {
-          frame_cache.clear();
-        }
-        let frame_path = tmp_dir.join(format!("frame-{}.jpg", frame_cache.len()));
-        let image = grab_frame_image(&sample.video_path, sample.t, &frame_path);
-        frame_cache.insert(cache_key.clone(), image);
-      }
-      let Some(Some(img)) = frame_cache.get(&cache_key) else {
-        continue;
-      };
-      let bbox_abs = [
-        sample.bbox[0] * img.width as f64,
-        sample.bbox[1] * img.height as f64,
-        (sample.bbox[0] + sample.bbox[2]) * img.width as f64,
-        (sample.bbox[1] + sample.bbox[3]) * img.height as f64,
-      ];
-      match gender_age.get(img, bbox_abs) {
-        Ok(attribute) => samples.push(attribute),
-        Err(error) => eprintln!("genderage failed for face {}: {error}", sample.face_id),
-      }
-    }
-    if let Some(attributes) = aggregate_attributes(&samples) {
-      results.push((person_id.clone(), attributes));
-    }
-  }
-  let _ = std::fs::remove_dir_all(&tmp_dir);
-  if !results.is_empty() {
-    if let Err(error) = store.set_persons_attributes(&results) {
-      eprintln!("face attributes could not be stored: {error}");
-    }
-  }
-  Some(factory.provider_info())
+  job_persons
 }
 
 // ---------------------------------------------------------------------------
@@ -1791,6 +1803,58 @@ mod tests {
     // Normal settings keep the Electron behaviour.
     assert_eq!(sample_times(300.0, 30.0, 60).len(), 10);
     assert_eq!(sample_times(3600.0, 30.0, 60).len(), 60);
+  }
+
+  #[test]
+  fn attribute_samples_read_faces_from_the_store_index() {
+    let dir = std::env::temp_dir().join(format!(
+      "vha-attribute-samples-{}",
+      std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let index = json!({
+      "version": 1,
+      "modelId": "buffalo_l-r50",
+      "clusterThreshold": 0.5,
+      "videos": {
+        "hashA": {
+          "status": "done",
+          "scannedAt": 1,
+          "frameCount": 10,
+          "faces": [
+            { "faceId": "hashA-0000", "groupId": 0, "personId": "p000001",
+              "quality": 0.4, "t": 1.0, "bbox": [0.1, 0.2, 0.3, 0.4] },
+            { "faceId": "hashA-0001", "groupId": 0, "personId": "p000001",
+              "quality": 0.9, "t": 2.0, "bbox": [0.5, 0.6, 0.1, 0.2] },
+            { "faceId": "hashA-0002", "groupId": 0, "personId": "p000001",
+              "quality": 0.7, "t": 3.0, "bbox": [0.0, 0.0, 0.1, 0.1] }
+          ]
+        }
+      },
+      "persons": [
+        { "personId": "p000001", "videoHashes": ["hashA"] }
+      ]
+    });
+    std::fs::write(dir.join("index.json"), index.to_string()).expect("write index");
+    let store = FaceStore::load(&dir, "buffalo_l-r50", 0.5);
+    let registry = HashMap::from([("hashA".to_string(), PathBuf::from("a.mp4"))]);
+
+    // The slim payload keeps no face records; the full index does.
+    assert!(store.payload()["index"]["videos"]["hashA"]
+      .get("faces")
+      .is_none());
+    let job = attribute_sample_requests(store.index(), &registry, 2);
+    assert_eq!(job.len(), 1);
+    let (person_id, faces) = &job[0];
+    assert_eq!(person_id, "p000001");
+    // Per group, the top-N by quality (not file order).
+    let ids: Vec<&str> = faces.iter().map(|face| face.face_id.as_str()).collect();
+    assert_eq!(ids, ["hashA-0001", "hashA-0002"]);
+    assert_eq!(faces[0].video_path, PathBuf::from("a.mp4"));
+    assert_eq!(faces[0].t, 2.0);
+    assert_eq!(faces[0].bbox, [0.5, 0.6, 0.1, 0.2]);
+    std::fs::remove_dir_all(dir).ok();
   }
 
   fn spike_dir() -> Option<PathBuf> {

@@ -77,32 +77,45 @@ fn arg_u64(args: &[Value], index: usize) -> u64 {
     }
 }
 
+/// Core's identity key for a hub element:
+/// `(fileName, partialPath, inputSource)` (hub.rs `prepare_for_save`,
+/// with its `string_field`/`input_source_key` normalization) — NOT the
+/// content hash, which collides for identical copies in different
+/// subfolders/sources.
+fn media_key(item: &Value) -> (String, String, String) {
+    let text = |key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let source = match item.get("inputSource") {
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::String(source)) => source.clone(),
+        _ => String::new(),
+    };
+    (text("fileName"), text("partialPath"), source)
+}
+
+/// Index of the first hub image that is not deleted yet and has the
+/// same [`media_key`] as `item` (the element a `file-deleted` event
+/// refers to). Matching the source too keeps same-name files from
+/// another input directory intact.
+fn find_media_index(images: &[Value], item: &Value) -> Option<usize> {
+    let key = media_key(item);
+    images.iter().position(|image| {
+        image.get("deleted").and_then(Value::as_bool) != Some(true) && media_key(image) == key
+    })
+}
+
 /// Append one scanned element to the in-memory hub object's
 /// `images` (scan-time accumulation; the on-disk .vha2 is written
 /// later by core's save path). Re-emissions of the same item are
-/// skipped using core's own save-dedupe key
-/// `(fileName, partialPath, inputSource)` (hub.rs `prepare_for_save`,
-/// with its `string_field`/`input_source_key` normalization) — NOT
-/// the content hash, which collides for identical copies in
-/// different subfolders/sources. Returns whether it was appended.
+/// skipped using [`media_key`]. Returns whether it was appended.
 fn append_media_element(hub: &mut Value, element: Value) -> bool {
     let Some(images) = hub.get_mut("images").and_then(Value::as_array_mut) else {
         return false;
     };
-    fn media_key(item: &Value) -> (String, String, String) {
-        let text = |key: &str| {
-            item.get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        let source = match item.get("inputSource") {
-            Some(Value::Number(number)) => number.to_string(),
-            Some(Value::String(source)) => source.clone(),
-            _ => String::new(),
-        };
-        (text("fileName"), text("partialPath"), source)
-    }
     let key = media_key(&element);
     if images.iter().any(|existing| media_key(existing) == key) {
         return false;
@@ -826,26 +839,10 @@ fn handle_event(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                let partial_path = item
-                    .get("partialPath")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
                 let mut updated = hub_object.read().clone();
                 let marked = updated.as_mut().and_then(|hub| {
-                    let index = hub.get("images")?.as_array()?.iter().position(|image| {
-                        image.get("deleted").and_then(Value::as_bool) != Some(true)
-                            && image
-                                .get("fileName")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                == file_name
-                            && image
-                                .get("partialPath")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                == partial_path
-                    })?;
+                    let images = hub.get("images")?.as_array()?;
+                    let index = find_media_index(images, &item)?;
                     crate::home::mark_deleted(hub, index).then_some(index)
                 });
                 if let Some(index) = marked {
@@ -3868,6 +3865,42 @@ mod tests {
             json!({ "hash": "zzz", "fileName": "a.mp4", "partialPath": "", "inputSource": "0" })
         ));
         assert_eq!(hub["images"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn file_deleted_matches_the_same_source_only() {
+        // Same fileName and partialPath in two input sources: the event
+        // must mark the one it came from, not the first name match.
+        let mut hub = json!({ "images": [
+            { "fileName": "a.mp4", "partialPath": "", "inputSource": 0 },
+            { "fileName": "a.mp4", "partialPath": "", "inputSource": 1 }
+        ] });
+        let event = json!({ "fileName": "a.mp4", "partialPath": "", "inputSource": 1 });
+        let index = find_media_index(hub["images"].as_array().unwrap(), &event)
+            .expect("the source-1 item matches");
+        assert_eq!(index, 1);
+        assert!(crate::home::mark_deleted(&mut hub, index));
+        assert_eq!(hub["images"][0].get("deleted"), None);
+        assert_eq!(hub["images"][1]["deleted"], true);
+
+        // A string source normalizes to the number's key.
+        let event = json!({ "fileName": "a.mp4", "partialPath": "", "inputSource": "0" });
+        assert_eq!(
+            find_media_index(hub["images"].as_array().unwrap(), &event),
+            Some(0)
+        );
+        // Already-deleted entries are not matched again.
+        let images = vec![
+            json!({ "fileName": "a.mp4", "partialPath": "", "inputSource": 0, "deleted": true }),
+            json!({ "fileName": "a.mp4", "partialPath": "", "inputSource": 0 }),
+        ];
+        let event = json!({ "fileName": "a.mp4", "partialPath": "", "inputSource": 0 });
+        assert_eq!(find_media_index(&images, &event), Some(1));
+        // A different name or partial path matches nothing.
+        let event = json!({ "fileName": "b.mp4", "partialPath": "", "inputSource": 0 });
+        assert_eq!(find_media_index(&images, &event), None);
+        let event = json!({ "fileName": "a.mp4", "partialPath": "sub", "inputSource": 0 });
+        assert_eq!(find_media_index(&images, &event), None);
     }
 
     #[test]
