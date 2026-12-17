@@ -19,6 +19,7 @@ use std::{
   time::{SystemTime, UNIX_EPOCH},
 };
 
+use cohere_transcribe_rs::align::is_chinese_or_japanese_script;
 use cohere_transcribe_rs::model::{Model, TranscribeOptions, Word as ModelWord};
 use serde_json::Value;
 
@@ -280,18 +281,13 @@ impl TranscriptionEngine {
 }
 
 /// True when words are written without spaces between them: Japanese and
-/// Chinese always, and on `auto` detection whenever the text is in those
-/// scripts.
+/// Chinese always, and on `auto` detection only when most of the text's
+/// letters are Chinese characters or kana. A single CJK word inside an
+/// English transcript ("hello 東京") must not squeeze the whole text
+/// together.
 fn joins_without_spaces(language: &str, text: &str) -> bool {
   matches!(language, "ja" | "zh")
-    || (language == "auto" && text.chars().any(is_cjk))
-}
-
-fn is_cjk(character: char) -> bool {
-  matches!(
-    character as u32,
-    0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
-  )
+    || (language == "auto" && is_chinese_or_japanese_script(text))
 }
 
 fn ends_sentence(text: &str) -> bool {
@@ -692,8 +688,10 @@ mod tests {
     assert_eq!(segments[0].text, "こんにちは世界");
     assert_eq!(segments[0].words.len(), 2);
     assert!(joins_without_spaces("auto", "こんにちは世界"));
+    assert!(!joins_without_spaces("auto", "hello 東京"));
     assert!(!joins_without_spaces("auto", "hello world"));
     assert!(joins_without_spaces("ja", "hello"));
+    assert!(joins_without_spaces("zh", "hello"));
   }
 
   #[test]

@@ -4827,8 +4827,9 @@ pub fn HomeView(
                             };
                             let sources =
                                 contact_sheet_sources(&items_for_sheet, &display, &asset_folder);
+                            let (sources, truncated) = contact_sheet_batch(&sources);
                             let mut tiles = Vec::new();
-                            for source in &sources {
+                            for source in sources {
                                 if let Some(tile) =
                                     load_thumbnail(source, SHEET_TILE_W, SHEET_TILE_H)
                                 {
@@ -4847,15 +4848,23 @@ pub fn HomeView(
                                 SHEET_TILE_H,
                                 SHEET_GAP,
                             );
+                            let limit_note = if truncated {
+                                format!("（先頭 {CONTACT_SHEET_MAX_TILES} 件のみ）")
+                            } else {
+                                String::new()
+                            };
                             match save_sheet(handle.path(), &sheet) {
                                 Ok(()) => note.set(if skipped > 0 {
                                     format!(
-                                        "コンタクトシートを書き出しました: {} 件（{} 件はサムネイルなし）",
+                                        "コンタクトシートを書き出しました: {} 件（{} 件はサムネイルなし）{limit_note}",
                                         tiles.len(),
                                         skipped
                                     )
                                 } else {
-                                    format!("コンタクトシートを書き出しました: {} 件", tiles.len())
+                                    format!(
+                                        "コンタクトシートを書き出しました: {} 件{limit_note}",
+                                        tiles.len()
+                                    )
                                 }),
                                 Err(error) => note.set(format!(
                                     "コンタクトシートの書き出しに失敗しました: {error}"
@@ -7297,6 +7306,22 @@ fn playlist_items_from_selection(
         .filter_map(|index| items.iter().find(|item| item.index == index))
         .filter_map(|item| playlist_item_from_grid_item(item, hub_path, hub_object, added_at))
         .collect()
+}
+
+/// Upper bound on the tiles a contact sheet lays out: all tiles and the
+/// composed sheet are held in memory at once, so a huge hub would
+/// otherwise load hundreds of thumbnails into one giant image.
+const CONTACT_SHEET_MAX_TILES: usize = 200;
+
+/// The first [`CONTACT_SHEET_MAX_TILES`] sources for the sheet, plus
+/// whether the list was cut (the status line then says only the first N
+/// are shown).
+fn contact_sheet_batch(sources: &[PathBuf]) -> (&[PathBuf], bool) {
+    let truncated = sources.len() > CONTACT_SHEET_MAX_TILES;
+    (
+        &sources[..sources.len().min(CONTACT_SHEET_MAX_TILES)],
+        truncated,
+    )
 }
 
 /// Thumbnail files for the contact sheet, in display order:
@@ -11246,6 +11271,29 @@ mod tests {
             ]
         );
         assert!(contact_sheet_sources(&all, &[], &folder).is_empty());
+    }
+
+    #[test]
+    fn contact_sheet_batch_caps_at_the_tile_limit() {
+        let sources: Vec<PathBuf> = (0..CONTACT_SHEET_MAX_TILES + 5)
+            .map(|n| PathBuf::from(format!("{n}.jpg")))
+            .collect();
+        let (batch, truncated) = contact_sheet_batch(&sources);
+        assert_eq!(batch.len(), CONTACT_SHEET_MAX_TILES);
+        assert!(truncated);
+        assert_eq!(batch[0], PathBuf::from("0.jpg"));
+        assert_eq!(
+            batch[CONTACT_SHEET_MAX_TILES - 1],
+            PathBuf::from(format!("{}.jpg", CONTACT_SHEET_MAX_TILES - 1))
+        );
+        // Exactly at the limit is not a truncation.
+        let (batch, truncated) = contact_sheet_batch(&sources[..CONTACT_SHEET_MAX_TILES]);
+        assert_eq!(batch.len(), CONTACT_SHEET_MAX_TILES);
+        assert!(!truncated);
+        let (batch, truncated) = contact_sheet_batch(&sources[..3]);
+        assert_eq!(batch.len(), 3);
+        assert!(!truncated);
+        assert!(contact_sheet_batch(&[]).0.is_empty());
     }
 
     fn tree_bin(id: &str, parent: Option<&str>, items: usize) -> Bin {

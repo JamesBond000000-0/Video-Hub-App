@@ -475,7 +475,6 @@ impl FaceStore {
   }
 
   /// The loaded index (getIndex in TS); the Phase C scan flow reads it.
-  #[allow(dead_code)]
   pub fn index(&self) -> &Value {
     &self.index
   }
