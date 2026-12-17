@@ -15,6 +15,8 @@ pub mod settings;
 pub mod sleep;
 pub mod state;
 pub mod storage;
+pub mod subtitles;
+pub mod transcript;
 
 /// Receives progress events emitted by core logic. Shells adapt their
 /// native event bus to this trait, preserving the wire shape
