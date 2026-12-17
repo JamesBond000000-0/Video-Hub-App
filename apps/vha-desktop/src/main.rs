@@ -10,6 +10,7 @@
 
 mod app;
 mod close_state;
+mod duplicates;
 mod export;
 mod home;
 mod persons;
@@ -21,6 +22,7 @@ mod settings;
 mod shortcuts;
 mod single_instance;
 mod sink;
+mod smart_bins;
 mod statistics;
 mod tags;
 mod window_state;

@@ -778,6 +778,26 @@ pub(crate) enum DupMode {
     Hash,
 }
 
+/// Duplicate-finder order for `mode`: duration descending, file
+/// size descending, hash ascending.
+fn cmp_duplicate_order(a: &GridItem, b: &GridItem, mode: DupMode) -> Ordering {
+    match mode {
+        DupMode::Length => cmp_f64(b.duration, a.duration),
+        DupMode::Size => b.file_size.cmp(&a.file_size),
+        DupMode::Hash => a.hash.cmp(&b.hash),
+    }
+}
+
+/// Whether two neighbours in duplicate order are near-duplicates:
+/// |Δduration| < 1.0, |ΔfileSize| < 500, or equal hash.
+fn adjacent_duplicate(a: &GridItem, b: &GridItem, mode: DupMode) -> bool {
+    match mode {
+        DupMode::Length => (a.duration - b.duration).abs() < 1.0,
+        DupMode::Size => a.file_size.abs_diff(b.file_size) < 500,
+        DupMode::Hash => a.hash == b.hash,
+    }
+}
+
 /// Angular `duplicateFinderPipe`: sort by the feature (duration
 /// descending, file size descending, hash ascending — the pipe's
 /// `timeDesc` / `sizeDesc` / `hash` sorts), then keep every item
@@ -786,20 +806,11 @@ pub(crate) enum DupMode {
 /// the sorted order.
 pub(crate) fn apply_duplicate_filter(items: Vec<GridItem>, mode: DupMode) -> Vec<GridItem> {
     let mut sorted = items;
-    match mode {
-        DupMode::Length => sorted.sort_by(|a, b| cmp_f64(b.duration, a.duration)),
-        DupMode::Size => sorted.sort_by(|a, b| b.file_size.cmp(&a.file_size)),
-        DupMode::Hash => sorted.sort_by(|a, b| a.hash.cmp(&b.hash)),
-    }
-    let adjacent = |a: &GridItem, b: &GridItem| match mode {
-        DupMode::Length => (a.duration - b.duration).abs() < 1.0,
-        DupMode::Size => a.file_size.abs_diff(b.file_size) < 500,
-        DupMode::Hash => a.hash == b.hash,
-    };
+    sorted.sort_by(|a, b| cmp_duplicate_order(a, b, mode));
     let keep: Vec<bool> = (0..sorted.len())
         .map(|i| {
-            (i > 0 && adjacent(&sorted[i - 1], &sorted[i]))
-                || (i + 1 < sorted.len() && adjacent(&sorted[i], &sorted[i + 1]))
+            (i > 0 && adjacent_duplicate(&sorted[i - 1], &sorted[i], mode))
+                || (i + 1 < sorted.len() && adjacent_duplicate(&sorted[i], &sorted[i + 1], mode))
         })
         .collect();
     sorted
@@ -807,6 +818,37 @@ pub(crate) fn apply_duplicate_filter(items: Vec<GridItem>, mode: DupMode) -> Vec
         .zip(keep)
         .filter_map(|(entry, keep)| keep.then_some(entry))
         .collect()
+}
+
+/// Duplicate groups as indices into `items`: the same order and
+/// adjacency rules as `apply_duplicate_filter`, grouped into maximal
+/// runs of adjacent near-duplicates. Runs of one are dropped, so
+/// every index appears in at most one group.
+pub(crate) fn duplicate_groups(items: &[GridItem], mode: DupMode) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| cmp_duplicate_order(&items[a], &items[b], mode));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut run: Vec<usize> = Vec::new();
+    for index in order {
+        match run.last() {
+            Some(&last) if adjacent_duplicate(&items[last], &items[index], mode) => {
+                run.push(index);
+            }
+            Some(_) => {
+                if run.len() > 1 {
+                    groups.push(std::mem::take(&mut run));
+                } else {
+                    run.clear();
+                }
+                run.push(index);
+            }
+            None => run.push(index),
+        }
+    }
+    if run.len() > 1 {
+        groups.push(run);
+    }
+    groups
 }
 
 /// Strict range bounds (`v > left && v < right`), per the Angular
@@ -1342,6 +1384,50 @@ mod tests {
         items[3].file_size = 9499; // Δ = 499 < 500 -> kept
         let kept = apply_duplicate_filter(items, DupMode::Size);
         assert_eq!(hashes(&kept), ["s4", "s3"]);
+    }
+
+    fn items_with_durations(durations: &[f64]) -> Vec<GridItem> {
+        durations
+            .iter()
+            .enumerate()
+            .map(|(index, &duration)| {
+                let mut entry = item(&format!("h{index}"));
+                entry.duration = duration;
+                entry
+            })
+            .collect()
+    }
+
+    #[test]
+    fn duplicate_groups_collects_chains_once() {
+        // durations 10.0, 10.5, 11.2 (chain a~b~c) and 100.0 (single)
+        let items = items_with_durations(&[10.0, 10.5, 11.2, 100.0]);
+        let groups = duplicate_groups(&items, DupMode::Length);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 3);
+        // Indices point into the input slice, in sorted (desc) order.
+        assert_eq!(groups[0], vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn duplicate_groups_size_and_hash_modes() {
+        let mut items = items_with_durations(&[0.0; 4]);
+        items[0].file_size = 1000;
+        items[1].file_size = 1100;
+        items[2].file_size = 2500;
+        items[3].file_size = 9000;
+        assert_eq!(duplicate_groups(&items, DupMode::Size), vec![vec![1, 0]]);
+
+        let items = vec![item("dup"), item("other"), item("dup")];
+        // Sorted by hash: dup(0), dup(2), other(1).
+        assert_eq!(duplicate_groups(&items, DupMode::Hash), vec![vec![0, 2]]);
+    }
+
+    #[test]
+    fn duplicate_groups_empty_and_all_singletons() {
+        assert!(duplicate_groups(&[], DupMode::Length).is_empty());
+        let items = items_with_durations(&[10.0, 20.0, 30.0]);
+        assert!(duplicate_groups(&items, DupMode::Length).is_empty());
     }
 
     #[test]
