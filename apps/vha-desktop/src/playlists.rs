@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// One video/photo in a playlist. Everything needed to render and play
 /// the row is captured at add time (`path`, `title`, `kind`, `hash`,
@@ -148,6 +149,37 @@ pub fn contains_path(items: &[PlaylistItem], path: &str) -> bool {
     items.iter().any(|item| same_path(&item.path, path))
 }
 
+/// Fill each item's missing `duration` from the open hub's `images`
+/// array, matching on `partialPath` + `fileName` (the identity an item
+/// captured when it was added). Deleted images and durations that are
+/// missing, non-numeric, non-finite or not positive are skipped, and an
+/// existing duration is never overwritten. A hub without an `images`
+/// array fills nothing.
+pub fn resolve_durations(items: &mut [PlaylistItem], hub: &Value) {
+    let Some(images) = hub.get("images").and_then(Value::as_array) else {
+        return;
+    };
+    for item in items.iter_mut() {
+        if item.duration.is_some() {
+            continue;
+        }
+        let image = images.iter().find(|image| {
+            image.get("deleted").and_then(Value::as_bool) != Some(true)
+                && image.get("fileName").and_then(Value::as_str) == Some(item.file_name.as_str())
+                && image
+                    .get("partialPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    == item.partial_path
+        });
+        let Some(image) = image else { continue };
+        item.duration = image
+            .get("duration")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0);
+    }
+}
+
 /// Copy `source` into `dest_dir` as `<hash>.jpg`: the playlist panel's
 /// local thumbnail store. The destination directory is created on
 /// demand, and an existing copy is kept (the same hash names the same
@@ -286,6 +318,18 @@ mod tests {
             kind: "video".into(),
             added_at: 0,
             duration: None,
+        }
+    }
+
+    /// A root-folder item (`partialPath` empty) with a chosen file
+    /// name and duration, for the hub-duration resolution tests.
+    fn item(file_name: &str, path: &str, duration: Option<f64>) -> PlaylistItem {
+        PlaylistItem {
+            partial_path: String::new(),
+            file_name: file_name.into(),
+            path: path.into(),
+            duration,
+            ..item_with_path(path)
         }
     }
 
@@ -492,6 +536,37 @@ mod tests {
         assert_eq!(item.duration, None);
         value["duration"] = json!("long");
         assert!(serde_json::from_value::<PlaylistItem>(value).is_err());
+    }
+
+    #[test]
+    fn resolve_fills_missing_durations_from_the_hub() {
+        let mut items = vec![
+            item("a.mp4", "p", None),
+            item("b.mp4", "q", None),
+            item("c.mp4", "r", Some(9.0)),
+        ];
+        let hub = json!({"images": [
+            {"fileName": "a.mp4", "partialPath": "", "duration": 4.0},
+            {"fileName": "b.mp4", "partialPath": "", "deleted": true, "duration": 7.0},
+        ]});
+        resolve_durations(&mut items, &hub);
+        assert_eq!(items[0].duration, Some(4.0));
+        assert_eq!(items[1].duration, None); // deleted or unmatched: not filled
+        assert_eq!(items[2].duration, Some(9.0)); // an existing value is kept
+    }
+
+    #[test]
+    fn resolve_ignores_non_positive_and_mismatched_durations() {
+        let mut items = vec![item("a.mp4", "p", None), item("d.mp4", "q", None)];
+        let hub = json!({"images": [
+            {"fileName": "a.mp4", "partialPath": "", "duration": 0},
+            {"fileName": "d.mp4", "partialPath": "other", "duration": 5.0},
+        ]});
+        resolve_durations(&mut items, &hub);
+        assert_eq!(items[0].duration, None); // zero is no length
+        assert_eq!(items[1].duration, None); // partialPath must match too
+        resolve_durations(&mut items, &json!({}));
+        assert_eq!(items[0].duration, None); // a hub without images fills nothing
     }
 
     #[test]

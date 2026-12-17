@@ -32,12 +32,15 @@ use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::export::csv::{input_dir_paths, metadata_csv};
+use crate::export::nfo::{nfo_for_image, nfo_relative_path};
+use crate::export::nle::{edl_contents, final_cut_xml, mpv_edl, playlist_csv};
 use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
 use crate::playlists::{
     Playlist, PlaylistItem, PlaylistsFile, add_item, contains_path, copy_thumbnail, move_item,
-    remove_item, save_playlists, sorted_indices, unique_name,
+    remove_item, resolve_durations, save_playlists, sorted_indices, unique_name,
 };
 use crate::protocol::{face_crop_url, media_url};
 use crate::query::{
@@ -3341,7 +3344,7 @@ pub fn HomeView(
                     onclick: move |_| on_open_hub.call(()),
                     "ハブを開く"
                 }
-                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings }
+                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: Value::Null }
             }
         };
     };
@@ -3749,7 +3752,7 @@ pub fn HomeView(
                         "video".to_string()
                     },
                     added_at,
-                    duration: None,
+                    duration: positive_duration(item.duration),
                 })
             })
             .collect();
@@ -4140,6 +4143,17 @@ pub fn HomeView(
     let mut full_scroll_top_scroll = full_scroll_top;
     let full_mode_scroll = is_full;
 
+    // Toolbar exports (CSV / NFO): the dialogs run async exactly like the
+    // hub-open picker, and one guard shared by both buttons keeps a second
+    // dialog from opening while the first is up. The export work runs in
+    // the spawned task once the dialog resolves; a cancelled dialog does
+    // nothing and failures land in the status note.
+    let mut export_dialog_open = use_signal(|| false);
+    let csv_hub = hub_object.clone();
+    let nfo_hub = hub_object.clone();
+    let csv_export_status = status_note;
+    let nfo_export_status = status_note;
+
     rsx! {
         div {
             class: "home-fill",
@@ -4262,7 +4276,113 @@ pub fn HomeView(
                     },
                     "フォルダ"
                 }
-                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings }
+                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: hub_object.clone() }
+                button {
+                    class: "btn",
+                    title: "ハブのメタデータを CSV に書き出し",
+                    onclick: move |_| {
+                        if *export_dialog_open.read() {
+                            return;
+                        }
+                        export_dialog_open.set(true);
+                        let hub = csv_hub.clone();
+                        let mut open = export_dialog_open;
+                        let mut note = csv_export_status;
+                        spawn(async move {
+                            let picked = rfd::AsyncFileDialog::new()
+                                .set_file_name("video-hub-metadata.csv")
+                                .add_filter("CSV", &["csv"])
+                                .save_file()
+                                .await;
+                            open.set(false);
+                            let Some(handle) = picked else { return };
+                            let images = hub
+                                .get("images")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let csv = metadata_csv(&images, &input_dir_paths(&hub));
+                            match std::fs::write(handle.path(), csv.as_bytes()) {
+                                Ok(()) => note.set(format!(
+                                    "CSV を書き出しました: {}",
+                                    handle.path().display()
+                                )),
+                                Err(error) => {
+                                    note.set(format!("CSV の書き出しに失敗しました: {error}"))
+                                }
+                            }
+                        });
+                    },
+                    "CSV書き出し"
+                }
+                button {
+                    class: "btn",
+                    title: "各画像の NFO をフォルダに書き出し",
+                    onclick: move |_| {
+                        if *export_dialog_open.read() {
+                            return;
+                        }
+                        export_dialog_open.set(true);
+                        let hub = nfo_hub.clone();
+                        let mut open = export_dialog_open;
+                        let mut note = nfo_export_status;
+                        spawn(async move {
+                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+                            open.set(false);
+                            let Some(handle) = picked else { return };
+                            let root = handle.path().to_path_buf();
+                            let images = hub
+                                .get("images")
+                                .and_then(Value::as_array)
+                                .cloned()
+                                .unwrap_or_default();
+                            let mut written = 0usize;
+                            for image in &images {
+                                if image.get("deleted").and_then(Value::as_bool) == Some(true) {
+                                    continue;
+                                }
+                                let file_name = image
+                                    .get("fileName")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                if file_name.is_empty() {
+                                    continue;
+                                }
+                                let partial_path = image
+                                    .get("partialPath")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                // Keep only normal components: a leading
+                                // separator or `..` in partialPath must not
+                                // escape the chosen folder.
+                                let relative: PathBuf = nfo_relative_path(partial_path, file_name)
+                                    .components()
+                                    .filter(|part| {
+                                        matches!(part, std::path::Component::Normal(_))
+                                    })
+                                    .collect();
+                                let target = root.join(relative);
+                                if let Some(parent) = target.parent() {
+                                    if let Err(error) = std::fs::create_dir_all(parent) {
+                                        note.set(format!(
+                                            "NFO の書き出しに失敗しました: {error}"
+                                        ));
+                                        return;
+                                    }
+                                }
+                                if let Err(error) =
+                                    std::fs::write(&target, nfo_for_image(image))
+                                {
+                                    note.set(format!("NFO の書き出しに失敗しました: {error}"));
+                                    return;
+                                }
+                                written += 1;
+                            }
+                            note.set(format!("NFO を書き出しました: {written} 件"));
+                        });
+                    },
+                    "NFO書き出し"
+                }
             }
             if !union_now.is_empty()
                 || !intersection_now.is_empty()
@@ -6545,6 +6665,12 @@ fn playable_video_count(items: &[PlaylistItem]) -> usize {
         .count()
 }
 
+/// A clip length as an optional duration: only finite positive values
+/// are kept (a missing or unknown hub length reads as 0).
+fn positive_duration(seconds: f64) -> Option<f64> {
+    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
 /// Unix seconds for a new item's `addedAt`.
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -6740,6 +6866,72 @@ fn commit_playlist_rename(
     );
 }
 
+/// Export formats offered by the playlist detail row.
+#[derive(Clone, Copy)]
+enum PlaylistExportFormat {
+    Edl,
+    Xml,
+    Csv,
+    Mpv,
+}
+
+impl PlaylistExportFormat {
+    /// Save-dialog filter label and default extension for this format.
+    fn dialog(self) -> (&'static str, &'static str) {
+        match self {
+            PlaylistExportFormat::Edl => ("EDL", "edl"),
+            PlaylistExportFormat::Xml => ("Final Cut XML", "xml"),
+            PlaylistExportFormat::Csv => ("CSV", "csv"),
+            PlaylistExportFormat::Mpv => ("MPV EDL", "edl"),
+        }
+    }
+
+    /// The exported document for `name` and `items`.
+    fn contents(self, name: &str, items: &[PlaylistItem]) -> String {
+        match self {
+            PlaylistExportFormat::Edl => edl_contents(name, items),
+            PlaylistExportFormat::Xml => final_cut_xml(name, items),
+            PlaylistExportFormat::Csv => playlist_csv(items),
+            PlaylistExportFormat::Mpv => mpv_edl(items),
+        }
+    }
+}
+
+/// Save one playlist export: open the async save dialog (the same
+/// pattern as the hub-open picker), fill missing item durations from the
+/// open hub, then write the chosen format. A cancelled dialog does
+/// nothing; a write failure lands in the panel note.
+fn export_playlist_file(
+    format: PlaylistExportFormat,
+    name: &str,
+    items: &[PlaylistItem],
+    hub: &Value,
+    mut note: Signal<String>,
+) {
+    let name = if name.trim().is_empty() {
+        "playlist".to_string()
+    } else {
+        name.trim().to_string()
+    };
+    let mut items = items.to_vec();
+    let hub = hub.clone();
+    spawn(async move {
+        let (label, extension) = format.dialog();
+        let picked = rfd::AsyncFileDialog::new()
+            .set_file_name(format!("{name}.{extension}"))
+            .add_filter(label, &[extension])
+            .save_file()
+            .await;
+        let Some(handle) = picked else { return };
+        resolve_durations(&mut items, &hub);
+        let contents = format.contents(&name, &items);
+        match std::fs::write(handle.path(), contents.as_bytes()) {
+            Ok(()) => note.set(format!("書き出しました: {}", handle.path().display())),
+            Err(error) => note.set(format!("書き出しに失敗しました: {error}")),
+        }
+    });
+}
+
 /// Top-bar 「プレイリスト」 button plus the popover panel it toggles: one
 /// row per playlist (sorted pinned-first), create footer, and the
 /// load/save note - or, while a playlist is open, its detail view
@@ -6752,6 +6944,9 @@ fn PlaylistPanel(
     playlist_panel_open: Signal<bool>,
     open_playlist: Signal<Option<String>>,
     settings: Signal<Value>,
+    /// The open hub's object (or `Value::Null`): the detail view resolves
+    /// missing item durations from it before an NLE export.
+    hub: Value,
 ) -> Element {
     let mut playlist_panel_open = playlist_panel_open;
     let mut open_playlist = open_playlist;
@@ -6851,6 +7046,7 @@ fn PlaylistPanel(
                                 open_playlist,
                                 settings,
                                 thumb_cache,
+                                hub: hub.clone(),
                             }
                         } else {
                             div { class: "playlist-header", "プレイリスト" }
@@ -7125,6 +7321,9 @@ fn PlaylistDetail(
     open_playlist: Signal<Option<String>>,
     settings: Signal<Value>,
     thumb_cache: Signal<std::collections::HashMap<String, String>>,
+    /// The open hub's object (or `Value::Null`): `resolve_durations`
+    /// fills missing item durations from it before an NLE export.
+    hub: Value,
 ) -> Element {
     let playlist_now = {
         let file = playlists.read();
@@ -7149,6 +7348,18 @@ fn PlaylistDetail(
     let play_target = playlist_now.clone();
     let play_settings = settings;
     let mut play_note = error_note;
+    // Export row: every button gets its own copies (the item list and
+    // the hub are not Copy) and calls `export_playlist_file`, which
+    // resolves missing durations before writing.
+    let export_name = name.clone();
+    let export_items = items.clone();
+    let export_hub = hub;
+    let export_formats = [
+        (PlaylistExportFormat::Edl, "EDL", "EDL を書き出し"),
+        (PlaylistExportFormat::Xml, "XML", "Final Cut XML を書き出し"),
+        (PlaylistExportFormat::Csv, "CSV", "CSV を書き出し"),
+        (PlaylistExportFormat::Mpv, "MPV", "MPV EDL を書き出し"),
+    ];
 
     rsx! {
         div { class: "playlist-detail-header",
@@ -7179,6 +7390,27 @@ fn PlaylistDetail(
         }
         if !note.is_empty() {
             p { class: "playlist-note", "{note}" }
+        }
+        if playlist_now.is_some() {
+            div {
+                style: "display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;",
+                for (format, label, title) in export_formats {
+                    {
+                        let name = export_name.clone();
+                        let items = export_items.clone();
+                        let hub = export_hub.clone();
+                        rsx! {
+                            button {
+                                key: "{label}",
+                                class: "btn",
+                                title: "{title}",
+                                onclick: move |_| export_playlist_file(format, &name, &items, &hub, error_note),
+                                "{label}"
+                            }
+                        }
+                    }
+                }
+            }
         }
         if playlist_now.is_none() {
             p { class: "playlist-empty", "プレイリストが見つかりません" }
