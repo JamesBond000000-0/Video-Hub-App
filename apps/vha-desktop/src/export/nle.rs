@@ -9,16 +9,6 @@ use crate::playlists::PlaylistItem;
 /// Frames per second used by the timecodes in the NLE formats.
 const FPS: u32 = 30;
 
-/// Non-drop `HH:MM:SS:FF` timecode for `seconds` at `fps` frames per
-/// second. The frame count is rounded to the nearest frame, negative
-/// values count as zero, and a non-finite value or a zero `fps` falls
-/// back to a safe default instead of panicking.
-pub(crate) fn timecode(seconds: f64, fps: u32) -> String {
-    let fps = if fps == 0 { FPS } else { fps };
-    let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-    timecode_from_frames((seconds * fps as f64).round() as u64, fps)
-}
-
 /// `HH:MM:SS:FF` from an absolute frame count.
 fn timecode_from_frames(total_frames: u64, fps: u32) -> String {
     let frames = total_frames % fps as u64;
@@ -194,15 +184,6 @@ mod tests {
             added_at: 0,
             duration,
         }
-    }
-
-    #[test]
-    fn timecode_is_non_drop_at_30fps() {
-        assert_eq!(timecode(0.0, 30), "00:00:00:00");
-        assert_eq!(timecode(1.5, 30), "00:00:01:15");
-        assert_eq!(timecode(59.99, 30), "00:01:00:00");
-        assert_eq!(timecode(-5.0, 30), "00:00:00:00");
-        assert_eq!(timecode(f64::NAN, 30), "00:00:00:00");
     }
 
     #[test]

@@ -356,7 +356,6 @@ fn first_line(error: &str) -> String {
 /// here or at session creation and is recorded by the ladder.
 #[cfg(target_os = "windows")]
 fn execution_provider(name: &str) -> Result<ort::ep::ExecutionProviderDispatch, String> {
-  use ort::ep::ExecutionProvider;
   match name {
     "cuda" => Ok(ort::ep::CUDA::default().build()),
     "directml" => Ok(ort::ep::DirectML::default().build()),

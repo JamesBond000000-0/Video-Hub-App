@@ -535,7 +535,7 @@ export function sendCurrentProgress(current: number, total: number, stage: Impor
 export function parseAdditionalExtensions(additionalExtension: string): string[] {
   return additionalExtension.split(',').map((token => {
     return token.trim();
-  }));
+  })).filter((token) => token.length > 0);
 }
 
 /**

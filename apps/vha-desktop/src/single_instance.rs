@@ -49,7 +49,9 @@ use vha_core::state::VhaState;
 
 /// Shared base name for the mutex and the pipe (single source; the
 /// `Local\` prefix scopes the mutex to the logon session and the
-/// pipe lives in the same session namespace by default).
+/// pipe lives in the same session namespace by default). Only the
+/// tests below consume it; the runtime names are literal constants.
+#[cfg(test)]
 pub(crate) const INSTANCE_NAME: &str = "VideoHubApp3";
 
 /// Named mutex created (before state/window) to claim the
