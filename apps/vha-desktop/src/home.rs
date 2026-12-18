@@ -184,6 +184,10 @@ fn submit_tag_input(
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MetaMutation {
     SetStars { index: usize, stars: f64 },
+    /// One star value for several hub indices (bulk favorite toggle
+    /// and the menu's group star buttons): the App applies all of
+    /// them to one hub clone and saves once.
+    SetStarsMany { indices: Vec<usize>, stars: f64 },
     SetYear { index: usize, year: Option<i64> },
     SetNotes { index: usize, notes: String },
     SetDefaultScreen { index: usize, thumb_index: usize },
@@ -224,6 +228,18 @@ pub(crate) fn set_stars(hub: &mut Value, image_index: usize, stars: f64) -> bool
     }
     image.insert("stars".to_string(), Value::from(stars));
     true
+}
+
+/// Apply one star value to every index in `indices` on the same hub
+/// value (bulk favorite/star gestures). Out-of-range and non-object
+/// indices are ignored exactly like [`set_stars`]. Returns true when
+/// at least one element changed.
+pub(crate) fn set_stars_many(hub: &mut Value, indices: &[usize], stars: f64) -> bool {
+    let mut changed = false;
+    for &index in indices {
+        changed |= set_stars(hub, index, stars);
+    }
+    changed
 }
 
 /// Flag `hub.images[image_index]` as deleted. The element stays in
@@ -4600,14 +4616,13 @@ pub fn HomeView(
                                                         close_favorite.set(None);
                                                         // All favorite ⇒ clear the
                                                         // group; otherwise favorite
-                                                        // every target.
+                                                        // every target, in one
+                                                        // mutation (one save).
                                                         let next = favorite_next(menu_all_favorite);
-                                                        for index in favorite_targets.iter().copied() {
-                                                            favorite_meta.call(MetaMutation::SetStars {
-                                                                index,
-                                                                stars: next,
-                                                            });
-                                                        }
+                                                        favorite_meta.call(MetaMutation::SetStarsMany {
+                                                            indices: favorite_targets.clone(),
+                                                            stars: next,
+                                                        });
                                                     },
                                                     if menu_all_favorite {
                                                         span { "✓" }
@@ -4642,12 +4657,10 @@ pub fn HomeView(
                                                                         } else {
                                                                             click_value
                                                                         };
-                                                                        for index in star_targets.iter().copied() {
-                                                                            star_meta.call(MetaMutation::SetStars {
-                                                                                index,
-                                                                                stars: next,
-                                                                            });
-                                                                        }
+                                                                        star_meta.call(MetaMutation::SetStarsMany {
+                                                                            indices: star_targets.clone(),
+                                                                            stars: next,
+                                                                        });
                                                                     },
                                                                     "{glyph}"
                                                                 }
@@ -5597,6 +5610,27 @@ mod tests {
         assert!(!set_stars(&mut no_images, 0, 3.0));
         let mut non_object = json!({ "images": [42] });
         assert!(!set_stars(&mut non_object, 0, 3.0));
+    }
+
+    #[test]
+    fn set_stars_many_applies_every_index_and_ignores_out_of_range() {
+        let mut hub = json!({
+            "images": [{ "hash": "h1" }, { "hash": "h2" }, { "hash": "h3" }]
+        });
+        // Every listed index is applied on the same hub value.
+        assert!(set_stars_many(&mut hub, &[2, 0], 5.5));
+        assert_eq!(hub["images"][0]["stars"], json!(5.5));
+        assert_eq!(hub["images"][2]["stars"], json!(5.5));
+        assert_eq!(hub["images"][1].get("stars"), None);
+        // Out-of-range indices are ignored; nothing changed ⇒ false.
+        assert!(!set_stars_many(&mut hub, &[9, 0, 2], 5.5));
+        // One changed index among out-of-range ones still reports true.
+        assert!(set_stars_many(&mut hub, &[9, 1], 3.0));
+        assert_eq!(hub["images"][1]["stars"], json!(3.0));
+        // Empty target list and a non-finite rating are no-ops.
+        assert!(!set_stars_many(&mut hub, &[], 1.0));
+        assert!(!set_stars_many(&mut hub, &[0, 1], f64::NAN));
+        assert_eq!(hub["images"][0]["stars"], json!(5.5));
     }
 
     #[test]

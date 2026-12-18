@@ -35,10 +35,11 @@ use crate::tags::{TagMutation, TagSort};
 /// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
 const APP_CSS: &str = include_str!("../assets/app.css");
 
-/// Quiet period after the last scan accumulation before its
-/// debounced save to the .vha2 runs. Close/flush paths remain
-/// authoritative; this only bounds the loss window.
-const SCAN_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Quiet period after the last hub mutation (scan accumulation or a
+/// file-delete burst) before its debounced save to the .vha2 runs.
+/// Close/flush paths remain authoritative; this only bounds the loss
+/// window.
+const HUB_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Top-level screens switched by the header nav buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -611,7 +612,7 @@ fn handle_event(
                     let snapshot_for_save = snapshot.clone();
                     let mut status_note_for_save = status_note;
                     spawn(async move {
-                        tokio::time::sleep(SCAN_SAVE_DEBOUNCE).await;
+                        tokio::time::sleep(HUB_SAVE_DEBOUNCE).await;
                         match flush_pending_scan_save(&snapshot_for_save, token) {
                             ScanSaveOutcome::Failed(e) => {
                                 status_note_for_save
@@ -884,20 +885,46 @@ fn handle_event(
                         record_hub_mutation(snapshot, &updated);
                         status_note
                             .set("delete: no hub path recorded; change not saved".to_string());
-                    } else if let Err(error) = save_hub_object(snapshot, &updated) {
-                        error_dialog.set(Some(ErrorDialog {
-                            title: "エラー".to_string(),
-                            content: "ハブへの変更を保存できませんでした".to_string(),
-                            details: error.clone(),
-                        }));
-                        status_note.set(format!(
-                            "delete: save failed (change visible but unsaved): {error}"
-                        ));
                     } else {
-                        // A failed trash in the same confirmation may
-                        // already have set an actionable error note;
-                        // the success event for a sibling item must not
-                        // overwrite it before the user reads it.
+                        // Core emits one file-deleted per file, so a
+                        // multi-file delete would save the whole hub
+                        // once per file. Mirror the mutated hub into
+                        // the close snapshot like a scan accumulation
+                        // and let one debounced flush cover the burst:
+                        // same hub path, same `hub::save`, one write.
+                        // Close/flush paths stay authoritative. On a
+                        // failed flush the snapshot keeps this hub
+                        // object with dirty=true, so the close save
+                        // retries the same visible-but-unsaved change
+                        // (identical contract to a failed
+                        // `save_hub_object`) and the error is shown
+                        // when the flush runs, not per event.
+                        let token = record_hub_mutation(snapshot, &updated);
+                        let snapshot_for_save = snapshot.clone();
+                        let mut status_note_for_save = status_note;
+                        let mut error_dialog_for_save = error_dialog;
+                        spawn(async move {
+                            tokio::time::sleep(HUB_SAVE_DEBOUNCE).await;
+                            if let ScanSaveOutcome::Failed(error) =
+                                flush_pending_scan_save(&snapshot_for_save, token)
+                            {
+                                error_dialog_for_save.set(Some(ErrorDialog {
+                                    title: "エラー".to_string(),
+                                    content: "ハブへの変更を保存できませんでした".to_string(),
+                                    details: error.clone(),
+                                }));
+                                status_note_for_save.set(format!(
+                                    "delete: save failed (change visible but unsaved): {error}"
+                                ));
+                            }
+                        });
+                        // The in-memory grid already dropped the item,
+                        // so the confirmation shows immediately; a
+                        // flush failure replaces it with the error
+                        // note above. A failed trash in the same
+                        // confirmation may already have set an
+                        // actionable error note; the success event for
+                        // a sibling item must not overwrite it.
                         let keep_error = status_note.read().starts_with("削除できませんでした");
                         if !keep_error {
                             status_note.set(format!("deleted: {file_name}"));
@@ -2572,6 +2599,7 @@ pub fn App() -> Element {
                 return;
             }
             MetaMutation::SetStars { .. }
+            | MetaMutation::SetStarsMany { .. }
             | MetaMutation::SetYear { .. }
             | MetaMutation::SetNotes { .. }
             | MetaMutation::SetDefaultScreen { .. }
@@ -2584,6 +2612,9 @@ pub fn App() -> Element {
         match mutation {
             MetaMutation::SetStars { index, stars } => {
                 crate::home::set_stars(&mut updated, index, stars);
+            }
+            MetaMutation::SetStarsMany { indices, stars } => {
+                crate::home::set_stars_many(&mut updated, &indices, stars);
             }
             MetaMutation::SetYear { index, year } => {
                 crate::home::set_year(&mut updated, index, year);
