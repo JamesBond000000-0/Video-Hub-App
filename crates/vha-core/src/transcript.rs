@@ -171,7 +171,7 @@ fn objects<'a>(value: &'a Value, field: &str) -> Result<Vec<&'a Map<String, Valu
 /// File-name-safe hash: only ASCII alphanumerics, `-` and `_` survive;
 /// every other character (path separators, dots, colons, ...) becomes
 /// `.`, so traversal sequences cannot name a parent directory.
-fn safe_hash(hash: &str) -> String {
+pub(crate) fn safe_hash(hash: &str) -> String {
   hash
     .chars()
     .map(|c| {
