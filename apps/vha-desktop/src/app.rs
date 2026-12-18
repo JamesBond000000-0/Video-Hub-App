@@ -1504,7 +1504,7 @@ pub fn App() -> Element {
     let state_for_load = state.clone();
     let initial = use_hook(move || {
         state_for_load.mark_frontend_ready();
-        match vha_core::settings::load(&state_for_load.settings_file()) {
+        let loaded = match vha_core::settings::load(&state_for_load.settings_file()) {
             Ok(Some(value)) => (value, None, false, None),
             Ok(None) => (serde_json::json!({}), None, false, None),
             Err(error) => (
@@ -1513,7 +1513,11 @@ pub fn App() -> Element {
                 true,
                 Some(error),
             ),
-        }
+        };
+        // Select the UI language once at startup; the settings screen
+        // re-initializes it right after a language change is saved.
+        crate::i18n::init(&crate::settings::language(&loaded.0));
+        loaded
     });
     let (initial_settings, initial_note, initial_load_failed, initial_load_error) =
         initial.clone();
@@ -3647,12 +3651,12 @@ pub fn App() -> Element {
                 button {
                     class: "btn btn-ghost",
                     onclick: move |_| on_open_hub.call(()),
-                    "ハブを開く"
+                    {crate::i18n::t("header.openHub")}
                 }
                 button {
                     class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Wizard),
-                    "新規ハブ"
+                    {crate::i18n::t("header.newHub")}
                 }
                 button {
                     class: "btn btn-ghost",
@@ -3666,17 +3670,17 @@ pub fn App() -> Element {
                         ));
                         screen.set(Screen::Settings);
                     },
-                    "設定"
+                    {crate::i18n::t("header.settings")}
                 }
                 button {
                     class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Persons),
-                    "人物"
+                    {crate::i18n::t("header.persons")}
                 }
                 button {
                     class: "btn btn-ghost",
                     onclick: move |_| screen.set(Screen::Statistics),
-                    "統計"
+                    {crate::i18n::t("header.statistics")}
                 }
             }
             if !progress_now.is_empty() || importing_now {
