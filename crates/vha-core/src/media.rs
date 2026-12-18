@@ -558,6 +558,28 @@ fn acceptable_extensions(ctx: &JobCtx) -> HashSet<String> {
   extensions
 }
 
+/// Whether `path` may be handed to the OS default application: its
+/// extension is a known video or photo extension, or one the user added
+/// in the settings. Extensionless files never match, so a hub entry
+/// cannot smuggle a shortcut or script (".lnk", ".vbs", ...) into the
+/// opener.
+pub fn is_openable_media_path(state: &crate::state::VhaState, path: &Path) -> bool {
+  let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+    return false;
+  };
+  let extension = extension.to_lowercase();
+  ACCEPTABLE_EXTENSIONS.contains(&extension.as_str())
+    || crate::photo::is_photo_extension(&extension)
+    || state
+      .additional_extensions()
+      .map(|additional| {
+        additional
+          .iter()
+          .any(|item| item.trim().to_lowercase() == extension)
+      })
+      .unwrap_or(false)
+}
+
 fn tagged_path_map(paths: &HashSet<PathBuf>) -> Value {
   let mut entries: Vec<Value> = paths
     .iter()
@@ -1357,6 +1379,30 @@ mod tests {
     assert!(ACCEPTABLE_EXTENSIONS.contains(&"mp4"));
     assert!(ACCEPTABLE_EXTENSIONS.contains(&"mkv"));
     assert!(ACCEPTABLE_EXTENSIONS.contains(&"webm"));
+  }
+
+  #[test]
+  fn openable_media_paths_are_allowlisted() {
+    let state = crate::state::VhaState::new().expect("state");
+    assert!(is_openable_media_path(&state, Path::new("C:/hub/clip.MP4")));
+    assert!(is_openable_media_path(&state, Path::new("C:/hub/shot.jpg")));
+    for blocked in [
+      "shortcut.lnk",
+      "page.url",
+      "script.vbs",
+      "app.js",
+      "tool.hta",
+      "no-extension",
+    ] {
+      assert!(
+        !is_openable_media_path(&state, &Path::new("C:/hub").join(blocked)),
+        "{blocked} must not reach the OS opener"
+      );
+    }
+    state
+      .set_additional_extensions(vec!["xyz".to_string()])
+      .expect("extensions");
+    assert!(is_openable_media_path(&state, Path::new("C:/hub/clip.xyz")));
   }
 
   #[test]

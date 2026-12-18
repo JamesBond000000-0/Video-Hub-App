@@ -49,7 +49,9 @@ use vha_core::state::VhaState;
 
 /// Shared base name for the mutex and the pipe (single source; the
 /// `Local\` prefix scopes the mutex to the logon session and the
-/// pipe lives in the same session namespace by default).
+/// pipe lives in the same session namespace by default). Only the
+/// tests below consume it; the runtime names are literal constants.
+#[cfg(test)]
 pub(crate) const INSTANCE_NAME: &str = "VideoHubApp3";
 
 /// Named mutex created (before state/window) to claim the
@@ -165,7 +167,8 @@ pub(crate) fn decode_forward_payload(payload: &[u8]) -> Option<String> {
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+    SetLastError,
 };
 #[cfg(windows)]
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -175,8 +178,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_MESSAGE,
-    PIPE_TYPE_MESSAGE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, WaitNamedPipeW,
+    PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT,
 };
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -190,13 +193,30 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 #[cfg(windows)]
 pub(crate) fn try_acquire_single_instance() -> SingleInstance {
     let name = mutex_name_wide();
-    let handle = unsafe { CreateMutexW(std::ptr::null::<SECURITY_ATTRIBUTES>(), 0, name.as_ptr()) };
-    let last_error = unsafe { GetLastError() };
+    // SAFETY: plain Win32 calls. `name` is NUL-terminated UTF-16 and
+    // outlives the call; a null security descriptor requests default
+    // access. The returned handle (if any) is owned by the caller and
+    // either stored in `SingleInstanceGuard` or closed below.
+    //
+    // `SetLastError(0)` first: the thread's last-error value is stale
+    // state from before this call, and a leftover 183
+    // (`ERROR_ALREADY_EXISTS`) would misclassify a freshly created
+    // mutex as a duplicate (making this process exit while no primary
+    // exists).
+    let (handle, last_error) = unsafe {
+        SetLastError(0);
+        let handle = CreateMutexW(std::ptr::null::<SECURITY_ATTRIBUTES>(), 0, name.as_ptr());
+        (handle, GetLastError())
+    };
     match classify_mutex_outcome(handle.is_null(), last_error) {
         MutexOutcome::Created => SingleInstance::Primary(SingleInstanceGuard {
             handle: handle as usize,
         }),
         MutexOutcome::AlreadyExists => {
+            // SAFETY: `handle` is a live handle returned by
+            // `CreateMutexW` above and owned here; it is closed
+            // exactly once, and the mutex name stays owned by the
+            // other process.
             unsafe {
                 CloseHandle(handle);
             }
@@ -213,16 +233,99 @@ pub(crate) fn try_acquire_single_instance() -> SingleInstance {
     SingleInstance::Primary(SingleInstanceGuard { handle: 0 })
 }
 
+/// Win32 `ERROR_MORE_DATA` code (mirrors the windows-sys constant; kept
+/// local so the pure read-loop decision needs no Win32 types).
+const ERROR_MORE_DATA_CODE: u32 = 234;
+/// Upper bound on one forwarded payload: a `.vha2` path is far below
+/// it; the cap only bounds a misbehaving local client.
+const MAX_PIPE_PAYLOAD: usize = 8192;
+
+/// Whether one `ReadFile` result leaves more of the message to read.
+/// A message-mode pipe whose message is larger than the buffer returns
+/// FALSE with `ERROR_MORE_DATA` plus the bytes read so far: that is not
+/// an error and must keep looping. EOF (0 bytes), the `\n` terminator
+/// and the size cap stop the read.
+fn pipe_read_continues(
+    ok: bool,
+    last_error: u32,
+    bytes_read: u32,
+    payload_len: usize,
+    has_newline: bool,
+) -> bool {
+    let more_data = !ok && last_error == ERROR_MORE_DATA_CODE;
+    (ok || more_data) && bytes_read > 0 && !has_newline && payload_len < MAX_PIPE_PAYLOAD
+}
+
+/// How long the server waits for a connected client to send data
+/// before it stops reading and disconnects. A legitimate forward
+/// writes its whole payload at once; the bound only limits a local
+/// process that connects and then stalls, which would otherwise hold
+/// the listener thread forever.
+#[cfg(windows)]
+const PIPE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait until the connected pipe reports data or `deadline` passes.
+/// `Some(bytes_available)` means a `ReadFile` can proceed; `None`
+/// means the client went away or stayed silent, and the caller stops
+/// reading (then disconnects the instance).
+#[cfg(windows)]
+fn wait_for_pipe_data(server: HANDLE, deadline: std::time::Instant) -> Option<u32> {
+    let mut available: u32 = 0;
+    loop {
+        // SAFETY: `server` is the live connected pipe instance owned
+        // by the caller. `available` is a valid u32 out-pointer; the
+        // optional buffer arguments are null with length 0, which
+        // `PeekNamedPipe` allows.
+        let ok = unsafe {
+            PeekNamedPipe(
+                server,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        if available > 0 {
+            return Some(available);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Read one forwarded payload from a connected pipe instance: until
-/// the `\n` terminator, EOF, or a sane size cap (a `.vha2` path is
-/// far below it; the cap only bounds a misbehaving local client).
+/// the `\n` terminator, EOF, or the size cap. The pipe is in message
+/// mode, so a message larger than `buffer` is read in several calls
+/// (see [`pipe_read_continues`]).
 #[cfg(windows)]
 fn read_pipe_payload(server: HANDLE) -> Vec<u8> {
-    const MAX_PAYLOAD: usize = 8192;
+    read_pipe_payload_with_timeout(server, PIPE_READ_TIMEOUT)
+}
+
+/// Bounded variant of [`read_pipe_payload`]: data is only read after
+/// [`wait_for_pipe_data`] reports some, so a client that connects but
+/// never sends cannot block the listener thread past `timeout`.
+#[cfg(windows)]
+fn read_pipe_payload_with_timeout(server: HANDLE, timeout: std::time::Duration) -> Vec<u8> {
     let mut payload = Vec::new();
     let mut buffer = [0u8; 1024];
+    let deadline = std::time::Instant::now() + timeout;
     loop {
+        if wait_for_pipe_data(server, deadline).is_none() {
+            break;
+        }
         let mut bytes_read: u32 = 0;
+        // SAFETY: `server` is the live connected pipe instance owned
+        // by the caller; `buffer` is valid for `buffer.len()` bytes of
+        // writes and `bytes_read` is a valid u32 out-pointer. A null
+        // OVERLAPPED is required for this synchronous (PIPE_WAIT)
+        // handle.
         let ok = unsafe {
             ReadFile(
                 server,
@@ -232,10 +335,18 @@ fn read_pipe_payload(server: HANDLE) -> Vec<u8> {
                 std::ptr::null_mut(),
             )
         };
+        // SAFETY: reads the thread's last-error value; no pointers.
+        let last_error = if ok == 0 { unsafe { GetLastError() } } else { 0 };
         if bytes_read > 0 {
             payload.extend_from_slice(&buffer[..bytes_read as usize]);
         }
-        if ok == 0 || bytes_read == 0 || payload.contains(&b'\n') || payload.len() >= MAX_PAYLOAD {
+        if !pipe_read_continues(
+            ok != 0,
+            last_error,
+            bytes_read,
+            payload.len(),
+            payload.contains(&b'\n'),
+        ) {
             break;
         }
     }
@@ -250,6 +361,10 @@ fn read_pipe_payload(server: HANDLE) -> Vec<u8> {
 fn run_pipe_server(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
     loop {
         let name = pipe_name_wide();
+        // SAFETY: `name` is NUL-terminated UTF-16 and outlives the
+        // call; null security attributes request default access. The
+        // returned handle is checked below and closed on every
+        // failure path and after the connection is served.
         let server = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -263,19 +378,31 @@ fn run_pipe_server(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
             )
         };
         if server.is_null() || server == INVALID_HANDLE_VALUE {
+            // SAFETY: reads the thread's last-error value; no
+            // pointers.
+            let create_error = unsafe { GetLastError() };
             eprintln!(
-                "vha-desktop: CreateNamedPipeW({PIPE_NAME}) failed, GetLastError={}; retrying",
-                unsafe { GetLastError() }
+                "vha-desktop: CreateNamedPipeW({PIPE_NAME}) failed, GetLastError={create_error}; retrying"
             );
             std::thread::sleep(std::time::Duration::from_millis(250));
             continue;
         }
+        // SAFETY: `server` is the live pipe instance created above; a
+        // null OVERLAPPED pointer is required for a synchronous
+        // (PIPE_WAIT) instance.
         let connected = unsafe { ConnectNamedPipe(server, std::ptr::null_mut()) };
-        if connected == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
+        // SAFETY: reads the thread's last-error value; no pointers.
+        let connect_error = if connected == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
+        if connected == 0 && connect_error != ERROR_PIPE_CONNECTED {
             eprintln!(
-                "vha-desktop: ConnectNamedPipe failed, GetLastError={}; retrying",
-                unsafe { GetLastError() }
+                "vha-desktop: ConnectNamedPipe failed, GetLastError={connect_error}; retrying"
             );
+            // SAFETY: `server` is the live instance created above and
+            // is not used again after this close on the retry path.
             unsafe {
                 CloseHandle(server);
             }
@@ -283,6 +410,9 @@ fn run_pipe_server(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
             continue;
         }
         let payload = read_pipe_payload(server);
+        // SAFETY: `server` is the live connected instance; both calls
+        // take the handle by value, and the handle is closed exactly
+        // once here so the next iteration creates a fresh instance.
         unsafe {
             DisconnectNamedPipe(server);
             CloseHandle(server);
@@ -327,9 +457,16 @@ pub fn forward_launch_file(path: &str) -> bool {
         // spawns its listener before its window, so the first
         // attempts normally connect at once.
         for _attempt in 0..25 {
+            // SAFETY: `name` is NUL-terminated UTF-16 and outlives the
+            // call; the timeout needs no other state. The return value
+            // is irrelevant because CreateFileW below is the actual
+            // attempt and fails fast when no instance is listening.
             unsafe {
                 WaitNamedPipeW(name.as_ptr(), 100);
             }
+            // SAFETY: `name` is NUL-terminated UTF-16 and outlives the
+            // call; null security attributes request default access.
+            // The returned handle is checked and closed below.
             let handle = unsafe {
                 CreateFileW(
                     name.as_ptr(),
@@ -346,6 +483,12 @@ pub fn forward_launch_file(path: &str) -> bool {
                 let mut written_ok = true;
                 while offset < payload.len() {
                     let mut written: u32 = 0;
+                    // SAFETY: `handle` is the live pipe handle opened
+                    // above; `offset < payload.len()` so the source
+                    // range is valid for the length passed, and
+                    // `written` is a valid u32 out-pointer. A null
+                    // OVERLAPPED is required for this synchronous
+                    // handle.
                     let ok = unsafe {
                         WriteFile(
                             handle,
@@ -362,10 +505,14 @@ pub fn forward_launch_file(path: &str) -> bool {
                     offset += written as usize;
                 }
                 if written_ok {
+                    // SAFETY: `handle` is the live pipe handle opened
+                    // above; no pointers.
                     unsafe {
                         FlushFileBuffers(handle);
                     }
                 }
+                // SAFETY: `handle` is the live handle opened above,
+                // closed exactly once here.
                 unsafe {
                     CloseHandle(handle);
                 }
@@ -434,6 +581,33 @@ mod tests {
     }
 
     #[test]
+    fn pipe_reads_continue_past_error_more_data() {
+        // A normal read with bytes and room keeps going.
+        assert!(pipe_read_continues(true, 0, 512, 512, false));
+        // A message larger than the buffer: FALSE / ERROR_MORE_DATA
+        // with the partial bytes is not an error.
+        assert!(pipe_read_continues(
+            false,
+            ERROR_MORE_DATA_CODE,
+            1024,
+            1024,
+            false
+        ));
+        // A real read error stops.
+        assert!(!pipe_read_continues(false, 109, 0, 0, false));
+        // EOF, the terminator and the size cap stop.
+        assert!(!pipe_read_continues(true, 0, 0, 0, false));
+        assert!(!pipe_read_continues(true, 0, 10, 10, true));
+        assert!(!pipe_read_continues(
+            true,
+            0,
+            10,
+            MAX_PIPE_PAYLOAD,
+            false
+        ));
+    }
+
+    #[test]
     fn instance_names_are_single_sourced() {
         assert_eq!(INSTANCE_NAME, "VideoHubApp3");
         assert_eq!(MUTEX_NAME, "Local\\VideoHubApp3");
@@ -488,5 +662,138 @@ mod tests {
         // File present but forward failed: the launch is lost, so
         // the duplicate must not report success.
         assert_eq!(duplicate_exit_code(true, false), 1);
+    }
+
+    /// A fresh message-mode server instance with a unique pipe name.
+    #[cfg(windows)]
+    fn create_test_pipe_server() -> (HANDLE, Vec<u16>) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = wide_name(&format!(
+            r"\\.\pipe\vha-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // SAFETY: `name` is NUL-terminated UTF-16 and outlives the
+        // call; null security attributes request default access. The
+        // handle is asserted below and closed by the caller.
+        let server = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_INBOUND,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null::<SECURITY_ATTRIBUTES>(),
+            )
+        };
+        assert!(!server.is_null() && server != INVALID_HANDLE_VALUE);
+        (server, name)
+    }
+
+    /// Open the client end of the test pipe, retrying briefly while the
+    /// server instance is being set up.
+    #[cfg(windows)]
+    fn open_test_client(name: &[u16]) -> HANDLE {
+        for _attempt in 0..500 {
+            // SAFETY: `name` is NUL-terminated UTF-16 and outlives the
+            // call; null security attributes request default access.
+            // The returned handle is returned to the caller, which
+            // closes it.
+            let handle = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null::<SECURITY_ATTRIBUTES>(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                return handle;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("client could not connect to the test pipe");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_pipe_payload_reads_a_client_message_then_close() {
+        let (server, name) = create_test_pipe_server();
+        let expected = r"C:\videos\hub ファイル.vha2";
+        let encoded = encode_forward_payload(expected);
+        let client = std::thread::spawn(move || {
+            let handle = open_test_client(&name);
+            let mut written: u32 = 0;
+            // SAFETY: `handle` is the live client handle; `encoded`
+            // is valid for its length and `written` is a valid u32
+            // out-pointer. Null OVERLAPPED for the synchronous handle.
+            let ok = unsafe {
+                WriteFile(
+                    handle,
+                    encoded.as_ptr(),
+                    encoded.len() as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_ne!(ok, 0);
+            // SAFETY: `handle` is live and closed exactly once here.
+            unsafe {
+                CloseHandle(handle);
+            }
+        });
+        // SAFETY: `server` is the live instance created above; null
+        // OVERLAPPED for the synchronous instance. ERROR_PIPE_CONNECTED
+        // (client already there) is fine and ignored.
+        unsafe {
+            ConnectNamedPipe(server, std::ptr::null_mut());
+        }
+        // Join before reading so the read deterministically starts
+        // after the client closed: buffered data must still be read.
+        client.join().unwrap();
+        let payload = read_pipe_payload_with_timeout(server, std::time::Duration::from_secs(2));
+        assert_eq!(decode_forward_payload(&payload).as_deref(), Some(expected));
+        // SAFETY: `server` is the live instance; the handle is closed
+        // exactly once here.
+        unsafe {
+            DisconnectNamedPipe(server);
+            CloseHandle(server);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_pipe_payload_gives_up_on_a_silent_client() {
+        let (server, name) = create_test_pipe_server();
+        let client = std::thread::spawn(move || {
+            let handle = open_test_client(&name);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            // SAFETY: `handle` is live and closed exactly once here.
+            unsafe {
+                CloseHandle(handle);
+            }
+        });
+        // SAFETY: `server` is the live instance created above; null
+        // OVERLAPPED for the synchronous instance.
+        unsafe {
+            ConnectNamedPipe(server, std::ptr::null_mut());
+        }
+        let start = std::time::Instant::now();
+        let payload = read_pipe_payload_with_timeout(server, std::time::Duration::from_millis(100));
+        assert!(payload.is_empty());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        client.join().unwrap();
+        // SAFETY: `server` is the live instance; the handle is closed
+        // exactly once here.
+        unsafe {
+            DisconnectNamedPipe(server);
+            CloseHandle(server);
+        }
     }
 }

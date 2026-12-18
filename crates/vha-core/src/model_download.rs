@@ -358,6 +358,10 @@ pub fn run_download(
 const ASR_MODEL_NAME: &str = "cohere-transcribe-2.0-nano";
 /// Pack label reported in progress events for the speech model.
 const ASR_PACK_LABEL: &str = "asr";
+/// Pinned Hugging Face revision (commit hash) of the speech model
+/// repository. `main` moves, so every URL below resolves this exact
+/// revision and the expected sizes are the ones at that revision.
+pub const ASR_MODEL_REVISION: &str = "d99838e261282b5198596c33d7a106ca66230ff0";
 
 /// The speech model files and their download URLs. The model is
 /// Apache-2.0 licensed and is never bundled with the app: it is fetched
@@ -365,21 +369,69 @@ const ASR_PACK_LABEL: &str = "asr";
 static ASR_MODEL_FILES: [(&str, &str); 4] = [
   (
     "config.json",
-    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/config.json",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/d99838e261282b5198596c33d7a106ca66230ff0/config.json",
   ),
   (
     "processor_config.json",
-    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/processor_config.json",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/d99838e261282b5198596c33d7a106ca66230ff0/processor_config.json",
   ),
   (
     "tokenizer.json",
-    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/tokenizer.json",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/d99838e261282b5198596c33d7a106ca66230ff0/tokenizer.json",
   ),
   (
     "model.safetensors",
-    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/model.safetensors",
+    "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/d99838e261282b5198596c33d7a106ca66230ff0/model.safetensors",
   ),
 ];
+
+/// Expected byte size of each speech model file at
+/// [`ASR_MODEL_REVISION`]. A mismatch means the download is corrupt or
+/// the revision changed; the file is removed instead of being used.
+const ASR_MODEL_SIZES: [(&str, u64); 4] = [
+  ("config.json", 1936),
+  ("processor_config.json", 1187),
+  ("tokenizer.json", 1_816_684),
+  ("model.safetensors", 912_147_414),
+];
+
+/// Known SHA-256 values at [`ASR_MODEL_REVISION`], verified while the
+/// file streams in. `model.safetensors` is the LFS object id published
+/// by Hugging Face; the small JSON/tokenizer files are not LFS objects,
+/// so their digests were computed from the files served at the pinned
+/// revision.
+const ASR_MODEL_SHA256: [(&str, &str); 4] = [
+  (
+    "config.json",
+    "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95",
+  ),
+  (
+    "processor_config.json",
+    "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+  ),
+  (
+    "tokenizer.json",
+    "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+  ),
+  (
+    "model.safetensors",
+    "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14",
+  ),
+];
+
+fn asr_expected_size(name: &str) -> Option<u64> {
+  ASR_MODEL_SIZES
+    .iter()
+    .find(|(known, _)| *known == name)
+    .map(|(_, size)| *size)
+}
+
+fn asr_expected_sha256(name: &str) -> Option<&'static str> {
+  ASR_MODEL_SHA256
+    .iter()
+    .find(|(known, _)| *known == name)
+    .map(|(_, digest)| *digest)
+}
 
 /// File name / URL pairs for the speech model, in download order.
 pub fn asr_model_files() -> &'static [(&'static str, &'static str)] {
@@ -416,14 +468,15 @@ pub fn asr_model_dir() -> Result<PathBuf, String> {
 
 /// A file counts as already downloaded when it is a non-empty regular
 /// file: empty leftovers from an interrupted write are fetched again.
-fn asr_file_ready(path: &Path) -> bool {
+pub fn asr_file_ready(path: &Path) -> bool {
   fs::metadata(path)
     .map(|meta| meta.is_file() && meta.len() > 0)
     .unwrap_or(false)
 }
 
 /// Fetch every speech model file into `dir`, skipping files that are
-/// already present, then verify all of them exist. Emits the same
+/// already present, then verify all of them exist. Downloads are checked
+/// against the pinned size (and digest where known). Emits the same
 /// `face-download-progress` payloads as the face packs, under the
 /// "asr" pack label.
 fn download_asr_files(sink: &dyn EventSink, dir: &Path, cancel: &AtomicBool) -> Result<(), String> {
@@ -433,10 +486,27 @@ fn download_asr_files(sink: &dyn EventSink, dir: &Path, cancel: &AtomicBool) -> 
       return Err("cancelled".to_string());
     }
     let dest = dir.join(name);
+    let expected_size = asr_expected_size(name);
     if asr_file_ready(&dest) {
       continue;
     }
-    download_file(sink, ASR_PACK_LABEL, url, &dest, cancel, None)?;
+    download_file(
+      sink,
+      ASR_PACK_LABEL,
+      url,
+      &dest,
+      cancel,
+      asr_expected_sha256(name),
+    )?;
+    if let Some(size) = expected_size {
+      let actual = fs::metadata(&dest).map(|meta| meta.len()).unwrap_or(0);
+      if actual != size {
+        let _ = fs::remove_file(&dest);
+        return Err(format!(
+          "Downloaded {name} has {actual} bytes, expected {size}; refusing to use this file"
+        ));
+      }
+    }
   }
   for &(name, _) in ASR_MODEL_FILES.iter() {
     if !asr_file_ready(&dir.join(name)) {
@@ -582,7 +652,7 @@ mod tests {
   }
 
   #[test]
-  fn asr_model_files_lists_hugging_face_urls() {
+  fn asr_model_files_lists_pinned_hugging_face_urls() {
     let files = asr_model_files();
     assert_eq!(
       files.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
@@ -593,13 +663,34 @@ mod tests {
         "model.safetensors"
       ]
     );
+    let prefix = format!(
+      "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/{ASR_MODEL_REVISION}/"
+    );
     for (name, url) in files {
       assert!(
-        url.starts_with("https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/"),
-        "{url} should point at the Cohere Transcribe repository"
+        url.starts_with(&prefix),
+        "{url} should resolve the pinned revision {ASR_MODEL_REVISION}"
       );
+      assert!(!url.contains("/resolve/main/"), "{url} must not follow main");
       assert!(url.ends_with(&format!("/{name}")), "{url} should end with {name}");
+      assert!(asr_expected_size(name).is_some(), "{name} should have a pinned size");
     }
+    // Every file has a pinned digest at the revision.
+    for (name, _) in files {
+      assert!(
+        asr_expected_sha256(name).is_some(),
+        "{name} should have a pinned digest"
+      );
+    }
+    assert_eq!(
+      asr_expected_sha256("config.json"),
+      Some("257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95")
+    );
+    assert_eq!(
+      asr_expected_sha256("model.safetensors"),
+      Some("4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14")
+    );
+    assert_eq!(asr_expected_size("model.safetensors"), Some(912_147_414));
   }
 
   #[test]

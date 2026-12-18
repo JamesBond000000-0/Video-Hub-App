@@ -715,6 +715,8 @@ pub fn update_additional_extensions(
     .ok_or_else(|| "Additional extensions must be a string".to_string())?
     .split(',')
     .map(|item| item.trim().to_string())
+    // An empty element would match every file without an extension.
+    .filter(|item| !item.is_empty())
     .collect();
   state.set_additional_extensions(extensions)
 }
@@ -1301,6 +1303,24 @@ pub fn open_media_file(sink: &Arc<dyn EventSink>, args: Vec<Value>) -> Result<()
   Ok(())
 }
 
+/// `open-media-file` in the Tauri shell: [`open_media_file`] guarded by
+/// the hub's media allowlist (known video/photo extensions plus the
+/// user's additional ones). The OS opener must never receive arbitrary
+/// files from a hub entry, such as a shortcut or script.
+pub fn open_media_file_checked(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let full_path = path_arg(&args, 0)?;
+  if !crate::media::is_openable_media_path(state, &full_path) {
+    eprintln!("Refusing to open non-media file: {}", full_path.display());
+    sink.emit("file-not-found", Vec::new());
+    return Ok(());
+  }
+  open_media_file(sink, args)
+}
+
 /// Replace a video's thumbnail with a user-dropped image
 /// (replace-thumbnail in main-ipc.ts): letterboxed to the hub's
 /// screenshot size via ffmpeg, then `thumbnail-replaced` is emitted.
@@ -1376,19 +1396,34 @@ pub fn replace_thumbnail(
   Ok(())
 }
 
+/// The command that hands `path` to the OS default application.
+/// Windows uses `explorer.exe` directly: through `cmd /c start` the
+/// path would be re-parsed by the shell, so `&` would split it into
+/// another command. As an argv entry it stays one argument.
+fn open_with_default_app_command(path: &Path) -> Command {
+  #[cfg(target_os = "windows")]
+  {
+    let mut command = Command::new("explorer.exe");
+    command.arg(path);
+    command
+  }
+  #[cfg(target_os = "macos")]
+  {
+    let mut command = Command::new("open");
+    command.arg(path);
+    command
+  }
+  #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+  {
+    let mut command = Command::new("xdg-open");
+    command.arg(path);
+    command
+  }
+}
+
 /// Open a file with the OS default application (playlist hand-off).
 fn open_with_default_app(path: &Path) -> Result<(), String> {
-  #[cfg(target_os = "windows")]
-  let mut command = {
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/c", "start", ""]).arg(path);
-    cmd
-  };
-  #[cfg(target_os = "macos")]
-  let mut command = Command::new("open").arg(path);
-  #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-  let mut command = Command::new("xdg-open").arg(path);
-  command
+  open_with_default_app_command(path)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null())
@@ -1481,19 +1516,22 @@ pub fn clean_old_thumbnails(
   sink: &Arc<dyn EventSink>,
   args: Vec<Value>,
 ) -> Result<(), String> {
+  // Without the live element list every generated file would look
+  // unreferenced and the sweep would delete all of them: refuse to run.
+  let Some(elements) = args.get(0).and_then(Value::as_array) else {
+    return Ok(());
+  };
   let Some(hub) = state.current_hub()? else {
     sink.emit("number-of-screenshots-deleted", vec![Value::from(0)]);
     return Ok(());
   };
   let mut live: std::collections::HashSet<String> = std::collections::HashSet::new();
-  if let Some(elements) = args.get(0).and_then(Value::as_array) {
-    for element in elements {
-      if element.get("deleted").and_then(Value::as_bool) == Some(true) {
-        continue;
-      }
-      if let Some(hash) = element.get("hash").and_then(Value::as_str) {
-        live.insert(hash.to_string());
-      }
+  for element in elements {
+    if element.get("deleted").and_then(Value::as_bool) == Some(true) {
+      continue;
+    }
+    if let Some(hash) = element.get("hash").and_then(Value::as_str) {
+      live.insert(hash.to_string());
     }
   }
   let sink = sink.clone();
@@ -1564,6 +1602,17 @@ mod tests {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
+  }
+
+  #[test]
+  fn additional_extensions_drop_blank_elements() {
+    let state = Arc::new(VhaState::new().expect("state"));
+    update_additional_extensions(&state, vec![Value::String(" mp4, ,mkv, ".into())])
+      .expect("update extensions");
+    assert_eq!(
+      state.additional_extensions().expect("extensions"),
+      vec!["mp4".to_string(), "mkv".to_string()]
+    );
   }
 
   #[test]
@@ -1863,6 +1912,39 @@ mod tests {
     assert!(events.iter().any(|(channel, _)| channel == "show-msg-dialog"));
     assert!(events.iter().any(|(channel, _)| channel == "please-fix-hub-name"));
     drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn open_with_default_app_passes_the_path_as_one_argument() {
+    let path = Path::new("C:\\v\\a&b.mp4");
+    let command = open_with_default_app_command(path);
+    #[cfg(target_os = "windows")]
+    assert_eq!(command.get_program(), std::ffi::OsStr::new("explorer.exe"));
+    #[cfg(target_os = "macos")]
+    assert_eq!(command.get_program(), std::ffi::OsStr::new("open"));
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    assert_eq!(command.get_program(), std::ffi::OsStr::new("xdg-open"));
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args, [std::ffi::OsStr::new("C:\\v\\a&b.mp4")]);
+  }
+
+  #[test]
+  fn clean_old_thumbnails_without_an_element_list_deletes_nothing() {
+    let dir = temp_dir("clean-no-elements");
+    let state = Arc::new(VhaState::new().expect("state"));
+    set_previous_hub(&state, dir.join("hub.vha2"), dir.join("vha-hub"));
+    let thumbs = dir.join("vha-hub").join("thumbnails");
+    fs::create_dir_all(&thumbs).unwrap();
+    let kept = thumbs.join("abc.jpg");
+    fs::write(&kept, b"x").unwrap();
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+
+    clean_old_thumbnails(&state, &sink, vec![Value::String("not a list".into())]).unwrap();
+
+    assert!(kept.exists(), "a missing element list must not sweep the folder");
+    assert!(recording.events.lock().unwrap().is_empty());
     let _ = fs::remove_dir_all(&dir);
   }
 

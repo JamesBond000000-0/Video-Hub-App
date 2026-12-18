@@ -12,6 +12,7 @@ import {
 import {
   computeFaceStats,
   emptyFaceIndex,
+  excludedFaceIds,
   EMBEDDING_BYTES,
   type FaceIndexFile,
   type FaceIndexPayload,
@@ -130,6 +131,18 @@ export class FaceStore {
     if (this.modelMismatch) {
       throw new Error('face index was built with a different model pack; reset required before writing');
     }
+    // A rescan regenerates the same faceIds, so exclusions for this
+    // video's previous faces must not carry over to the new records.
+    const previous = this.index.videos[hash];
+    if (previous && this.index.excludedFaces && this.index.excludedFaces.length > 0) {
+      const previousIds = new Set(previous.faces.map((face) => face.faceId));
+      const remaining = this.index.excludedFaces.filter((id) => !previousIds.has(id));
+      if (remaining.length > 0) {
+        this.index.excludedFaces = remaining;
+      } else {
+        delete this.index.excludedFaces;
+      }
+    }
     const records: FaceRecord[] = [];
     if (faces.length > 0) {
       const buffers: Buffer[] = [];
@@ -194,6 +207,10 @@ export class FaceStore {
     if (this.modelMismatch) {
       throw new Error('face index was built with a different model pack; reset required before writing');
     }
+    // Excluded (false-detection) faces keep their stale personId so the
+    // detected-faces viewer can still show/restore them; they are
+    // skipped by clustering items and summaries regardless.
+    const excluded = excludedFaceIds(this.index);
     Object.keys(this.index.videos).forEach((hash) => {
       const entry = this.index.videos[hash];
       if (!entry) {
@@ -203,7 +220,7 @@ export class FaceStore {
         const personId = result.facePerson.get(face.faceId);
         if (personId) {
           face.personId = personId;
-        } else if (face.personId) {
+        } else if (face.personId && !excluded.has(face.faceId)) {
           delete face.personId;
         }
       });
@@ -310,6 +327,38 @@ export class FaceStore {
       return false;
     }
     this.saveIndex();
+    return true;
+  }
+
+  /**
+   * Mark a face as a false detection (or restore it), mirroring the Tauri
+   * core: excluded faces are skipped by clustering/summaries/stats but keep
+   * their stale personId for the viewer's restore path. Re-clusters and
+   * persists when the state changed.
+   */
+  setFaceExcluded(faceId: string, excluded: boolean): boolean {
+    this.assertWritable();
+    const exists = Object.keys(this.index.videos).some((hash) =>
+      this.index.videos[hash].faces.some((face) => face.faceId === faceId));
+    if (!exists) {
+      return false;
+    }
+    const ids = new Set(this.index.excludedFaces || []);
+    const present = ids.has(faceId);
+    if (present === excluded) {
+      return false;
+    }
+    if (excluded) {
+      ids.add(faceId);
+    } else {
+      ids.delete(faceId);
+    }
+    if (ids.size > 0) {
+      this.index.excludedFaces = Array.from(ids);
+    } else {
+      delete this.index.excludedFaces;
+    }
+    this.reclusterNow();
     return true;
   }
 

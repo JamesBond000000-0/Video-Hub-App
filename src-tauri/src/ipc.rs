@@ -133,7 +133,11 @@ fn just_started(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
         .and_then(Value::as_str)
       {
         state.set_additional_extensions(
-          extensions.split(',').map(|item| item.trim().to_string()).collect(),
+          extensions
+            .split(',')
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect(),
         )?;
       }
 
@@ -144,6 +148,7 @@ fn just_started(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
       )
     }
     Ok(None) => {
+      emit_launch_file_if_pending(window, state)?;
       emit_to_angular(
         window,
         "set-language-based-off-system-locale",
@@ -154,8 +159,24 @@ fn just_started(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
     Err(error) => {
       eprintln!("{error}");
       show_error(window, state, "Could not restore application settings", &error)?;
+      emit_launch_file_if_pending(window, state)?;
       emit_to_angular(window, "please-open-wizard", vec![Value::Bool(false)])
     }
+  }
+}
+
+/// Deliver a hub requested on the command line (or by the OS) when the
+/// settings-restore path could not run: without this the stashed launch
+/// file is only pulled by the `settings-returning` handler in the
+/// frontend, so a missing/broken settings file silently dropped it.
+fn emit_launch_file_if_pending(window: &Window, state: &Arc<VhaState>) -> Result<(), String> {
+  match state.take_launch_file() {
+    Some(path) => emit_to_angular(
+      window,
+      "open-hub-file-from-os",
+      vec![Value::String(path.to_string_lossy().to_string())],
+    ),
+    None => Ok(()),
   }
 }
 
@@ -386,6 +407,10 @@ pub fn ipc_send(
       )
     }
     // Media operations ported from main-ipc.ts (Electron).
+    "open-media-file" => {
+      let state_arc = state.inner().clone();
+      vha_core::handlers::open_media_file_checked(&state_arc, &core_sink(&window), args)
+    }
     "try-to-rename-this-file" => {
       vha_core::handlers::rename_media_file(&core_sink(&window), args)
     }

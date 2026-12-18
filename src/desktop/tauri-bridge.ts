@@ -2,7 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
+import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 
 /**
  * Electron preserves Map objects over IPC, while Tauri serializes command
@@ -11,14 +11,6 @@ import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 const IPC_MAP_KEY = '__video_hub_app_ipc_map__';
 
 type IpcCallback = (...args: any[]) => void;
-
-/** Executable suffixes that must never reach the OS opener (openPath). */
-const EXECUTABLE_SUFFIXES = ['.exe', '.bat', '.cmd', '.ps1', '.msi', '.com', '.scr', '.app', '.sh', '.bash', '.zsh'];
-
-function isExecutablePath(target: string): boolean {
-  const lower = target.toLowerCase();
-  return EXECUTABLE_SUFFIXES.some((suffix) => lower.endsWith(suffix));
-}
 
 /** Only web/mail links may be handed to the OS opener as URLs. */
 function isSafeOpenUrl(url: string): boolean {
@@ -228,25 +220,6 @@ async function handlePluginChannel(channel: string, args: unknown[]): Promise<bo
       });
       if (typeof selected === 'string') {
         await invokeMain('load-this-vha-file', [selected, null]);
-      }
-      return true;
-    }
-
-    case 'open-media-file': {
-      // Defense in depth: never hand an executable to the OS opener
-      // through this channel (the Rust side spawns the user-configured
-      // preferred player itself, with argv arrays).
-      const target = String(args[0]);
-      if (isExecutablePath(target)) {
-        console.error('Refusing to open executable via open-media-file:', target);
-        dispatchToAngular('file-not-found', []);
-        return true;
-      }
-      try {
-        await openPath(target);
-      } catch (error) {
-        console.error('open-media-file failed:', error);
-        dispatchToAngular('file-not-found', []);
       }
       return true;
     }

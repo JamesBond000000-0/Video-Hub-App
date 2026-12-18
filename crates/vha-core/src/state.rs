@@ -11,6 +11,51 @@ use std::{
 
 use serde_json::{Value, json};
 
+/// The settings directory: the portable executable dir when set, else
+/// the OS config dir under `video-hub-app-2`. Pure so the precedence
+/// is testable without touching the process environment.
+pub fn settings_dir(
+  portable_executable_dir: Option<&Path>,
+  config_dir: Option<&Path>,
+) -> Option<PathBuf> {
+  match portable_executable_dir {
+    Some(portable) => Some(portable.to_path_buf()),
+    None => config_dir.map(|dir| dir.join("video-hub-app-2")),
+  }
+}
+
+/// [`settings_dir`] resolved from this process's environment:
+/// `PORTABLE_EXECUTABLE_DIR` first, else `dirs::config_dir()`.
+pub fn resolved_settings_dir() -> Option<PathBuf> {
+  let portable = std::env::var_os("PORTABLE_EXECUTABLE_DIR").map(PathBuf::from);
+  let config_dir = dirs::config_dir();
+  settings_dir(portable.as_deref(), config_dir.as_deref())
+}
+
+/// Path components lowercased, `.` dropped and `..` resolved, for a
+/// case-insensitive comparison (Windows paths are case-insensitive).
+fn normalized_components(path: &Path) -> Vec<String> {
+  let mut parts = Vec::new();
+  for component in path.components() {
+    match component {
+      std::path::Component::CurDir => {}
+      std::path::Component::ParentDir => {
+        parts.pop();
+      }
+      other => parts.push(other.as_os_str().to_string_lossy().to_lowercase()),
+    }
+  }
+  parts
+}
+
+/// True when `path` is `root` itself or lies under it, compared after
+/// normalization and case folding.
+fn path_is_within(path: &Path, root: &Path) -> bool {
+  let path = normalized_components(path);
+  let root = normalized_components(root);
+  !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
+}
+
 #[derive(Clone)]
 pub struct CurrentHub {
   pub path: PathBuf,
@@ -57,13 +102,9 @@ pub struct VhaState {
 
 impl VhaState {
   pub fn new() -> Result<Self, String> {
-    let settings_directory = if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
-      PathBuf::from(portable)
-    } else {
-      dirs::config_dir()
-        .ok_or_else(|| "Cannot determine the operating system configuration directory".to_string())?
-        .join("video-hub-app-2")
-    };
+    let settings_directory = resolved_settings_dir().ok_or_else(|| {
+      "Cannot determine the operating system configuration directory".to_string()
+    })?;
 
     let english: Value = serde_json::from_str(include_str!("../../../i18n/en.json"))
       .map_err(|error| format!("Cannot load English system messages: {error}"))?;
@@ -223,6 +264,12 @@ impl VhaState {
     self.model_download_running.store(false, Ordering::Relaxed);
   }
 
+  /// Whether a model download currently holds the single-flight slot
+  /// (`begin_model_download` would return None).
+  pub fn model_download_in_progress(&self) -> bool {
+    self.model_download_running.load(Ordering::Relaxed)
+  }
+
   /// The lock serializing all face-store writes (see the field doc).
   /// Clone it into worker threads and lock it there.
   pub fn face_work_lock(&self) -> Arc<Mutex<()>> {
@@ -368,10 +415,25 @@ impl VhaState {
     path: &Path,
   ) -> Result<(), String> {
     let source = source_index;
+    // The hub's generated media (thumbnails, filmstrips, clips,
+    // previews) lives under its asset folder. When that folder is inside
+    // a watched source, writing it must not trigger a rescan.
+    let asset_folder = self
+      .current_hub
+      .lock()
+      .ok()
+      .and_then(|current| current.as_ref().map(|hub| hub.asset_folder.clone()));
     let mut debouncer = notify_debouncer_mini::new_debouncer(
       Duration::from_secs(2),
       move |result: notify_debouncer_mini::DebounceEventResult| {
-        if result.is_ok() {
+        let Ok(events) = result else { return };
+        let source_changed = events.iter().any(|event| {
+          asset_folder
+            .as_deref()
+            .map(|folder| !path_is_within(&event.path, folder))
+            .unwrap_or(true)
+        });
+        if source_changed {
           on_change(source);
         }
       },
@@ -520,6 +582,22 @@ mod tests {
   use super::*;
 
   #[test]
+  fn model_download_slot_reports_and_excludes_a_second_begin() {
+    let state = VhaState::new().expect("state");
+    assert!(!state.model_download_in_progress());
+    let cancel = state.begin_model_download().expect("first begin");
+    assert!(state.model_download_in_progress());
+    assert!(
+      state.begin_model_download().is_none(),
+      "a second begin must be refused while one runs"
+    );
+    state.finish_model_download();
+    assert!(!state.model_download_in_progress());
+    assert!(state.begin_model_download().is_some());
+    drop(cancel);
+  }
+
+  #[test]
   fn face_work_lock_excludes_concurrent_holders() {
     let state = VhaState::new().expect("state");
     let lock = state.face_work_lock();
@@ -527,5 +605,46 @@ mod tests {
     assert!(lock.try_lock().is_err(), "second holder must be excluded");
     drop(_guard);
     assert!(lock.try_lock().is_ok(), "lock frees after the holder drops");
+  }
+
+  #[test]
+  fn settings_dir_portable_env_wins_over_config_dir() {
+    let portable = Path::new(r"C:\portable");
+    let config = Path::new(r"C:\Users\x\AppData\Roaming");
+    assert_eq!(
+      settings_dir(Some(portable), Some(config)),
+      Some(PathBuf::from(r"C:\portable"))
+    );
+  }
+
+  #[test]
+  fn settings_dir_falls_back_to_config_dir_video_hub_app_2() {
+    let config = Path::new(r"C:\Users\x\AppData\Roaming");
+    assert_eq!(
+      settings_dir(None, Some(config)),
+      Some(config.join("video-hub-app-2"))
+    );
+  }
+
+  #[test]
+  fn settings_dir_without_either_source_is_none() {
+    assert_eq!(settings_dir(None, None), None);
+  }
+
+  #[test]
+  fn path_is_within_folds_case_and_resolves_dots() {
+    let root = Path::new("C:/Videos/Hub/vha-Demo");
+    assert!(path_is_within(root, root));
+    assert!(path_is_within(
+      Path::new("c:/videos/hub/VHA-demo/thumbnails/a.jpg"),
+      root
+    ));
+    assert!(path_is_within(
+      Path::new("C:/Videos/Hub/other/../vha-Demo/clips/b.mp4"),
+      root
+    ));
+    // A sibling folder that only shares the name prefix is outside.
+    assert!(!path_is_within(Path::new("C:/Videos/Hub/vha-Demo2/a.jpg"), root));
+    assert!(!path_is_within(Path::new("C:/Videos/Hub"), root));
   }
 }

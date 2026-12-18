@@ -72,6 +72,22 @@ fn note_text(image: &Value) -> Option<String> {
     (!note.is_empty()).then(|| note.to_string())
 }
 
+/// Notes as their stored components: `notes` is joined with " / ", so
+/// splitting it back makes merging the same copies twice a no-op (a
+/// note that itself contains the separator re-joins unchanged).
+fn note_parts(image: &Value) -> Vec<String> {
+    note_text(image)
+        .map(|note| {
+            note
+                .split(" / ")
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Merge the metadata of `others` into the keeper at `hub["images"]`
 /// `[keeper]`: tags become the union (keeper order first, new names
 /// appended), `stars` / `timesPlayed` take the maximum, `year` is
@@ -112,7 +128,7 @@ pub fn merge_metadata(hub: &mut Value, keeper: usize, others: &[usize]) -> Merge
     let mut stars = number_field(keeper_image, "stars");
     let mut times_played = number_field(keeper_image, "timesPlayed");
     let mut year = valid_year(keeper_image);
-    let mut notes: Vec<String> = note_text(keeper_image).into_iter().collect();
+    let mut notes: Vec<String> = note_parts(keeper_image);
     for &index in &targets {
         let Some(target) = image(hub, index) else {
             continue;
@@ -132,7 +148,11 @@ pub fn merge_metadata(hub: &mut Value, keeper: usize, others: &[usize]) -> Merge
         if year.is_none() {
             year = valid_year(target);
         }
-        notes.extend(note_text(target));
+        for note in note_parts(target) {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
     }
     summary.merged = targets.len();
 
@@ -200,6 +220,20 @@ mod tests {
         assert_eq!(hub["images"][1]["tags"], json!(["b"]));
         // Out-of-range keeper is a no-op.
         assert_eq!(merge_metadata(&mut hub, 9, &[0]).merged, 0);
+    }
+
+    #[test]
+    fn merge_is_idempotent_for_notes() {
+        let mut hub = json!({"images": [
+            {"notes": "keeper"},
+            {"notes": "copy / shared"},
+            {"notes": "shared"}
+        ]});
+        merge_metadata(&mut hub, 0, &[1, 2]);
+        assert_eq!(hub["images"][0]["notes"], json!("keeper / copy / shared"));
+        // Merging the same copies again must not append their notes twice.
+        merge_metadata(&mut hub, 0, &[1, 2]);
+        assert_eq!(hub["images"][0]["notes"], json!("keeper / copy / shared"));
     }
 
     #[test]

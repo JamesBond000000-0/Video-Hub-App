@@ -5,7 +5,6 @@ edition = "2021"
 
 [dependencies]
 dioxus = { version = "0.7.10", features = ["desktop"] }
-dirs = "6.0"
 fuzzy-matcher = "0.3"
 image = "0.25"
 regex = "1"
@@ -35,14 +34,21 @@ windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# UI tests: renders rsx to an HTML string so component output can be
+# asserted without a window (see the tests in src/home/filters.rs).
+# Keep the version aligned with the dioxus line above.
+[dev-dependencies]
+dioxus-ssr = "0.7.10"
+
 [profile.release]
 strip = true
 
 # Phase 2 Task 1 (fork gate): this app is its own workspace root (excluded
 # from the root workspace in ../../Cargo.toml) because dioxus-desktop
 # 0.7.10's wry 0.53.5 pins webkit2gtk =2.0.1 while the root workspace's
-# Tauri stack needs incompatible webkit2gtk versions; a single unified
-# lockfile cannot resolve both (same reason tools/dioxus-spike is
+# Tauri stack needs incompatible webkit2gtk versions; the GTK stack also
+# collides on the `gtk-3` native link (rfd 0.18 vs muda 0.17). A single
+# unified lockfile cannot resolve both (same reason tools/dioxus-spike is
 # excluded). The vendored close-veto fork is patched in here.
 [workspace]
 

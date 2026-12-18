@@ -9,6 +9,41 @@
 # The downloaded binaries are git-ignored; see fetch-ort.sh.
 set -euo pipefail
 
+# Pinned upstream builds. The Windows and Linux URLs used to say
+# "latest"/"release", so the bytes could change under the same URL; they
+# now name one immutable release each and are verified against a
+# SHA-256 before anything is unpacked (the binaries are executed by the
+# app, so a mismatch aborts the fetch instead of bundling whatever
+# arrived).
+#
+# To update a pin:
+#   1. Windows: pick a dated release at
+#      https://github.com/BtbN/FFmpeg-Builds/releases (tag
+#      autobuild-YYYY-MM-DD-HH-MM), read the SHA-256 of the chosen
+#      win64-gpl zip from that release's checksums.sha256 asset, and
+#      update the tag, file name and hash together.
+#   2. Linux: update FFMPEG_LINUX_VERSION and its SHA-256 (download the
+#      file at the pinned URL once and hash it).
+# Never point these back at a mutable "latest" URL.
+FFMPEG_WINDOWS_TAG="autobuild-2026-12-17-12-44"
+FFMPEG_WINDOWS_FILE="ffmpeg-N-130109-g56e11dfd4e-win64-gpl.zip"
+FFMPEG_WINDOWS_SHA256="d2dc94a644b9f9fbaa443c6eae7672af47ed34c7dfd4d2ec5f1889d83c7a614b"
+FFMPEG_LINUX_VERSION="7.0.2"
+FFMPEG_LINUX_SHA256="abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67"
+
+verify_sha256() {
+  file="$1"; expected="$2"
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "$expected  $file" | sha256sum -c - >/dev/null
+  elif command -v shasum >/dev/null 2>&1; then
+    echo "$expected  $file" | shasum -a 256 -c - >/dev/null
+  else
+    echo "cannot verify SHA-256 of $file (no sha256sum/shasum); refusing download" >&2
+    exit 1
+  fi
+  echo "SHA-256 verified: $file"
+}
+
 cd "$(dirname "$0")"
 mkdir -p binaries
 TMP="$(mktemp -d)"
@@ -27,14 +62,16 @@ fi
 case "$platform" in
   windows)
     triple="${2:-x86_64-pc-windows-msvc}"
-    curl -fL -o "$TMP/ffmpeg.zip" "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+    curl -fL -o "$TMP/ffmpeg.zip" "https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_WINDOWS_TAG}/${FFMPEG_WINDOWS_FILE}"
+    verify_sha256 "$TMP/ffmpeg.zip" "$FFMPEG_WINDOWS_SHA256"
     unzip -o -q "$TMP/ffmpeg.zip" -d "$TMP/ffmpeg"
     find "$TMP/ffmpeg" -name 'ffmpeg.exe' -exec cp {} "binaries/ffmpeg-${triple}.exe" \;
     find "$TMP/ffmpeg" -name 'ffprobe.exe' -exec cp {} "binaries/ffprobe-${triple}.exe" \;
     ;;
   linux)
     triple="${2:-x86_64-unknown-linux-gnu}"
-    curl -fL -o "$TMP/ffmpeg.tar.xz" "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
+    curl -fL -o "$TMP/ffmpeg.tar.xz" "https://johnvansickle.com/ffmpeg/releases/ffmpeg-${FFMPEG_LINUX_VERSION}-amd64-static.tar.xz"
+    verify_sha256 "$TMP/ffmpeg.tar.xz" "$FFMPEG_LINUX_SHA256"
     tar -xJf "$TMP/ffmpeg.tar.xz" -C "$TMP/ffmpeg"
     find "$TMP/ffmpeg" -name 'ffmpeg' -type f -exec cp {} "binaries/ffmpeg-${triple}" \;
     find "$TMP/ffmpeg" -name 'ffprobe' -type f -exec cp {} "binaries/ffprobe-${triple}" \;

@@ -98,7 +98,7 @@ export function groupWithinVideo<T extends GroupableFace>(faces: T[], threshold:
 // representatives themselves are unrelated).
 // ============================================================================
 
-import { faceGroupKey, type FaceIndexFile, type FaceRecord, type PersonRecord } from './face-types';
+import { faceGroupKey, excludedFaceIds, type FaceIndexFile, type FaceRecord, type PersonRecord } from './face-types';
 
 export interface GlobalGroupItem {
   key: string;                    // "<videoHash>#<groupId>"
@@ -124,6 +124,8 @@ export function collectGroupItems(
   readEmbedding: (embeddingIdx: number) => Float32Array,
 ): GlobalGroupItem[] {
   const items: GlobalGroupItem[] = [];
+  // Faces the user marked as false detections never enter clustering.
+  const excluded = excludedFaceIds(index);
   Object.keys(index.videos).forEach((hash) => {
     const entry = index.videos[hash];
     if (!entry || entry.status === 'error') {
@@ -131,7 +133,7 @@ export function collectGroupItems(
     }
     const byGroup = new Map<number, FaceRecord[]>();
     entry.faces.forEach((face) => {
-      if (face.groupId < 0) {
+      if (excluded.has(face.faceId) || face.groupId < 0) {
         return;
       }
       if (!byGroup.has(face.groupId)) {

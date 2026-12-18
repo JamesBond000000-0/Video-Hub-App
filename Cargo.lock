@@ -6417,18 +6417,9 @@ dependencies = [
 name = "video-hub-app"
 version = "3.3.0"
 dependencies = [
- "atomicwrites",
- "dirs 6.0.0",
- "image",
  "log",
- "md5",
- "notify",
- "notify-debouncer-mini",
  "ort",
- "reqwest",
- "serde",
  "serde_json",
- "sha2 0.10.9",
  "sys-locale",
  "tauri",
  "tauri-build",
@@ -6437,12 +6428,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
- "trash",
  "vha-core",
- "wait-timeout",
- "walkdir",
- "windows-sys 0.59.0",
- "zip 2.6.1",
 ]
 
 [[package]]

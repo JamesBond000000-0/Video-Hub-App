@@ -3,9 +3,8 @@
 //! dropping it restores normal sleep behavior. Best-effort per platform:
 //! any failure degrades to a no-op guard rather than erroring the job.
 
-use std::process::Child;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 enum SleepInner {
     #[cfg(target_os = "windows")]
@@ -13,7 +12,9 @@ enum SleepInner {
         stop: std::sync::mpsc::Sender<()>,
         handle: Option<std::thread::JoinHandle<()>>,
     },
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Child(Child),
+    #[cfg(not(target_os = "windows"))]
     None,
 }
 
@@ -113,10 +114,12 @@ impl Drop for SleepGuard {
                     let _ = handle.join();
                 }
             }
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             SleepInner::Child(child) => {
                 let _ = child.kill();
                 let _ = child.wait();
             }
+            #[cfg(not(target_os = "windows"))]
             SleepInner::None => {}
         }
     }

@@ -19,6 +19,7 @@ use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use vha_core::events::CoreEvent;
 use vha_core::state::VhaState;
 
 use crate::close_state::{
@@ -34,10 +35,11 @@ use crate::tags::{TagMutation, TagSort};
 /// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
 const APP_CSS: &str = include_str!("../assets/app.css");
 
-/// Quiet period after the last scan accumulation before its
-/// debounced save to the .vha2 runs. Close/flush paths remain
-/// authoritative; this only bounds the loss window.
-const SCAN_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Quiet period after the last hub mutation (scan accumulation or a
+/// file-delete burst) before its debounced save to the .vha2 runs.
+/// Close/flush paths remain authoritative; this only bounds the loss
+/// window.
+const HUB_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Top-level screens switched by the header nav buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,11 +283,11 @@ fn trace_root_keydown(line: String) {
 }
 
 /// Route one core emission into the shell Signals. Called only from the
-/// `use_future` recv loop in the App (Dioxus runtime). Unknown channels
-/// are logged and dropped (later tasks extend this routing).
+/// `use_future` recv loop in the App (Dioxus runtime), which logs and
+/// drops channels that [`CoreEvent::from_channel`] does not know.
 #[allow(clippy::too_many_arguments)]
 fn handle_event(
-    channel: &str,
+    event: CoreEvent,
     args: Vec<Value>,
     mut error_dialog: Signal<Option<ErrorDialog>>,
     mut progress_text: Signal<String>,
@@ -314,7 +316,7 @@ fn handle_event(
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
     mut transcript_version: Signal<u64>,
-    mut transcript_index: Signal<std::collections::HashMap<String, String>>,
+    mut transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
     mut transcript_tokens: Signal<Vec<String>>,
     mut asr_download: Signal<Value>,
     mut photo_viewer_open: Signal<Option<usize>>,
@@ -335,9 +337,9 @@ fn handle_event(
     mut folder_path: Signal<String>,
     mut screenshots_deleted: Signal<Option<u64>>,
 ) {
-    match channel {
+    match event {
         // args: [title, content, details] exactly as core emits them.
-        "show-msg-dialog" => {
+        CoreEvent::ShowMsgDialog => {
             error_dialog.set(Some(ErrorDialog {
                 title: arg_text(&args, 0),
                 content: arg_text(&args, 1),
@@ -345,7 +347,7 @@ fn handle_event(
             }));
         }
         // args: [current, total, stage, ...]
-        "import-progress-update" => {
+        CoreEvent::ImportProgressUpdate => {
             let current = arg_text(&args, 0);
             let total = arg_text(&args, 1);
             let stage = arg_text(&args, 2);
@@ -390,7 +392,7 @@ fn handle_event(
         // stages (done -> false) plus the Err / please-fix-hub-name
         // / cancel resets, so cancel stays reachable (App-level
         // header button) for the whole extraction.
-        "final-object-returning" => {
+        CoreEvent::FinalObjectReturning => {
             let path = arg_text(&args, 1);
             let hub_value = args.into_iter().next();
             let hub_name = hub_value
@@ -411,12 +413,13 @@ fn handle_event(
                 Some(hub) => connected_source_set(hub),
                 None => std::collections::HashSet::new(),
             };
-            // Transcript search index for the incoming hub, computed
-            // before the hub value moves into its Signal. `None` means
-            // no hub object at all (empty index).
-            let transcript_index_result = hub_value
+            // Transcript search index for the incoming hub, built off
+            // the UI thread (reading every sidecar can be slow on a big
+            // hub) from owned copies taken before the hub value moves
+            // into its Signal. `None` means no hub object at all.
+            let transcript_index_build = hub_value
                 .as_ref()
-                .map(|hub| crate::home::transcript_index_for(&path, hub));
+                .map(|hub| (path.clone(), hub.clone()));
             hub_object.set(hub_value);
             if !path.is_empty() {
                 hub_path.set(path.clone());
@@ -487,19 +490,40 @@ fn handle_event(
             file_exclusion.set(Vec::new());
             notes_tokens.set(Vec::new());
             // Transcript state is hub-scoped too: the filter tokens clear
-            // and the search index rebuilds from the new hub's sidecars.
-            // A failed index load leaves an empty index and says so in the
-            // status note (replacing the "hub opened" line on purpose).
+            // and the search index rebuilds from the new hub's sidecars on
+            // a background thread. A failed index load leaves an empty
+            // index and says so in the status note (replacing the "hub
+            // opened" line on purpose); a build whose hub was replaced
+            // meanwhile is dropped by the path check.
             transcript_tokens.set(Vec::new());
-            match transcript_index_result {
-                Some(Ok(index)) => transcript_index.set(index),
-                Some(Err(error)) => {
-                    transcript_index.set(std::collections::HashMap::new());
-                    status_note.set(format!(
-                        "文字起こしインデックスを読み込めませんでした: {error}"
-                    ));
+            match transcript_index_build {
+                Some((index_path, index_hub)) => {
+                    transcript_index.set(Arc::new(std::collections::HashMap::new()));
+                    let path_for_task = index_path.clone();
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::home::transcript_index_for(
+                            &index_path,
+                            &index_hub,
+                        ));
+                    });
+                    let mut index_signal = transcript_index;
+                    let mut status_signal = status_note;
+                    let hub_path_signal = hub_path;
+                    spawn(async move {
+                        let Ok(result) = rx.await else { return };
+                        if *hub_path_signal.read() != path_for_task {
+                            return;
+                        }
+                        match result {
+                            Ok(index) => index_signal.set(Arc::new(index)),
+                            Err(error) => status_signal.set(format!(
+                                "文字起こしインデックスを読み込めませんでした: {error}"
+                            )),
+                        }
+                    });
                 }
-                None => transcript_index.set(std::collections::HashMap::new()),
+                None => transcript_index.set(Arc::new(std::collections::HashMap::new())),
             }
             duration_range.set(new_ranges[0]);
             size_range.set(new_ranges[1]);
@@ -541,7 +565,7 @@ fn handle_event(
         // exists; its own show-msg-dialog accompanies it. Angular
         // resets importStage='done' (home.component.ts:508-512),
         // re-enabling Create — mirror that here.
-        "please-fix-hub-name" => {
+        CoreEvent::PleaseFixHubName => {
             importing.set(false);
             status_note.set("hub already exists: please choose a different name".to_string());
         }
@@ -551,13 +575,13 @@ fn handle_event(
         // follows the wizard fallback so the user can create or pick
         // another hub; an extra dialog here would stack a second one
         // on top of core's.
-        "please-open-wizard" => {
+        CoreEvent::PleaseOpenWizard => {
             screen.set(Screen::Wizard);
         }
         // Fires once per connected source right after
         // `final-object-returning` on hub open. No UI action this
         // task beyond a status note; never an error.
-        "directory-now-connected" => {
+        CoreEvent::DirectoryNowConnected => {
             status_note.set(format!(
                 "directory connected: {}",
                 arg_text(&args, 1)
@@ -568,7 +592,7 @@ fn handle_event(
         // on disk is only written later (on save), so the shell
         // accumulates elements into the in-memory hub object — the
         // grid then grows to the imported count during the scan.
-        "new-video-meta" => {
+        CoreEvent::NewVideoMeta => {
             if let Some(element) = args.into_iter().next() {
                 let mut token = None;
                 {
@@ -588,7 +612,7 @@ fn handle_event(
                     let snapshot_for_save = snapshot.clone();
                     let mut status_note_for_save = status_note;
                     spawn(async move {
-                        tokio::time::sleep(SCAN_SAVE_DEBOUNCE).await;
+                        tokio::time::sleep(HUB_SAVE_DEBOUNCE).await;
                         match flush_pending_scan_save(&snapshot_for_save, token) {
                             ScanSaveOutcome::Failed(e) => {
                                 status_note_for_save
@@ -602,7 +626,7 @@ fn handle_event(
         }
         // Emitted by core open handlers when the media file (or the
         // preferred player) cannot be started.
-        "file-not-found" => {
+        CoreEvent::FileNotFound => {
             error_dialog.set(Some(ErrorDialog {
                 title: "エラー".to_string(),
                 content: "ファイルが見つかりませんでした".to_string(),
@@ -613,7 +637,7 @@ fn handle_event(
         // the startup-loaded settings Signal (and its snapshot mirror).
         // Nothing in core emits this for the shell's own local saves,
         // so there is no save loop.
-        "settings-returning" => {
+        CoreEvent::SettingsReturning => {
             if let Some(value) = args.into_iter().next() {
                 if let Ok(mut snap) = snapshot.lock() {
                     snap.settings = value.clone();
@@ -626,7 +650,7 @@ fn handle_event(
         // deliberately NOT cleared here (spec amendment): indices
         // refresh it via face-person-faces-returning, which core
         // emits after the index (e.g. face-set-face-excluded).
-        "face-index-returning" => {
+        CoreEvent::FaceIndexReturning => {
             face_index.set(args.into_iter().next().unwrap_or(Value::Null));
             // Payload-version bump (Persons two-click arm resets key
             // off this; see persons.rs PersonsView).
@@ -634,18 +658,18 @@ fn handle_event(
             *version += 1;
         }
         // args: [status]
-        "face-model-status-returning" => {
+        CoreEvent::FaceModelStatusReturning => {
             face_model_status.set(args.into_iter().next().unwrap_or(Value::Null));
         }
         // args: [personId, faces[]]
-        "face-person-faces-returning" => {
+        CoreEvent::FacePersonFacesReturning => {
             let person_id = arg_text(&args, 0);
             let faces = args.into_iter().nth(1).unwrap_or(Value::Null);
             face_faces_person.set(person_id);
             face_faces.set(faces);
         }
         // args: [progress]
-        "face-download-progress" => {
+        CoreEvent::FaceDownloadProgress => {
             let payload = args.into_iter().next().unwrap_or(Value::Null);
             // Face packs and the speech model share this channel; the
             // speech model's "asr" pack feeds the transcription section.
@@ -656,18 +680,22 @@ fn handle_event(
             }
         }
         // args: [done, total, fileName]; the item at `done` is starting.
-        "transcription-progress" => {
-            transcription_progress.set(Some(crate::home::TranscriptionProgress {
-                done: arg_u64(&args, 0),
-                total: arg_u64(&args, 1),
-                file_name: arg_text(&args, 2),
-            }));
+        CoreEvent::TranscriptionProgress => {
+            let progress = transcription_progress.read().clone();
+            transcription_progress.set(crate::home::transcription_event_applied(
+                &progress,
+                &crate::home::TranscriptionEvent::Started {
+                    done: arg_u64(&args, 0),
+                    total: arg_u64(&args, 1),
+                    file_name: arg_text(&args, 2),
+                },
+            ));
         }
         // args: [hash]; one queued video finished and its sidecar is
         // saved. Bumping the version reloads the details-pane viewer,
         // and the hash's search-index entry refreshes so the transcript
         // filter and Magic search see the new text without a reopen.
-        "transcription-done" => {
+        CoreEvent::TranscriptionDone => {
             {
                 let mut version = transcript_version.write();
                 *version += 1;
@@ -678,33 +706,46 @@ fn handle_event(
                 if let Some(hub) = hub_now {
                     let hub_path_now = hub_path.read().clone();
                     let mut index = transcript_index.write();
-                    crate::home::refresh_transcript_index(&mut index, &hub_path_now, &hub, &hash);
+                    crate::home::refresh_transcript_index(
+                        Arc::make_mut(&mut index),
+                        &hub_path_now,
+                        &hub,
+                        &hash,
+                    );
                 }
             }
             let progress = transcription_progress.read().clone();
-            let next = crate::home::transcription_item_finished(&progress);
+            let next = crate::home::transcription_event_applied(
+                &progress,
+                &crate::home::TranscriptionEvent::ItemDone,
+            );
             if next.is_none() && progress.is_some() {
                 status_note.set("文字起こしが完了しました".to_string());
             }
             transcription_progress.set(next);
         }
         // args: [hash, message]; the queue continues with the next
-        // video, so only the row/status are updated.
-        "transcription-error" => {
+        // video, so only the row/status are updated. An empty hash is a
+        // run-level abort (cancel or hub switch): no video owns it, so
+        // the progress row is cleared instead of stepped.
+        CoreEvent::TranscriptionError => {
             let hash = arg_text(&args, 0);
             let message = arg_text(&args, 1);
-            status_note.set(if hash.is_empty() {
-                format!("文字起こしに失敗しました: {message}")
+            if hash.is_empty() {
+                status_note.set(message);
             } else {
-                format!("文字起こしに失敗しました ({hash}): {message}")
-            });
+                status_note.set(format!("文字起こしに失敗しました ({hash}): {message}"));
+            }
             let progress = transcription_progress.read().clone();
-            transcription_progress.set(crate::home::transcription_item_finished(&progress));
+            transcription_progress.set(crate::home::transcription_event_applied(
+                &progress,
+                &crate::home::TranscriptionEvent::Error { hash },
+            ));
         }
         // Core notifies a completed scan (face_infer worker) with no
         // args; re-request the index through the sink like Angular's
         // FaceService handler.
-        "face-index-updated" => {
+        CoreEvent::FaceIndexUpdated => {
             sink.emit("face-get-index", vec![]);
         }
         // Sink loopback dispatch for face requests: the desktop has
@@ -717,10 +758,10 @@ fn handle_event(
         // re-enter above as *-returning channels. Errors here only
         // mean no reply is queued; the cleared/previous Signals
         // stand.
-        "face-get-index" => {
+        CoreEvent::FaceGetIndex => {
             let _ = vha_core::handlers::face_get_index(state, sink);
         }
-        "face-get-model-status" => {
+        CoreEvent::FaceGetModelStatus => {
             let _ = vha_core::handlers::face_model_status(state, sink);
         }
         // Warm open (Phase 4 Task 3): core `handle_external_hub_path`
@@ -737,7 +778,7 @@ fn handle_event(
         // shell only records the status note). The not-ready branch
         // never reaches here: core stashes the path and the
         // cold-open future pulls it at startup.
-        "open-hub-file-from-os" => {
+        CoreEvent::OpenHubFileFromOs => {
             let path = arg_text(&args, 0);
             if !path.is_empty() {
                 if let Err(error) = crate::close_state::flush_previous_hub_before_open(
@@ -767,7 +808,7 @@ fn handle_event(
         // `replaceFileNameInFinalArray`) and the hub saves once; on
         // failure the element is untouched and the error note carries
         // the core errMsg (a RIGHTCLICK.* localization key).
-        "rename-file-response" => {
+        CoreEvent::RenameFileResponse => {
             let image_index = match args.get(0) {
                 Some(Value::Number(number)) => {
                     number.as_u64().map(|value| value as usize)
@@ -832,7 +873,7 @@ fn handle_event(
         // it), drop it from the batch selection, and save the hub so
         // the removal survives a restart (`hub::save` drops deleted
         // elements from disk).
-        "file-deleted" => {
+        CoreEvent::FileDeleted => {
             if let Some(item) = args.into_iter().next() {
                 let file_name = item
                     .get("fileName")
@@ -853,20 +894,46 @@ fn handle_event(
                         record_hub_mutation(snapshot, &updated);
                         status_note
                             .set("delete: no hub path recorded; change not saved".to_string());
-                    } else if let Err(error) = save_hub_object(snapshot, &updated) {
-                        error_dialog.set(Some(ErrorDialog {
-                            title: "エラー".to_string(),
-                            content: "ハブへの変更を保存できませんでした".to_string(),
-                            details: error.clone(),
-                        }));
-                        status_note.set(format!(
-                            "delete: save failed (change visible but unsaved): {error}"
-                        ));
                     } else {
-                        // A failed trash in the same confirmation may
-                        // already have set an actionable error note;
-                        // the success event for a sibling item must not
-                        // overwrite it before the user reads it.
+                        // Core emits one file-deleted per file, so a
+                        // multi-file delete would save the whole hub
+                        // once per file. Mirror the mutated hub into
+                        // the close snapshot like a scan accumulation
+                        // and let one debounced flush cover the burst:
+                        // same hub path, same `hub::save`, one write.
+                        // Close/flush paths stay authoritative. On a
+                        // failed flush the snapshot keeps this hub
+                        // object with dirty=true, so the close save
+                        // retries the same visible-but-unsaved change
+                        // (identical contract to a failed
+                        // `save_hub_object`) and the error is shown
+                        // when the flush runs, not per event.
+                        let token = record_hub_mutation(snapshot, &updated);
+                        let snapshot_for_save = snapshot.clone();
+                        let mut status_note_for_save = status_note;
+                        let mut error_dialog_for_save = error_dialog;
+                        spawn(async move {
+                            tokio::time::sleep(HUB_SAVE_DEBOUNCE).await;
+                            if let ScanSaveOutcome::Failed(error) =
+                                flush_pending_scan_save(&snapshot_for_save, token)
+                            {
+                                error_dialog_for_save.set(Some(ErrorDialog {
+                                    title: "エラー".to_string(),
+                                    content: "ハブへの変更を保存できませんでした".to_string(),
+                                    details: error.clone(),
+                                }));
+                                status_note_for_save.set(format!(
+                                    "delete: save failed (change visible but unsaved): {error}"
+                                ));
+                            }
+                        });
+                        // The in-memory grid already dropped the item,
+                        // so the confirmation shows immediately; a
+                        // flush failure replaces it with the error
+                        // note above. A failed trash in the same
+                        // confirmation may already have set an
+                        // actionable error note; the success event for
+                        // a sibling item must not overwrite it.
                         let keep_error = status_note.read().starts_with("削除できませんでした");
                         if !keep_error {
                             status_note.set(format!("deleted: {file_name}"));
@@ -879,7 +946,7 @@ fn handle_event(
         // with no args from its worker thread through the sink):
         // bump the media epoch so thumbnails re-request with the
         // replaced pixels. No hub JSON changes for this action.
-        "thumbnail-replaced" => {
+        CoreEvent::ThumbnailReplaced => {
             let mut epoch = media_epoch.write();
             *epoch += 1;
             status_note.set("thumbnail replaced".to_string());
@@ -893,13 +960,19 @@ fn handle_event(
         // because the sweep runs in the background and may finish on
         // another screen - clearing immediately would hide the
         // number before anyone reads it.
-        "number-of-screenshots-deleted" => {
+        CoreEvent::NumberOfScreenshotsDeleted => {
             if let Some(count) = args.first().and_then(Value::as_u64) {
                 screenshots_deleted.set(Some(count));
             }
         }
-        other => {
-            eprintln!("vha-desktop: unhandled event channel '{other}' (dropped)");
+        // Scan bookkeeping with no shell-side action yet: kept as
+        // explicit no-ops (with the old dropped-channel log) so the
+        // exhaustive match stays the single list of routed channels.
+        CoreEvent::StartedWatchingThisDir | CoreEvent::AllFilesFoundInDir => {
+            eprintln!(
+                "vha-desktop: unhandled event channel '{}' (dropped)",
+                event.channel_name()
+            );
         }
     }
 }
@@ -1331,14 +1404,11 @@ fn open_hub_item(
     }
 }
 
-/// The settings directory `VhaState` resolved: the portable override
+/// The settings directory `VhaState` resolved (core's
+/// `vha_core::state::resolved_settings_dir`): the portable override
 /// first, else the OS config dir under `video-hub-app-2`.
 fn settings_directory() -> Result<std::path::PathBuf, String> {
-    if let Some(portable) = std::env::var_os("PORTABLE_EXECUTABLE_DIR") {
-        return Ok(std::path::PathBuf::from(portable));
-    }
-    dirs::config_dir()
-        .map(|directory| directory.join("video-hub-app-2"))
+    vha_core::state::resolved_settings_dir()
         .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())
 }
 
@@ -1645,16 +1715,19 @@ pub fn App() -> Element {
     // transcript, and the speech-model download payload (routed from
     // `face-download-progress` events whose pack is "asr").
     let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
-    // True while the first-run speech model load runs on a background
-    // thread; the toolbar handler turns a second click into a note
-    // instead of a parallel load.
-    let transcription_loading = use_signal(|| false);
+    // Engine-cache lifecycle while the first-run speech model load
+    // runs on a background thread; `Loading` turns a second click into
+    // a note instead of a parallel load.
+    let transcription_loading = use_signal(crate::home::EngineLoadState::default);
     let transcript_version = use_signal(|| 0u64);
     // Transcript search index + filter tokens (Task 6): the index maps
     // hash -> lowercased full text for the open hub (rebuilt on hub open,
     // refreshed per finished transcription), and the token set backs the
     // Home transcript filter row (hub-scoped like the other token sets).
-    let transcript_index = use_signal(std::collections::HashMap::<String, String>::new);
+    // The map sits behind an Arc so handing it to the Home view clones a
+    // pointer instead of every transcript.
+    let transcript_index =
+        use_signal(|| Arc::new(std::collections::HashMap::<String, String>::new()));
     let transcript_tokens = use_signal(Vec::<String>::new);
     let asr_download = use_signal(|| Value::Null);
     // Lazily loaded ASR engine shared by every transcription run:
@@ -1737,8 +1810,14 @@ pub fn App() -> Element {
             let receiver = event_rx_slot.lock().unwrap().take();
             if let Some(mut rx) = receiver {
                 while let Some((channel, args)) = rx.recv().await {
+                    let Some(event) = CoreEvent::from_channel(&channel) else {
+                        eprintln!(
+                            "vha-desktop: unhandled event channel '{channel}' (dropped)"
+                        );
+                        continue;
+                    };
                     handle_event(
-                        &channel,
+                        event,
                         args,
                         error_dialog,
                         progress_text,
@@ -2211,7 +2290,24 @@ pub fn App() -> Element {
             status_for_transcribe.set("文字起こし: 対象がありません".to_string());
             return;
         }
-        if *loading_for_transcribe.read() {
+        let cached = match engine_for_transcribe.lock() {
+            Ok(cache) => cache.as_ref().cloned(),
+            Err(_) => {
+                status_for_transcribe
+                    .set("文字起こし: エンジン状態を利用できません".to_string());
+                return;
+            }
+        };
+        let engine_state =
+            if *loading_for_transcribe.read() == crate::home::EngineLoadState::Loading {
+                crate::home::EngineLoadState::Loading
+            } else if cached.is_some() {
+                crate::home::EngineLoadState::Ready
+            } else {
+                crate::home::EngineLoadState::Idle
+            };
+        let (next_state, click) = crate::home::engine_click(engine_state);
+        if click == crate::home::EngineClick::AlreadyLoading {
             status_for_transcribe.set("文字起こし: モデルを読み込み中です…".to_string());
             return;
         }
@@ -2248,19 +2344,11 @@ pub fn App() -> Element {
             return;
         }
         let language = crate::settings::transcription_language(&settings_for_transcribe.read());
-        let cached = match engine_for_transcribe.lock() {
-            Ok(cache) => cache.as_ref().cloned(),
-            Err(_) => {
-                status_for_transcribe
-                    .set("文字起こし: エンジン状態を利用できません".to_string());
-                return;
-            }
-        };
         let Some(engine) = cached else {
             // First run: load the weights off the UI thread and start
-            // the queued job from the async completion. The loading flag
+            // the queued job from the async completion. The loading state
             // turns a second click into a note instead of a parallel load.
-            loading_for_transcribe.set(true);
+            loading_for_transcribe.set(next_state);
             status_for_transcribe.set("文字起こし: モデルを読み込み中…".to_string());
             let generation = vha_core::transcription::transcribe_cancel_flag(&state_for_transcribe);
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2277,19 +2365,25 @@ pub fn App() -> Element {
             let mut status_for_load = status_for_transcribe;
             spawn(async move {
                 let result = rx.await;
-                loading_for_transcribe.set(false);
                 let loaded = match result {
-                    Ok(Ok(loaded)) => loaded,
+                    Ok(Ok(loaded)) => Some(loaded),
                     Ok(Err(error)) => {
                         status_for_load.set(format!("文字起こし: {error}"));
-                        return;
+                        None
                     }
                     Err(_) => {
                         status_for_load
                             .set("文字起こし: モデルの読み込み結果を受け取れませんでした"
                                 .to_string());
-                        return;
+                        None
                     }
+                };
+                let Some(loaded) = loaded else {
+                    loading_for_transcribe.set(crate::home::engine_load_finished(
+                        crate::home::EngineLoadState::Loading,
+                        false,
+                    ));
+                    return;
                 };
                 let engine = match cache_for_load.lock() {
                     Ok(mut cache) => {
@@ -2300,9 +2394,17 @@ pub fn App() -> Element {
                     Err(_) => {
                         status_for_load
                             .set("文字起こし: エンジン状態を利用できません".to_string());
+                        loading_for_transcribe.set(crate::home::engine_load_finished(
+                            crate::home::EngineLoadState::Loading,
+                            false,
+                        ));
                         return;
                     }
                 };
+                loading_for_transcribe.set(crate::home::engine_load_finished(
+                    crate::home::EngineLoadState::Loading,
+                    true,
+                ));
                 // A hub switch or cancel during the load invalidates the
                 // queued paths: drop the run instead of transcribing them
                 // into the new hub.
@@ -2529,6 +2631,7 @@ pub fn App() -> Element {
                 return;
             }
             MetaMutation::SetStars { .. }
+            | MetaMutation::SetStarsMany { .. }
             | MetaMutation::SetYear { .. }
             | MetaMutation::SetNotes { .. }
             | MetaMutation::SetDefaultScreen { .. }
@@ -2541,6 +2644,9 @@ pub fn App() -> Element {
         match mutation {
             MetaMutation::SetStars { index, stars } => {
                 crate::home::set_stars(&mut updated, index, stars);
+            }
+            MetaMutation::SetStarsMany { indices, stars } => {
+                crate::home::set_stars_many(&mut updated, &indices, stars);
             }
             MetaMutation::SetYear { index, year } => {
                 crate::home::set_year(&mut updated, index, year);
@@ -2834,7 +2940,16 @@ pub fn App() -> Element {
     let error_now = error_dialog.read().clone();
     let progress_now = progress_text.read().clone();
     let status_now = status_note.read().clone();
-    let hub_now = hub_object.read().clone();
+    // The hub value is cloned only where the render consumes it: the
+    // Home and Persons screens, and the photo viewer overlay. Other
+    // screens take the Signal itself and read it in their own views.
+    let hub_now = if matches!(screen_now, Screen::Home | Screen::Persons)
+        || photo_viewer_open_now.is_some()
+    {
+        hub_object.read().clone()
+    } else {
+        None
+    };
     let importing_now = *importing.read();
     let transcription_progress_now = transcription_progress.read().clone();
     let settings_now = settings.read().clone();
@@ -3607,6 +3722,101 @@ pub fn App() -> Element {
                             crate::home::HomeView {
                                 hub_object: hub_now.clone(),
                                 hub_path,
+                                filters: crate::home::FilterProps {
+                                    search_query,
+                                    duplicate_mode,
+                                    tag_union,
+                                    tag_intersection,
+                                    tag_exclusion,
+                                    union_on,
+                                    intersection_on,
+                                    exclusion_on,
+                                    sort_mode,
+                                    sort_shuffle_seed,
+                                    folder_union,
+                                    folder_intersection,
+                                    folder_exclusion,
+                                    file_union,
+                                    file_intersection,
+                                    file_exclusion,
+                                    notes_tokens,
+                                    duration_range,
+                                    size_range,
+                                    times_played_range,
+                                    year_range,
+                                    resolution_range,
+                                    star_range,
+                                    connected_sources,
+                                    regex_query,
+                                    fuzzy_query,
+                                    starts_with_query,
+                                    regex_error,
+                                    magic_string,
+                                    on_query_toggle,
+                                    playlist_only_on,
+                                    favorites_only_on,
+                                    hide_offline_on,
+                                    magic_on,
+                                    regex_on,
+                                    fuzzy_on,
+                                    starts_with_on,
+                                    dup_length_on,
+                                    dup_size_on,
+                                    dup_hash_on,
+                                    duration_filter_on,
+                                    size_filter_on,
+                                    times_played_filter_on,
+                                    year_filter_on,
+                                    resolution_filter_on,
+                                    star_filter_on,
+                                    folder_union_on,
+                                    folder_intersection_on,
+                                    folder_exclusion_on,
+                                    file_union_on,
+                                    file_intersection_on,
+                                    file_exclusion_on,
+                                    notes_on,
+                                    sort_order_on,
+                                    sort_opt_alphabetical,
+                                    sort_opt_alphabetical2,
+                                    sort_opt_aspect_ratio,
+                                    sort_opt_folder_size,
+                                    sort_opt_created,
+                                    sort_opt_fps,
+                                    sort_opt_last_played,
+                                    sort_opt_modified,
+                                    sort_opt_playlist,
+                                    sort_opt_size,
+                                    sort_opt_star,
+                                    sort_opt_tags,
+                                    sort_opt_time,
+                                    sort_opt_times_played,
+                                    sort_opt_year,
+                                },
+                                display: crate::home::DisplayProps {
+                                    view_mode,
+                                    show_persons_sidebar,
+                                    reduced_motion_on: *reduced_motion.read(),
+                                    show_folders,
+                                    randomize_folders_screenshots,
+                                    meta_show_duration_on,
+                                    meta_show_size_on,
+                                    meta_show_resolution_on,
+                                    meta_show_bitrate_on,
+                                    meta_show_fps_on,
+                                    meta_show_times_played_on,
+                                    meta_show_year_on,
+                                    show_video_notes_on,
+                                    show_more_info_on,
+                                    hover_scrub_on,
+                                    hide_sidebar_on,
+                                    hide_ribbon_on,
+                                    show_tags_on,
+                                    show_tag_tray_on,
+                                    compact_view_on,
+                                    tile_width,
+                                    focus_request,
+                                },
                                 on_open: on_open_item,
                                 on_open_at,
                                 on_transcribe,
@@ -3616,10 +3826,6 @@ pub fn App() -> Element {
                                 media_epoch: *media_epoch.read(),
                                 face_index,
                                 person_filter: face_person_filter,
-                                view_mode,
-                                search_query,
-                                show_persons_sidebar,
-                                reduced_motion_on: *reduced_motion.read(),
                                 on_view_persons,
                                 on_open_hub,
                                 playlists,
@@ -3634,11 +3840,7 @@ pub fn App() -> Element {
                                 current_filter,
                                 on_apply_smart_bin,
                                 duplicate_panel_open,
-                                duplicate_mode,
                                 settings,
-                                tag_union,
-                                tag_intersection,
-                                tag_exclusion,
                                 batch_mode,
                                 tag_selection,
                                 on_tag_mutate,
@@ -3647,91 +3849,8 @@ pub fn App() -> Element {
                                 manual_tags_on,
                                 auto_file_on,
                                 auto_folder_on,
-                                union_on,
-                                intersection_on,
-                                exclusion_on,
-                                sort_mode,
-                                sort_shuffle_seed,
-                                folder_union,
-                                folder_intersection,
-                                folder_exclusion,
-                                file_union,
-                                file_intersection,
-                                file_exclusion,
-                                notes_tokens,
-                                duration_range,
-                                size_range,
-                                times_played_range,
-                                year_range,
-                                resolution_range,
-                                star_range,
-                                connected_sources,
-                                magic_string,
-                                regex_query,
-                                fuzzy_query,
-                                starts_with_query,
-                                regex_error,
-                                on_query_toggle,
-                                playlist_only_on,
-                                favorites_only_on,
-                                hide_offline_on,
-                                magic_on,
-                                regex_on,
-                                fuzzy_on,
-                                starts_with_on,
-                                dup_length_on,
-                                dup_size_on,
-                                dup_hash_on,
-                                duration_filter_on,
-                                size_filter_on,
-                                times_played_filter_on,
-                                year_filter_on,
-                                resolution_filter_on,
-                                star_filter_on,
-                                folder_union_on,
-                                folder_intersection_on,
-                                folder_exclusion_on,
-                                file_union_on,
-                                file_intersection_on,
-                                file_exclusion_on,
-                                notes_on,
-                                sort_order_on,
-                                sort_opt_alphabetical,
-                                sort_opt_alphabetical2,
-                                sort_opt_aspect_ratio,
-                                sort_opt_folder_size,
-                                sort_opt_created,
-                                sort_opt_fps,
-                                sort_opt_last_played,
-                                sort_opt_modified,
-                                sort_opt_playlist,
-                                sort_opt_size,
-                                sort_opt_star,
-                                sort_opt_tags,
-                                sort_opt_time,
-                                sort_opt_times_played,
-                                sort_opt_year,
                                 folder_path,
-                                show_folders,
-                                randomize_folders_screenshots,
                                 status_note,
-                                meta_show_duration_on,
-                                meta_show_size_on,
-                                meta_show_resolution_on,
-                                meta_show_bitrate_on,
-                                meta_show_fps_on,
-                                meta_show_times_played_on,
-                                meta_show_year_on,
-                                show_video_notes_on,
-                                show_more_info_on,
-                                hover_scrub_on,
-                                hide_sidebar_on,
-                                hide_ribbon_on,
-                                show_tags_on,
-                                show_tag_tray_on,
-                                compact_view_on,
-                                tile_width,
-                                focus_request,
                             }
                             p { "status: {status_now}" }
                         }

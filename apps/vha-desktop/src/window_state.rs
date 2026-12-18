@@ -1,8 +1,8 @@
 //! Window geometry sidecar (`window-state.json`) next to
 //! `settings.json` (Phase 4 Task 4).
 //!
-//! The settings directory resolution below is THE shell-side copy of
-//! core's (`crates/vha-core/src/state.rs`): the portable override
+//! The settings directory comes from core
+//! (`vha_core::state::resolved_settings_dir`): the portable override
 //! (`PORTABLE_EXECUTABLE_DIR`, set by the portable detection in
 //! `main.rs` before `VhaState::new()`) wins, otherwise
 //! `config_dir()/video-hub-app-2`. Both the launch-time load in
@@ -20,7 +20,6 @@
 //! locally — the sidecar is shell-owned and must not grow core
 //! surface for it).
 
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -37,13 +36,14 @@ pub(crate) const WINDOW_STATE_FILE: &str = "window-state.json";
 /// geometry between creation and mount (Phase 4 fix wave — see
 /// [`capture`]/[`builder_inner_size`]): `x`/`y` + `outer_width`/
 /// `outer_height` are the canonical OUTER rect (what the user saw,
-/// `GetWindowRect` space); `width`/`height` are the inner (client)
-/// size. `frame_width`/`frame_height` is the creation-time frame
-/// delta tao's `AdjustWindowRectEx` adds around a requested inner
-/// size (outer − inner − menubar height at capture); `menu_height`
-/// is the menubar height the fork's default menu costs the client
-/// AFTER creation; `scale_factor` is the capture DPI scale (0.0 =
-/// unknown, legacy sidecars).
+/// `GetWindowRect` space, the normal-state rect while maximized);
+/// `width`/`height` are the inner (client) size of that same rect.
+/// `frame_width`/`frame_height` is the creation-time frame delta
+/// tao's `AdjustWindowRectEx` adds around a requested inner size,
+/// read from the window style so it is independent of the maximize
+/// state; `menu_height` is the menubar height the fork's default
+/// menu costs the client AFTER creation; `scale_factor` is the
+/// capture DPI scale (0.0 = unknown, legacy sidecars).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowStateData {
     pub width: u32,
@@ -78,23 +78,10 @@ pub(crate) struct MonitorRect {
     pub scale: f64,
 }
 
-/// The settings directory: `PORTABLE_EXECUTABLE_DIR` when set, else
-/// `config_dir()/video-hub-app-2`. Mirrors core `state.rs` exactly.
+/// The settings directory, resolved by core so the sidecar always
+/// lands beside `settings.json`.
 pub(crate) fn settings_dir() -> Option<PathBuf> {
-    settings_dir_from(
-        std::env::var_os("PORTABLE_EXECUTABLE_DIR"),
-        dirs::config_dir(),
-    )
-}
-
-/// Testable core of [`settings_dir`]: portable env wins over the
-/// config-dir fallback; both absent means no directory.
-fn settings_dir_from(portable: Option<OsString>, config_dir: Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(portable) = portable {
-        Some(PathBuf::from(portable))
-    } else {
-        config_dir.map(|dir| dir.join("video-hub-app-2"))
-    }
+    vha_core::state::resolved_settings_dir()
 }
 
 /// Full sidecar path in the settings directory.
@@ -320,13 +307,24 @@ pub(crate) fn visible_monitors() -> Vec<MonitorRect> {
     ) -> BOOL {
         use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
+        // SAFETY: `EnumDisplayMonitors` passes back the `LPARAM` given
+        // to it in `visible_monitors`, which is a live
+        // `*mut Vec<MonitorRect>` for the duration of the synchronous
+        // enumeration; the callback never outlives that call.
         let monitors = &mut *(list as *mut Vec<MonitorRect>);
+        // SAFETY: `MONITORINFOEXW` is a plain C struct where zero is a
+        // valid bit pattern; `cbSize` is set before the API call.
         let mut info: MONITORINFOEXW = std::mem::zeroed();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: `monitor` is the handle supplied by the enumeration
+        // and `info` is a valid initialized out-pointer of the right
+        // type for the call.
         if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0 {
             let rect = info.monitorInfo.rcMonitor;
             let work = info.monitorInfo.rcWork;
             let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+            // SAFETY: `monitor` is the handle supplied by the
+            // enumeration; the two out-pointers are valid u32s.
             let scale = if GetDpiForMonitor(
                 monitor,
                 MDT_EFFECTIVE_DPI,
@@ -355,6 +353,11 @@ pub(crate) fn visible_monitors() -> Vec<MonitorRect> {
     }
 
     let mut monitors = Vec::new();
+    // SAFETY: `collect` matches MONITORENUMPROC's signature and stays
+    // valid for the call; the `LPARAM` is the live `&mut monitors`
+    // pointer the callback casts back, and the enumeration is
+    // synchronous so `monitors` outlives every callback. Null HDC and
+    // clip rect ask for all monitors.
     unsafe {
         EnumDisplayMonitors(
             std::ptr::null_mut(),
@@ -417,6 +420,9 @@ pub(crate) fn menu_height_of(window: &dioxus::desktop::tao::window::Window) -> (
     // tao's WindowExtWindows::hwnd returns the raw handle as isize;
     // windows-sys HWND is a *mut c_void alias.
     let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    // SAFETY: `hwnd` is the live handle of the window borrowed by the
+    // caller; both calls only read window/process state and take no
+    // other pointers.
     unsafe {
         if GetMenu(hwnd).is_null() {
             (false, 0)
@@ -489,35 +495,164 @@ pub(crate) fn trace_builder_request(
     ));
 }
 
+/// The window's restored (normal-state) outer rect from
+/// `GetWindowPlacement`'s `rcNormalPosition`: while maximized the live
+/// outer rect is the maximized one, but a later launch must reopen at
+/// the pre-maximize geometry. `None` when the platform cannot report
+/// it (the live rect is then kept).
+#[cfg(windows)]
+fn normal_outer_rect(
+    window: &dioxus::desktop::tao::window::Window,
+) -> Option<(i32, i32, u32, u32)> {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+
+    let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    // SAFETY: `WINDOWPLACEMENT` is a plain C struct where zero is a
+    // valid bit pattern; `length` is set before the API call.
+    let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+    placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    // SAFETY: `hwnd` is the live handle of the window borrowed by the
+    // caller; `placement` is a valid initialized out-pointer of the
+    // right type and is only read after the call succeeds.
+    if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
+        return None;
+    }
+    let rect = placement.rcNormalPosition;
+    Some((
+        rect.left,
+        rect.top,
+        (rect.right - rect.left).max(0) as u32,
+        (rect.bottom - rect.top).max(0) as u32,
+    ))
+}
+
+#[cfg(not(windows))]
+fn normal_outer_rect(
+    _window: &dioxus::desktop::tao::window::Window,
+) -> Option<(i32, i32, u32, u32)> {
+    None
+}
+
+/// Outer rect to persist: the live one normally, the normal-state one
+/// while maximized (falling back to live when it cannot be read).
+fn saved_outer_rect(
+    maximized: bool,
+    live: (i32, i32, u32, u32),
+    normal: Option<(i32, i32, u32, u32)>,
+) -> (i32, i32, u32, u32) {
+    if maximized {
+        normal.unwrap_or(live)
+    } else {
+        live
+    }
+}
+
+/// The frame tao's creation adds around a requested inner size,
+/// read from the window style with the same `AdjustWindowRectEx`
+/// call tao makes at creation (no menu: the builder passes none,
+/// and the menubar attached afterwards is accounted separately by
+/// [`menu_height_of`]). Unlike the live outer−inner gap this is
+/// independent of the maximize state, so it describes the
+/// normal-state rect saved beside it. `None` when the platform
+/// cannot report it.
+#[cfg(windows)]
+fn creation_frame(window: &dioxus::desktop::tao::window::Window) -> Option<(u32, u32)> {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AdjustWindowRectEx, GetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
+    };
+
+    let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: `hwnd` is the live handle of the window borrowed by the
+    // caller; `rect` is a valid in/out RECT, and the two style queries
+    // only read window state.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if AdjustWindowRectEx(&mut rect, style, 0, ex_style) == 0 {
+            return None;
+        }
+    }
+    Some((
+        (rect.right - rect.left).max(0) as u32,
+        (rect.bottom - rect.top).max(0) as u32,
+    ))
+}
+
+#[cfg(not(windows))]
+fn creation_frame(_window: &dioxus::desktop::tao::window::Window) -> Option<(u32, u32)> {
+    None
+}
+
+/// Inner (client) size for an outer rect, the creation frame and the
+/// menubar. [`capture`] stores it; [`builder_inner_size`] is its
+/// pre-menu inverse at restore (the builder must pre-pay the menu the
+/// post-creation attach removes).
+fn inner_from_outer(outer: (u32, u32), frame: (u32, u32), menu_height: u32) -> (u32, u32) {
+    (
+        outer.0.saturating_sub(frame.0),
+        outer.1.saturating_sub(frame.1).saturating_sub(menu_height),
+    )
+}
+
 /// Capture the current geometry from a tao window handle:
 /// outer position/size, inner size, scale factor, maximized
-/// state, and the menubar cost. The frame delta decomposes the
-/// observed outer−inner gap into the part tao's creation adds
-/// (`AdjustWindowRectEx`, reproduced at restore) and the part
-/// the fork's post-creation menubar attach removes from the
-/// client (`menu_height`, measured live via `GetMenu` +
-/// `SM_CYMENU` — not a hardcoded constant: it scales with DPI
-/// and is 0 when no menu is attached). `None` when the platform
-/// cannot report an outer position.
+/// state, and the menubar cost. The saved outer rect is the
+/// normal-state one while maximized, and the frame delta is read
+/// from the window style ([`creation_frame`]) rather than from the
+/// live outer−inner gap, so every stored field describes that same
+/// normal rect; the post-creation menubar cost is measured live
+/// (`GetMenu` + `SM_CYMENU` — not a hardcoded constant: it scales
+/// with DPI and is 0 when no menu is attached). `None` when the
+/// platform cannot report an outer position.
 pub(crate) fn capture(window: &dioxus::desktop::tao::window::Window) -> Option<WindowStateData> {
     let position = window.outer_position().ok()?;
     let inner = window.inner_size();
     let outer = window.outer_size();
     let (menu_present, menu_height) = menu_height_of(window);
     let menu_height = if menu_present { menu_height } else { 0 };
-    Some(WindowStateData {
-        width: inner.width,
-        height: inner.height,
-        x: position.x,
-        y: position.y,
-        maximized: window.is_maximized(),
-        outer_width: outer.width,
-        outer_height: outer.height,
-        frame_width: outer.width.saturating_sub(inner.width),
-        frame_height: outer
+    let maximized = window.is_maximized();
+    // While maximized the live rect is the maximized one; store the
+    // normal-state rect so the next launch restores the old geometry.
+    let (x, y, outer_width, outer_height) = saved_outer_rect(
+        maximized,
+        (position.x, position.y, outer.width, outer.height),
+        if maximized {
+            normal_outer_rect(window)
+        } else {
+            None
+        },
+    );
+    let (frame_width, frame_height) = creation_frame(window).unwrap_or((
+        outer.width.saturating_sub(inner.width),
+        outer
             .height
             .saturating_sub(inner.height)
             .saturating_sub(menu_height),
+    ));
+    let (width, height) = inner_from_outer(
+        (outer_width, outer_height),
+        (frame_width, frame_height),
+        menu_height,
+    );
+    Some(WindowStateData {
+        width,
+        height,
+        x,
+        y,
+        maximized,
+        outer_width,
+        outer_height,
+        frame_width,
+        frame_height,
         menu_height,
         scale_factor: window.scale_factor(),
     })
@@ -545,10 +680,9 @@ pub(crate) fn save_from_window(window: &dioxus::desktop::tao::window::Window) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        builder_inner_size, clamp_to_visible, load, save, settings_dir_from, MonitorRect,
-        WindowStateData, WINDOW_STATE_FILE,
+        builder_inner_size, clamp_to_visible, inner_from_outer, load, save, saved_outer_rect,
+        MonitorRect, WindowStateData, WINDOW_STATE_FILE,
     };
-    use std::ffi::OsString;
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -807,6 +941,42 @@ mod tests {
     }
 
     #[test]
+    fn saved_outer_rect_uses_the_normal_rect_only_when_maximized() {
+        let live = (10, 20, 1920, 1080);
+        let normal = Some((100, 50, 800, 600));
+        // Restored windows save exactly what is on screen.
+        assert_eq!(saved_outer_rect(false, live, normal), live);
+        // Maximized windows save the pre-maximize rect.
+        assert_eq!(saved_outer_rect(true, live, normal), (100, 50, 800, 600));
+        // Without a normal rect the live one is the fallback.
+        assert_eq!(saved_outer_rect(true, live, None), live);
+    }
+
+    #[test]
+    fn inner_from_outer_roundtrips_with_builder_inner_size() {
+        // The capture-side conversion (outer − frame − menu) and the
+        // restore-side one (outer − frame) describe the same window:
+        // the builder pre-pays the menu the post-creation attach
+        // removes from the client.
+        let outer = (1280, 800);
+        let frame = (18, 47);
+        let menu_height = 25;
+        assert_eq!(inner_from_outer(outer, frame, menu_height), (1262, 728));
+        let data = WindowStateData {
+            width: 1262,
+            height: 728,
+            outer_width: outer.0,
+            outer_height: outer.1,
+            frame_width: frame.0,
+            frame_height: frame.1,
+            menu_height,
+            ..sample()
+        };
+        let monitors = [monitor_with_work(0, 0, 1920, 1080, 0, 0, 1920, 1020, 1.25)];
+        assert_eq!(builder_inner_size(&data, &monitors), (1262, 753));
+    }
+
+    #[test]
     fn clamp_no_intersection_drops_position_keeps_size_and_maximized() {
         // Saved on a monitor that no longer exists.
         let data = WindowStateData {
@@ -927,29 +1097,5 @@ mod tests {
         };
         let monitors = [monitor(0, 0, 1920, 1080)]; // scale 1.0
         assert_eq!(builder_inner_size(&data, &monitors), (1266, 762));
-    }
-
-    #[test]
-    fn settings_dir_portable_env_wins_over_config_dir() {
-        let portable = OsString::from(r"C:\portable");
-        let config = PathBuf::from(r"C:\Users\x\AppData\Roaming");
-        assert_eq!(
-            settings_dir_from(Some(portable), Some(config)),
-            Some(PathBuf::from(r"C:\portable"))
-        );
-    }
-
-    #[test]
-    fn settings_dir_falls_back_to_config_dir_video_hub_app_2() {
-        let config = PathBuf::from(r"C:\Users\x\AppData\Roaming");
-        assert_eq!(
-            settings_dir_from(None, Some(config.clone())),
-            Some(config.join("video-hub-app-2"))
-        );
-    }
-
-    #[test]
-    fn settings_dir_without_either_source_is_none() {
-        assert_eq!(settings_dir_from(None, None), None);
     }
 }

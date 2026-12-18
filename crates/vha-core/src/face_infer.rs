@@ -237,16 +237,23 @@ pub fn face_frame_args(video_path: &Path, t: f64, max_width: u32, out_path: &Pat
 /// JS Number -> string for the values sampleTimes produces (integers
 /// print without a fraction, everything else in shortest round-trip
 /// form; Rust's f64 Display matches that for these magnitudes).
+/// A raw seek argument, not display text, so it is unrelated to the
+/// display formatters.
 fn format_time(t: f64) -> String {
   format!("{t}")
 }
 
-/// Run ffmpeg with the TS runner's 60-second timeout; the error carries
-/// the last 300 characters of stderr. Stderr is drained on a thread
-/// *while* ffmpeg runs: reading it only after exit deadlocks once
-/// ffmpeg fills the OS pipe buffer (~64 KB) — it would block writing
-/// while we wait out the full timeout.
+/// Run ffmpeg with the 60-second timeout used for single-frame grabs.
 pub fn run_ffmpeg(args: &[String]) -> Result<(), String> {
+  run_ffmpeg_with_timeout(args, Duration::from_secs(60))
+}
+
+/// Run ffmpeg and give up after `timeout`; the error carries the last
+/// 300 characters of stderr. Stderr is drained on a thread *while*
+/// ffmpeg runs: reading it only after exit deadlocks once ffmpeg fills
+/// the OS pipe buffer (~64 KB) — it would block writing while we wait
+/// out the full timeout.
+pub fn run_ffmpeg_with_timeout(args: &[String], timeout: Duration) -> Result<(), String> {
   use std::io::Read;
   let mut child = Command::new(ffmpeg_path())
     .args(args)
@@ -280,7 +287,7 @@ pub fn run_ffmpeg(args: &[String]) -> Result<(), String> {
       None => String::new(),
     }
   };
-  match child.wait_timeout(Duration::from_secs(60)) {
+  match child.wait_timeout(timeout) {
     Ok(Some(status)) => {
       let stderr = collect_stderr(reader);
       if status.success() {
@@ -349,7 +356,6 @@ fn first_line(error: &str) -> String {
 /// here or at session creation and is recorded by the ladder.
 #[cfg(target_os = "windows")]
 fn execution_provider(name: &str) -> Result<ort::ep::ExecutionProviderDispatch, String> {
-  use ort::ep::ExecutionProvider;
   match name {
     "cuda" => Ok(ort::ep::CUDA::default().build()),
     "directml" => Ok(ort::ep::DirectML::default().build()),

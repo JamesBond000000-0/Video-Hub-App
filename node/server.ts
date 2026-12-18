@@ -77,6 +77,26 @@ export function setUpIpcForServer(ipc: IpcMain) {
 }
 
 /**
+ * Report a server startup failure to the user. Without a listener the
+ * server's 'error' event (e.g. EADDRINUSE) is an uncaught exception
+ * that takes down the whole main process.
+ */
+function reportServerError(label: string, port: number, error: NodeJS.ErrnoException): void {
+  console.error(`VHA ${label} failed on port ${port}:`, error);
+  const details = error && error.code === 'EADDRINUSE'
+    ? `Port ${port} is already in use. Close the other application or choose another port.`
+    : String((error && error.message) || error);
+  if (GLOBALS.angularApp && GLOBALS.angularApp.sender) {
+    GLOBALS.angularApp.sender.send(
+      'show-msg-dialog',
+      'Remote server error',
+      `The ${label} could not start on port ${port}.`,
+      details,
+    );
+  }
+}
+
+/**
  * Start the Express server
  * @param pathToServe - full path to folder with all images
  * @param port - port to use
@@ -107,6 +127,7 @@ function startTheServer(pathToServe: string, port: number): void {
 
   console.log('Serving:', remoteAppPath);
   serverRef = app.listen(port, () => console.log('VHA server listening on port', port));
+  serverRef.on('error', (error: NodeJS.ErrnoException) => reportServerError('Express server', port, error));
 }
 
 /**
@@ -115,6 +136,7 @@ function startTheServer(pathToServe: string, port: number): void {
  */
 function startSockets(port: number, remoteSettings?: RemoteSettings): void {
   wss = new WebSocket.Server({ port: port });
+  wss.on('error', (error: NodeJS.ErrnoException) => reportServerError('WebSocket server', port, error));
 
   wss.on('connection', function connection(ws) {
 

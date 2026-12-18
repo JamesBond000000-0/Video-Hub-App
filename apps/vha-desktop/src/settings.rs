@@ -1662,7 +1662,12 @@ pub fn SettingsView(
         .map(|dir| {
             vha_core::model_download::asr_model_files()
                 .iter()
-                .map(|(name, _)| (name.to_string(), dir.join(name).is_file()))
+                .map(|(name, _)| {
+                    (
+                        name.to_string(),
+                        vha_core::model_download::asr_file_ready(&dir.join(name)),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -2539,7 +2544,7 @@ pub fn SettingsView(
                     }
                 }
                 p { class: "meta",
-                    "言語の設定は保存されますが、現在のモデルは自動検出 (auto) で実行されます。"
+                    "選択した言語は文字起こし実行時に使われます（auto は自動検出、未対応の言語は自動検出にフォールバック）。"
                 }
                 div { class: "section",
                     if let Some(dir) = asr_model_dir_now.clone() {
@@ -2592,6 +2597,13 @@ pub fn SettingsView(
                             onclick: move |_| {
                                 let state = state_asr_download.clone();
                                 let sink = sink_asr_download.clone();
+                                if state.0.model_download_in_progress() {
+                                    status_note.set(
+                                        "他のモデルのダウンロード中です。完了してから再試行してください。"
+                                            .to_string(),
+                                    );
+                                    return;
+                                }
                                 status_note.set(
                                     "音声認識モデルをダウンロードしています…".to_string(),
                                 );

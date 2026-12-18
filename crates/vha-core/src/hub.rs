@@ -50,6 +50,9 @@ fn input_source_key(image: &Map<String, Value>) -> String {
   }
 }
 
+/// Stored `durationDisplay`: floored `mm:ss`/`h:mm:ss`, empty for
+/// zero or non-finite so the shell can fall back to its own rounded
+/// formatter.
 fn duration_display(seconds: f64) -> String {
   if seconds == 0.0 || !seconds.is_finite() {
     return String::new();
@@ -66,6 +69,9 @@ fn duration_display(seconds: f64) -> String {
   }
 }
 
+/// Stored `fileSizeDisplay`: whole MB, one-decimal GB above 999 MB,
+/// empty for zero or non-finite. Kept separate from the statistics
+/// label (ties round differently) and the binary-unit details formatter.
 fn file_size_display(size_in_bytes: f64) -> String {
   if size_in_bytes == 0.0 || !size_in_bytes.is_finite() {
     return String::new();
@@ -234,13 +240,32 @@ fn insert_temporary_fields(final_object: &mut Value) -> Result<(), String> {
   Ok(())
 }
 
+/// Windows device names are reserved whatever the extension, so
+/// `CON.txt` is as unusable as `CON`; only the stem before the first
+/// dot counts, case-insensitively.
+fn is_windows_reserved_name(hub_name: &str) -> bool {
+  let stem = hub_name.split('.').next().unwrap_or(hub_name);
+  let stem = stem.to_ascii_uppercase();
+  matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+    || (stem.len() == 4
+      && (stem.starts_with("COM") || stem.starts_with("LPT"))
+      && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 pub fn validate_hub_name(hub_name: &str) -> Result<(), String> {
+  // The hub asset folder is `vha-<hubName>` on every platform, so a
+  // name Windows cannot store (reserved device name, forbidden
+  // character, control character, trailing dot/space) is rejected
+  // everywhere instead of failing only on Windows.
   if hub_name.is_empty()
     || hub_name == "."
     || hub_name == ".."
-    || hub_name.contains('/')
-    || hub_name.contains('\\')
-    || hub_name.contains('\0')
+    || hub_name.ends_with('.')
+    || hub_name.ends_with(' ')
+    || hub_name
+      .chars()
+      .any(|c| c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    || is_windows_reserved_name(hub_name)
   {
     Err("Hub has an invalid hubName".to_string())
   } else {
@@ -450,6 +475,55 @@ mod tests {
   use super::*;
 
   #[test]
+  fn validate_hub_name_rejects_windows_reserved_names_and_characters() {
+    for valid in [
+      "demo",
+      "旅行 2024",
+      "my.hub",
+      "console",
+      "CONSOLE",
+      "com10",
+      "lpt0",
+      "a.b.c",
+    ] {
+      assert!(validate_hub_name(valid).is_ok(), "{valid:?} should be valid");
+    }
+    for invalid in [
+      "",
+      ".",
+      "..",
+      "a/b",
+      "a\\b",
+      "CON",
+      "con",
+      "Con.txt",
+      "PRN",
+      "aux.json",
+      "NUL",
+      "COM1",
+      "com9.old",
+      "LPT9",
+      "a<b",
+      "a>b",
+      "a:b",
+      "a\"b",
+      "a|b",
+      "a?b",
+      "a*b",
+      "trailing.",
+      "trailing ",
+      "tab\tname",
+      "zero\u{0}name",
+      "ctl\u{1f}",
+    ] {
+      assert!(
+        validate_hub_name(invalid).is_err(),
+        "{invalid:?} should be rejected"
+      );
+    }
+  }
+
+  #[test]
   fn upgrades_old_hubs_and_adds_display_fields() {
     let mut hub = json!({
       "version": 2,
@@ -481,6 +555,21 @@ mod tests {
     assert_eq!(hub["images"][0]["durationDisplay"], "01:05");
     assert_eq!(hub["images"][0]["resolution"], "1080");
     assert_eq!(hub["images"][0]["lastPlayed"], 0);
+  }
+
+  #[test]
+  fn display_helpers_pin_their_contracts() {
+    // Floored and zero-padded, empty at zero/non-finite; the shell's
+    // own duration formatter rounds and prints "0:00" instead.
+    assert_eq!(duration_display(0.0), "");
+    assert_eq!(duration_display(59.9), "00:59");
+    assert_eq!(duration_display(65.0), "01:05");
+    assert_eq!(duration_display(3661.5), "1:01:01");
+    assert_eq!(duration_display(f64::NAN), "");
+    // MB labels, empty at zero; the statistics label prints "0 MB".
+    assert_eq!(file_size_display(0.0), "");
+    assert_eq!(file_size_display(999.0), "0 MB");
+    assert_eq!(file_size_display(1_000_000.0), "1 MB");
   }
 
   #[test]

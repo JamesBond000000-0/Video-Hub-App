@@ -63,6 +63,58 @@ pub(crate) fn nfo_relative_path(partial_path: &str, file_name: &str) -> PathBuf 
     Path::new(partial_path).join(Path::new(file_name).with_extension("nfo"))
 }
 
+/// Write one NFO per non-deleted image below `root`, keeping any file
+/// that already exists (a second export must not overwrite manually
+/// edited NFOs). The image's `partialPath` is reduced to normal
+/// components so a leading separator or `..` cannot escape `root`.
+/// Returns `(written, skipped)`; a failed write aborts with its path.
+pub(crate) fn write_nfo_files(root: &Path, images: &[Value]) -> Result<(usize, usize), String> {
+    let mut written = 0;
+    let mut skipped = 0;
+    for image in images {
+        if image.get("deleted").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let file_name = image
+            .get("fileName")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if file_name.is_empty() {
+            continue;
+        }
+        let partial_path = image
+            .get("partialPath")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let relative: PathBuf = nfo_relative_path(partial_path, file_name)
+            .components()
+            .filter(|part| matches!(part, std::path::Component::Normal(_)))
+            .collect();
+        let target = root.join(relative);
+        if target.exists() {
+            skipped += 1;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("{}: {error}", parent.display()))?;
+        }
+        std::fs::write(&target, nfo_for_image(image))
+            .map_err(|error| format!("{}: {error}", target.display()))?;
+        written += 1;
+    }
+    Ok((written, skipped))
+}
+
+/// Status line for a finished NFO export.
+pub(crate) fn nfo_export_note(written: usize, skipped: usize) -> String {
+    if skipped > 0 {
+        format!("NFO を書き出しました: {written} 件（{skipped} 件は同名ファイルがあるためスキップ）")
+    } else {
+        format!("NFO を書き出しました: {written} 件")
+    }
+}
+
 /// Runtime in whole minutes: duration seconds divided by 60 and rounded
 /// down, but at least 1 minute for anything of 1 second or more.
 /// Missing, mistyped or non-positive durations are 0.
@@ -181,6 +233,39 @@ mod tests {
         assert!(!nfo.contains("<userrating>"));
         assert!(!nfo.contains("<year>"));
         assert!(!nfo.contains("<tag>"));
+    }
+
+    #[test]
+    fn write_nfo_files_skips_existing_names_and_keeps_paths_inside_root() {
+        let root = std::env::temp_dir().join(format!("vha-nfo-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let images = vec![
+            json!({"fileName": "a.mp4", "partialPath": "sub", "cleanName": "A"}),
+            json!({"fileName": "b.mp4", "partialPath": "..\\..\\escape", "cleanName": "B"}),
+            json!({"fileName": "gone.mp4", "deleted": true}),
+        ];
+        assert_eq!(write_nfo_files(&root, &images).unwrap(), (2, 0));
+        assert!(root.join("sub").join("a.nfo").is_file());
+        // `..` components are dropped, so the file stays under root.
+        assert!(root.join("escape").join("b.nfo").is_file());
+        // A user-edited NFO survives a second export.
+        std::fs::write(root.join("sub").join("a.nfo"), "edited").unwrap();
+        assert_eq!(write_nfo_files(&root, &images).unwrap(), (0, 2));
+        assert_eq!(
+            std::fs::read_to_string(root.join("sub").join("a.nfo")).unwrap(),
+            "edited"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nfo_export_note_reports_skips() {
+        assert_eq!(nfo_export_note(3, 0), "NFO を書き出しました: 3 件");
+        assert_eq!(
+            nfo_export_note(2, 1),
+            "NFO を書き出しました: 2 件（1 件は同名ファイルがあるためスキップ）"
+        );
     }
 
     #[test]

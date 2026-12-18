@@ -4,6 +4,7 @@
 //! with a `.bak` of the previous file, and is never overwritten after a
 //! failed load (the caller keeps saving blocked in that state).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -67,13 +68,10 @@ pub fn playlists_path(settings_dir: &Path) -> PathBuf {
     settings_dir.join("playlists.json")
 }
 
-/// Append `suffix` to the full file name (`playlists.json` +
-/// `.bak` -> `playlists.json.bak`), unlike `with_extension` which would
-/// drop the existing extension.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
+/// Save `playlists.json` atomically (pretty JSON, `.bak` of the
+/// previous file, `.tmp` renamed over the destination).
+pub fn save_playlists(path: &Path, data: &PlaylistsFile) -> Result<(), String> {
+    crate::json_store::save_json_store(path, data, "playlists.json")
 }
 
 /// Case-insensitive path comparison (item identity; Windows paths are
@@ -93,36 +91,6 @@ pub fn load_playlists(path: &Path) -> Result<PlaylistsFile, String> {
         .map_err(|error| format!("playlists.json を読み込めませんでした: {error}"))?;
     serde_json::from_str(&text)
         .map_err(|error| format!("playlists.json を読み込めませんでした: {error}"))
-}
-
-/// Save `playlists.json` atomically: serialize, write `<name>.tmp`, copy
-/// the previous file to `<name>.bak` (when it exists), then rename the
-/// temp file over the destination.
-pub fn save_playlists(path: &Path, data: &PlaylistsFile) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(data)
-        .map_err(|error| format!("playlists.json を保存できませんでした: {error}"))?;
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("playlists.json を保存できませんでした: {error}"))?;
-
-    let temp = with_suffix(path, ".tmp");
-    let backup = with_suffix(path, ".bak");
-    fs::write(&temp, &bytes)
-        .map_err(|error| format!("playlists.json を保存できませんでした: {error}"))?;
-    if path.exists() {
-        if let Err(error) = fs::copy(path, &backup) {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("playlists.json を保存できませんでした: {error}"));
-        }
-    }
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("playlists.json を保存できませんでした: {error}"));
-    }
-    Ok(())
 }
 
 /// Append `item` to the playlist `playlist_id` unless an item with the
@@ -150,33 +118,56 @@ pub fn contains_path(items: &[PlaylistItem], path: &str) -> bool {
 }
 
 /// Fill each item's missing `duration` from the open hub's `images`
-/// array, matching on `partialPath` + `fileName` (the identity an item
-/// captured when it was added). Deleted images and durations that are
-/// missing, non-numeric, non-finite or not positive are skipped, and an
-/// existing duration is never overwritten. A hub without an `images`
-/// array fills nothing.
+/// array, matching on the full media path (case-insensitive): the item's
+/// captured absolute `path` against `inputDirs[inputSource].path` +
+/// `partialPath` + `fileName` for each image. One pass builds the image
+/// map, so n items cost n lookups instead of a scan of all images each.
+/// Deleted images and durations that are missing, non-numeric,
+/// non-finite or not positive are skipped, and an existing duration is
+/// never overwritten. A hub without an `images` array fills nothing.
 pub fn resolve_durations(items: &mut [PlaylistItem], hub: &Value) {
     let Some(images) = hub.get("images").and_then(Value::as_array) else {
         return;
     };
+    let sources = hub.get("inputDirs");
+    let mut durations: HashMap<String, f64> = HashMap::new();
+    for image in images {
+        if image.get("deleted").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(duration) = image
+            .get("duration")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+        else {
+            continue;
+        };
+        let source_index = match image.get("inputSource") {
+            Some(Value::Number(number)) => number.to_string(),
+            Some(Value::String(source)) => source.clone(),
+            _ => continue,
+        };
+        let Some(base) = sources
+            .and_then(|sources| sources.get(&source_index))
+            .and_then(|source| source.get("path"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let full = vha_core::hub::video_path(
+            Path::new(base),
+            image.get("partialPath").and_then(Value::as_str).unwrap_or_default(),
+            image.get("fileName").and_then(Value::as_str).unwrap_or_default(),
+        );
+        durations.insert(full.to_string_lossy().to_lowercase(), duration);
+    }
     for item in items.iter_mut() {
         if item.duration.is_some() {
             continue;
         }
-        let image = images.iter().find(|image| {
-            image.get("deleted").and_then(Value::as_bool) != Some(true)
-                && image.get("fileName").and_then(Value::as_str) == Some(item.file_name.as_str())
-                && image
-                    .get("partialPath")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    == item.partial_path
-        });
-        let Some(image) = image else { continue };
-        item.duration = image
-            .get("duration")
-            .and_then(Value::as_f64)
-            .filter(|value| value.is_finite() && *value > 0.0);
+        if let Some(duration) = durations.get(&item.path.to_lowercase()) {
+            item.duration = Some(*duration);
+        }
     }
 }
 
@@ -541,14 +532,17 @@ mod tests {
     #[test]
     fn resolve_fills_missing_durations_from_the_hub() {
         let mut items = vec![
-            item("a.mp4", "p", None),
-            item("b.mp4", "q", None),
-            item("c.mp4", "r", Some(9.0)),
+            item("a.mp4", "C:\\media\\a.mp4", None),
+            item("b.mp4", "C:\\media\\b.mp4", None),
+            item("c.mp4", "C:\\media\\c.mp4", Some(9.0)),
         ];
-        let hub = json!({"images": [
-            {"fileName": "a.mp4", "partialPath": "", "duration": 4.0},
-            {"fileName": "b.mp4", "partialPath": "", "deleted": true, "duration": 7.0},
-        ]});
+        let hub = json!({
+            "inputDirs": { "0": { "path": "C:\\media" } },
+            "images": [
+                {"fileName": "a.mp4", "partialPath": "", "inputSource": 0, "duration": 4.0},
+                {"fileName": "b.mp4", "partialPath": "", "inputSource": 0, "deleted": true, "duration": 7.0},
+            ]
+        });
         resolve_durations(&mut items, &hub);
         assert_eq!(items[0].duration, Some(4.0));
         assert_eq!(items[1].duration, None); // deleted or unmatched: not filled
@@ -556,15 +550,44 @@ mod tests {
     }
 
     #[test]
+    fn resolve_matches_the_full_path_case_insensitively_and_per_source() {
+        let mut items = vec![
+            item("same.mp4", "c:\\MEDIA\\sub\\same.mp4", None),
+            item("same.mp4", "D:\\other\\same.mp4", None),
+        ];
+        let hub = json!({
+            "inputDirs": {
+                "0": { "path": "C:\\media" },
+                "1": { "path": "D:\\other" }
+            },
+            "images": [
+                {"fileName": "same.mp4", "partialPath": "sub", "inputSource": 0, "duration": 3.0},
+                {"fileName": "same.mp4", "partialPath": "", "inputSource": 1, "duration": 8.0},
+                {"fileName": "same.mp4", "partialPath": "", "inputSource": 0, "duration": 0}
+            ]
+        });
+        resolve_durations(&mut items, &hub);
+        // The same file name in two sources resolves to each source's path.
+        assert_eq!(items[0].duration, Some(3.0));
+        assert_eq!(items[1].duration, Some(8.0));
+    }
+
+    #[test]
     fn resolve_ignores_non_positive_and_mismatched_durations() {
-        let mut items = vec![item("a.mp4", "p", None), item("d.mp4", "q", None)];
-        let hub = json!({"images": [
-            {"fileName": "a.mp4", "partialPath": "", "duration": 0},
-            {"fileName": "d.mp4", "partialPath": "other", "duration": 5.0},
-        ]});
+        let mut items = vec![
+            item("a.mp4", "C:\\media\\a.mp4", None),
+            item("d.mp4", "C:\\media\\other\\d.mp4", None),
+        ];
+        let hub = json!({
+            "inputDirs": { "0": { "path": "C:\\media" } },
+            "images": [
+                {"fileName": "a.mp4", "partialPath": "", "inputSource": 0, "duration": 0},
+                {"fileName": "d.mp4", "partialPath": "elsewhere", "inputSource": 0, "duration": 5.0},
+            ]
+        });
         resolve_durations(&mut items, &hub);
         assert_eq!(items[0].duration, None); // zero is no length
-        assert_eq!(items[1].duration, None); // partialPath must match too
+        assert_eq!(items[1].duration, None); // the full path must match
         resolve_durations(&mut items, &json!({}));
         assert_eq!(items[0].duration, None); // a hub without images fills nothing
     }
