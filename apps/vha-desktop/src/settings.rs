@@ -902,6 +902,34 @@ fn commit_edit<F>(
     }
 }
 
+/// Replace the session path mappings (in-memory only, never persisted):
+/// write the process-global store the playback launch paths read, then
+/// the editor Signal.
+fn commit_session_mappings(
+    mut mappings: Signal<Vec<crate::path_resolve::PathMapping>>,
+    next: Vec<crate::path_resolve::PathMapping>,
+) {
+    crate::path_resolve::set_session_path_mappings(next.clone());
+    mappings.set(next);
+}
+
+/// Open the async folder picker at most once at a time (guard Signal)
+/// and write the chosen folder into `target`; a cancelled dialog
+/// changes nothing.
+fn pick_folder_into(mut target: Signal<String>, mut open: Signal<bool>) {
+    if *open.read() {
+        return;
+    }
+    open.set(true);
+    spawn(async move {
+        let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+        open.set(false);
+        if let Some(handle) = picked {
+            target.set(handle.path().to_string_lossy().to_string());
+        }
+    });
+}
+
 /// Commit one wizard-default edit: persist into
 /// `settings.wizardOptions` first, and only on success mirror the
 /// same change into the wizard form Signal (so the wizard seeds
@@ -1315,6 +1343,21 @@ pub fn SettingsView(
     let mut player_draft = use_signal(|| app_state_str(&settings_now, "preferredVideoPlayer"));
     let mut args_draft = use_signal(|| app_state_str(&settings_now, "videoPlayerArgs"));
     let mut extensions_draft = use_signal(|| app_state_str(&settings_now, "addtionalExtensions"));
+
+    // Path resolution (Slice B): special folders persist in
+    // settings.json through the usual `commit_edit`; path mappings are
+    // session state (path_resolve's process store) mirrored into a
+    // local Signal for this editor, never saved.
+    let special_folders_now = crate::path_resolve::special_folders(&settings_now);
+    let session_mappings = use_signal(crate::path_resolve::session_path_mappings);
+    let mut special_name_draft = use_signal(String::new);
+    let mut special_path_draft = use_signal(String::new);
+    let mut mapping_from_draft = use_signal(String::new);
+    let mut mapping_to_draft = use_signal(String::new);
+    let mut folder_dialog_open = use_signal(|| false);
+    // Read the editor's mapping Signal during render so a commit
+    // re-renders this screen (reads in event handlers do not subscribe).
+    let mappings_visible = session_mappings.read().clone();
 
     let hub_now = hub_object.read().clone();
     let screenshot_settings_text = hub_now
@@ -2104,6 +2147,193 @@ pub fn SettingsView(
                         );
                     },
                     "拡張子を適用"
+                }
+            }
+            // Path resolution (Slice B): special folders are persistent
+            // settings.json entries (`[name]` -> folder); path mappings
+            // are session-only (never saved) and edited through the
+            // process store the playback launch paths read.
+            h3 { "パスの解決" }
+            div { class: "section",
+                h4 { "特殊フォルダ" }
+                p { class: "meta",
+                    "パスの先頭の [名前] をフォルダに置き換えます（例: [movies]\\a.mp4）。settings.json に保存されます。"
+                }
+                if special_folders_now.is_empty() {
+                    p { "登録された特殊フォルダはありません。" }
+                }
+                for (index, folder) in special_folders_now.iter().cloned().enumerate() {
+                    {
+                        let snap_change = snapshot.clone();
+                        let state_change = state.clone();
+                        let folders_change = special_folders_now.clone();
+                        let snap_remove = snapshot.clone();
+                        let state_remove = state.clone();
+                        let folders_remove = special_folders_now.clone();
+                        rsx! {
+                            div { class: "folder-row",
+                                span { "[{folder.name}] → {folder.path}" }
+                                button {
+                                    class: "btn",
+                                    disabled: load_failed,
+                                    onclick: move |_| {
+                                        if *folder_dialog_open.read() {
+                                            return;
+                                        }
+                                        folder_dialog_open.set(true);
+                                        let snap = snap_change.clone();
+                                        let state = state_change.clone();
+                                        let mut folders = folders_change.clone();
+                                        let mut settings = settings;
+                                        let mut error = error_dialog;
+                                        let mut status = status_note;
+                                        spawn(async move {
+                                            let picked =
+                                                rfd::AsyncFileDialog::new().pick_folder().await;
+                                            folder_dialog_open.set(false);
+                                            let Some(handle) = picked else { return };
+                                            if let Some(entry) = folders.get_mut(index) {
+                                                entry.path =
+                                                    handle.path().to_string_lossy().to_string();
+                                            }
+                                            commit_edit(
+                                                &snap, &state, &mut settings,
+                                                &mut error, &mut status,
+                                                |s| crate::path_resolve::set_special_folders(s, &folders),
+                                            );
+                                        });
+                                    },
+                                    "フォルダを変更"
+                                }
+                                button {
+                                    class: "btn",
+                                    disabled: load_failed,
+                                    onclick: move |_| {
+                                        let mut next = folders_remove.clone();
+                                        next.remove(index);
+                                        let mut settings = settings;
+                                        let mut error = error_dialog;
+                                        let mut status = status_note;
+                                        commit_edit(
+                                            &snap_remove, &state_remove, &mut settings,
+                                            &mut error, &mut status,
+                                            |s| crate::path_resolve::set_special_folders(s, &next),
+                                        );
+                                    },
+                                    "削除"
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "folder-row",
+                    input {
+                        r#type: "text",
+                        "aria-label": "special folder name",
+                        placeholder: "名前 (例: movies)",
+                        value: "{special_name_draft.read()}",
+                        disabled: load_failed,
+                        class: "field field--sm",
+                        oninput: move |e: FormEvent| special_name_draft.set(e.value()),
+                    }
+                    button {
+                        class: "btn",
+                        disabled: load_failed,
+                        onclick: move |_| pick_folder_into(special_path_draft, folder_dialog_open),
+                        "フォルダを選択"
+                    }
+                    span { "{special_path_draft.read()}" }
+                    button {
+                        class: "btn",
+                        disabled: load_failed
+                            || special_name_draft.read().trim().is_empty()
+                            || special_path_draft.read().is_empty(),
+                        onclick: {
+                            let snap_add = snapshot.clone();
+                            let state_add = state.clone();
+                            let folders_add = special_folders_now.clone();
+                            move |_| {
+                                let name = special_name_draft.read().trim().to_string();
+                                let path = special_path_draft.read().clone();
+                                if name.is_empty() || path.is_empty() {
+                                    return;
+                                }
+                                let mut next = folders_add.clone();
+                                next.push(crate::path_resolve::SpecialFolder { name, path });
+                                let mut settings = settings;
+                                let mut error = error_dialog;
+                                let mut status = status_note;
+                                commit_edit(
+                                    &snap_add, &state_add, &mut settings,
+                                    &mut error, &mut status,
+                                    |s| crate::path_resolve::set_special_folders(s, &next),
+                                );
+                                special_name_draft.set(String::new());
+                                special_path_draft.set(String::new());
+                            }
+                        },
+                        "追加"
+                    }
+                }
+            }
+            div { class: "section",
+                h4 { "パスマッピング（このセッションのみ）" }
+                p { class: "meta",
+                    "元のフォルダを別のフォルダへ読み替えます。保存されないため、アプリを終了すると消えます。"
+                }
+                if mappings_visible.is_empty() {
+                    p { "登録されたマッピングはありません。" }
+                }
+                for (index, mapping) in mappings_visible.iter().cloned().enumerate() {
+                    {
+                        let mapping_list = mappings_visible.clone();
+                        rsx! {
+                            div { class: "folder-row",
+                                span { "{mapping.from} → {mapping.to}" }
+                                button {
+                                    class: "btn",
+                                    onclick: move |_| {
+                                        let mut next = mapping_list.clone();
+                                        next.remove(index);
+                                        commit_session_mappings(session_mappings, next);
+                                    },
+                                    "削除"
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "folder-row",
+                    button {
+                        class: "btn",
+                        onclick: move |_| pick_folder_into(mapping_from_draft, folder_dialog_open),
+                        "元フォルダを選択"
+                    }
+                    span { "{mapping_from_draft.read()}" }
+                    button {
+                        class: "btn",
+                        onclick: move |_| pick_folder_into(mapping_to_draft, folder_dialog_open),
+                        "先フォルダを選択"
+                    }
+                    span { "{mapping_to_draft.read()}" }
+                    button {
+                        class: "btn",
+                        disabled: mapping_from_draft.read().is_empty()
+                            || mapping_to_draft.read().is_empty(),
+                        onclick: move |_| {
+                            let from = mapping_from_draft.read().clone();
+                            let to = mapping_to_draft.read().clone();
+                            if from.is_empty() || to.is_empty() {
+                                return;
+                            }
+                            let mut next = session_mappings.read().clone();
+                            next.push(crate::path_resolve::PathMapping { from, to });
+                            commit_session_mappings(session_mappings, next);
+                            mapping_from_draft.set(String::new());
+                            mapping_to_draft.set(String::new());
+                        },
+                        "追加"
+                    }
                 }
             }
             // Read-only hub display + watch toggles (Tier B)

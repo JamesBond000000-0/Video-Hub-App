@@ -1431,7 +1431,13 @@ fn open_hub_item(
     let open_at_timestamp = matches!(seek, OpenSeek::Seconds(_))
         || crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
     let player_args = preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
-    let full_path_string = full_path.to_string_lossy().to_string();
+    // Special folders / session mappings apply only when the recorded
+    // path is missing (resolve_playback_path returns it unchanged
+    // otherwise), so a moved library can still play.
+    let full_path_string = crate::path_resolve::resolve_playback_path(
+        &settings_now,
+        &full_path.to_string_lossy(),
+    );
     if let Err(error) = launch_media_path(&settings_now, &full_path_string, &player_args) {
         error_dialog.set(Some(ErrorDialog {
             title: "エラー".to_string(),
@@ -1486,7 +1492,7 @@ pub(crate) fn play_playlist(
         .items
         .iter()
         .filter(|item| item.kind == "video")
-        .map(|item| item.path.clone())
+        .map(|item| crate::path_resolve::resolve_playback_path(settings, &item.path))
         .filter(|path| std::path::Path::new(path).exists())
         .collect();
     if paths.is_empty() {
@@ -1515,6 +1521,11 @@ pub(crate) fn launch_playlist_item(
     item: &crate::playlists::PlaylistItem,
     settings: &Value,
 ) -> Result<(), String> {
+    // Path resolution reads the real settings for both kinds (special
+    // folders are about locations, not players) ...
+    let resolved = crate::path_resolve::resolve_playback_path(settings, &item.path);
+    // ... while a photo still takes the OS handler: the preferred
+    // player is a video player, so empty settings select that branch.
     let no_player = Value::Null;
     let settings = if item.kind == "photo" {
         &no_player
@@ -1522,7 +1533,7 @@ pub(crate) fn launch_playlist_item(
         settings
     };
     let template = video_player_args_template(settings);
-    launch_media_path(settings, &item.path, &template)
+    launch_media_path(settings, &resolved, &template)
 }
 
 #[component]
@@ -4041,6 +4052,7 @@ pub fn App() -> Element {
                     crate::photo_viewer::PhotoViewer {
                         hub_object: hub_now.clone(),
                         photo_viewer_open,
+                        settings: settings_now.clone(),
                     }
                 }
             }

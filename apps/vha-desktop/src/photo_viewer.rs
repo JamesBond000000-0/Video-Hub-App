@@ -87,6 +87,10 @@ pub(crate) fn photo_full_path(hub: &Value, position: usize) -> Option<PathBuf> {
 pub fn PhotoViewer(
     hub_object: Option<Value>,
     photo_viewer_open: Signal<Option<usize>>,
+    /// Current settings: special folders / session path mappings for
+    /// the "open in default app" launch (only used when the recorded
+    /// path is missing).
+    settings: Value,
 ) -> Element {
     let sink = use_context::<Arc<dyn vha_core::EventSink>>();
     let open = photo_viewer_open;
@@ -220,15 +224,18 @@ pub fn PhotoViewer(
                             let hub_for_open = hub_object.clone();
                             let open_position = position;
                             let sink_for_open = sink.clone();
+                            let settings_for_open = settings.clone();
                             move |e: MouseEvent| {
                                 e.stop_propagation();
                                 if let Some(hub) = hub_for_open.as_ref() {
                                     if let Some(path) = photo_full_path(hub, open_position) {
+                                        let resolved = crate::path_resolve::resolve_playback_path(
+                                            &settings_for_open,
+                                            &path.to_string_lossy(),
+                                        );
                                         let _ = vha_core::handlers::open_media_file(
                                             &sink_for_open,
-                                            vec![Value::String(
-                                                path.to_string_lossy().to_string(),
-                                            )],
+                                            vec![Value::String(resolved)],
                                         );
                                     }
                                 }

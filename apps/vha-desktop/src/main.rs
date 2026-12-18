@@ -18,6 +18,7 @@ mod extended_properties;
 mod home;
 mod i18n;
 mod json_store;
+mod path_resolve;
 mod persons;
 mod photo_viewer;
 mod playlists;

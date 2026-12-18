@@ -745,6 +745,7 @@ fn play_group_at(
     preferred_player: &str,
     player_args_template: &str,
     sink: &Arc<dyn vha_core::EventSink>,
+    settings: &Value,
 ) {
     let items = crate::home::map_images(hub_object);
     let Some(item) = items.iter().find(|item| item.hash == video_hash) else {
@@ -753,7 +754,10 @@ fn play_group_at(
     let Some(full_path) = crate::home::full_path_for(hub_object, item) else {
         return;
     };
-    let full_path = full_path.to_string_lossy().to_string();
+    let full_path = crate::path_resolve::resolve_playback_path(
+        settings,
+        &full_path.to_string_lossy(),
+    );
     if preferred_player.is_empty() {
         let _ = vha_core::handlers::open_media_file(sink, vec![Value::String(full_path)]);
     } else {
@@ -1481,13 +1485,14 @@ pub fn PersonsView(
                                                             let chip_pref = preferred_player.clone();
                                                             let chip_template = player_args_template.clone();
                                                             let chip_sink = sink_arc.clone();
+                                                            let chip_settings = settings.clone();
                                                             rsx! {
                                                                 button {
                                                                     class: "btn",
                                                                     title: "ここから再生",
                                                                     onclick: move |_| {
                                                                         if let Some(hub) = chip_hub.as_ref() {
-                                                                            play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
+                                                                            play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink, &chip_settings);
                                                                         }
                                                                     },
                                                                     "{format_time(chip_t)}"
@@ -1666,13 +1671,14 @@ pub fn PersonsView(
                                                     let chip_pref = preferred_player.clone();
                                                     let chip_template = player_args_template.clone();
                                                     let chip_sink = sink_arc.clone();
+                                                    let chip_settings = settings.clone();
                                                     rsx! {
                                                         button {
                                                             class: "btn",
                                                             title: "ここから再生",
                                                             onclick: move |_| {
                                                                 if let Some(hub) = chip_hub.as_ref() {
-                                                                    play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink);
+                                                                    play_group_at(hub, &chip_hash, chip_t, &chip_pref, &chip_template, &chip_sink, &chip_settings);
                                                                 }
                                                             },
                                                             "{format_time(chip_t)}"
