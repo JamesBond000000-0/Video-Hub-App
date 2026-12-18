@@ -307,13 +307,24 @@ pub(crate) fn visible_monitors() -> Vec<MonitorRect> {
     ) -> BOOL {
         use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
+        // SAFETY: `EnumDisplayMonitors` passes back the `LPARAM` given
+        // to it in `visible_monitors`, which is a live
+        // `*mut Vec<MonitorRect>` for the duration of the synchronous
+        // enumeration; the callback never outlives that call.
         let monitors = &mut *(list as *mut Vec<MonitorRect>);
+        // SAFETY: `MONITORINFOEXW` is a plain C struct where zero is a
+        // valid bit pattern; `cbSize` is set before the API call.
         let mut info: MONITORINFOEXW = std::mem::zeroed();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: `monitor` is the handle supplied by the enumeration
+        // and `info` is a valid initialized out-pointer of the right
+        // type for the call.
         if GetMonitorInfoW(monitor, &mut info.monitorInfo) != 0 {
             let rect = info.monitorInfo.rcMonitor;
             let work = info.monitorInfo.rcWork;
             let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+            // SAFETY: `monitor` is the handle supplied by the
+            // enumeration; the two out-pointers are valid u32s.
             let scale = if GetDpiForMonitor(
                 monitor,
                 MDT_EFFECTIVE_DPI,
@@ -342,6 +353,11 @@ pub(crate) fn visible_monitors() -> Vec<MonitorRect> {
     }
 
     let mut monitors = Vec::new();
+    // SAFETY: `collect` matches MONITORENUMPROC's signature and stays
+    // valid for the call; the `LPARAM` is the live `&mut monitors`
+    // pointer the callback casts back, and the enumeration is
+    // synchronous so `monitors` outlives every callback. Null HDC and
+    // clip rect ask for all monitors.
     unsafe {
         EnumDisplayMonitors(
             std::ptr::null_mut(),
@@ -404,6 +420,9 @@ pub(crate) fn menu_height_of(window: &dioxus::desktop::tao::window::Window) -> (
     // tao's WindowExtWindows::hwnd returns the raw handle as isize;
     // windows-sys HWND is a *mut c_void alias.
     let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    // SAFETY: `hwnd` is the live handle of the window borrowed by the
+    // caller; both calls only read window/process state and take no
+    // other pointers.
     unsafe {
         if GetMenu(hwnd).is_null() {
             (false, 0)
@@ -489,8 +508,13 @@ fn normal_outer_rect(
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
 
     let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    // SAFETY: `WINDOWPLACEMENT` is a plain C struct where zero is a
+    // valid bit pattern; `length` is set before the API call.
     let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
     placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    // SAFETY: `hwnd` is the live handle of the window borrowed by the
+    // caller; `placement` is a valid initialized out-pointer of the
+    // right type and is only read after the call succeeds.
     if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
         return None;
     }
@@ -547,6 +571,9 @@ fn creation_frame(window: &dioxus::desktop::tao::window::Window) -> Option<(u32,
         right: 0,
         bottom: 0,
     };
+    // SAFETY: `hwnd` is the live handle of the window borrowed by the
+    // caller; `rect` is a valid in/out RECT, and the two style queries
+    // only read window state.
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;

@@ -208,18 +208,25 @@ impl App {
         // Fork hardening (Task 7): the call is wrapped in
         // `catch_unwind` so a panicking handler cannot unwind through
         // the event loop (leaving the window half-closed and the
-        // handler lost); the handler is restored on every path
-        // (success / veto / panic) and a panic is treated as a veto
-        // (`false`, the window stays open and usable).
+        // handler lost); a panic is treated as a veto (`false`, the
+        // window stays open and usable). A normal return (proceed or
+        // veto) restores the handler unless it was replaced meanwhile.
+        // A panicking handler is NOT restored: putting a
+        // deterministically panicking handler back would veto every
+        // later close attempt and make the window impossible to
+        // close.
         let mut taken_handler = window.desktop_context.on_close.borrow_mut().take();
         if let Some(handler) = taken_handler.as_mut() {
-            let proceed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler()))
-                .unwrap_or(false);
-            let mut slot = window.desktop_context.on_close.borrow_mut();
-            if slot.is_none() {
-                *slot = taken_handler;
+            let run_result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler())).ok();
+            let decision = close_veto_decision(run_result);
+            if decision.restore {
+                let mut slot = window.desktop_context.on_close.borrow_mut();
+                if slot.is_none() {
+                    *slot = taken_handler;
+                }
             }
-            if !proceed {
+            if !decision.proceed {
                 return;
             }
         }
@@ -671,4 +678,68 @@ struct PreservedWindowState {
 fn restore_file() -> std::path::PathBuf {
     let dir = dioxus_cli_config::session_cache_dir().unwrap_or_else(std::env::temp_dir);
     dir.join("window-state.json")
+}
+
+/// Outcome of one close-veto handler call, split into the two
+/// decisions the caller makes: whether the close proceeds and
+/// whether the handler goes back into its slot.
+#[derive(Debug, PartialEq, Eq)]
+struct CloseVetoDecision {
+    proceed: bool,
+    restore: bool,
+}
+
+/// `run_result` is `None` when the handler panicked (the
+/// `catch_unwind` error), `Some(value)` when it returned `value`.
+///
+/// A panicking handler is treated as a veto but is not restored: a
+/// deterministic panic would otherwise veto every future close and
+/// make the window impossible to close.
+fn close_veto_decision(run_result: Option<bool>) -> CloseVetoDecision {
+    match run_result {
+        Some(proceed) => CloseVetoDecision {
+            proceed,
+            restore: true,
+        },
+        None => CloseVetoDecision {
+            proceed: false,
+            restore: false,
+        },
+    }
+}
+
+#[cfg(test)]
+mod close_veto_tests {
+    use super::*;
+
+    #[test]
+    fn returning_handler_is_restored_and_its_answer_kept() {
+        assert_eq!(
+            close_veto_decision(Some(true)),
+            CloseVetoDecision {
+                proceed: true,
+                restore: true
+            }
+        );
+        assert_eq!(
+            close_veto_decision(Some(false)),
+            CloseVetoDecision {
+                proceed: false,
+                restore: true
+            }
+        );
+    }
+
+    #[test]
+    fn panicking_handler_vetoes_once_and_is_dropped() {
+        // Veto this attempt, but do not restore: the next close
+        // attempt must proceed instead of panicking forever.
+        assert_eq!(
+            close_veto_decision(None),
+            CloseVetoDecision {
+                proceed: false,
+                restore: false
+            }
+        );
+    }
 }

@@ -143,6 +143,9 @@ fn main() {
         use windows_sys::Win32::UI::HiDpi::{
             SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         };
+        // SAFETY: no pointers; the context is a static handle value and
+        // the call only sets process-wide DPI awareness. Failure (for
+        // example the context is already set) is ignored on purpose.
         let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     }
 
