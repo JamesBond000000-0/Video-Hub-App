@@ -315,6 +315,7 @@ fn handle_event(
     mut face_download: Signal<Value>,
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
+    mut semantic_progress: Signal<Option<crate::home::SemanticProgress>>,
     mut transcript_version: Signal<u64>,
     mut transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
     mut transcript_tokens: Signal<Vec<String>>,
@@ -579,6 +580,8 @@ fn handle_event(
             // the worker stops on the generation change, and its
             // progress row must not survive the switch.
             transcription_progress.set(None);
+            // Same for a semantic index run.
+            semantic_progress.set(None);
             // Folder navigation path is hub-scoped too (Slice 8):
             // a stale prefix from the previous hub would filter the
             // new grid to an empty folder view. Cleared here on
@@ -778,6 +781,48 @@ fn handle_event(
             transcription_progress.set(crate::home::transcription_event_applied(
                 &progress,
                 &crate::home::TranscriptionEvent::Error { hash },
+            ));
+        }
+        // args: [done, total, fileName]; the item at `done` is starting.
+        CoreEvent::SemanticProgress => {
+            let progress = semantic_progress.read().clone();
+            semantic_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::Started {
+                    done: arg_u64(&args, 0),
+                    total: arg_u64(&args, 1),
+                    file_name: arg_text(&args, 2),
+                },
+            ));
+        }
+        // args: [hash]; one thumbnail's embedding was saved.
+        CoreEvent::SemanticDone => {
+            let progress = semantic_progress.read().clone();
+            let next = crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::ItemDone,
+            );
+            if next.is_none() && progress.is_some() {
+                status_note.set("セマンティック検索のインデックス作成が完了しました".to_string());
+            }
+            semantic_progress.set(next);
+        }
+        // args: [hash, message]; the queue continues with the next
+        // item, so only the row/status are updated. An empty hash is a
+        // run-level abort (cancel or hub switch): no item owns it, so
+        // the progress row is cleared instead of stepped.
+        CoreEvent::SemanticError => {
+            let hash = arg_text(&args, 0);
+            let message = arg_text(&args, 1);
+            if hash.is_empty() {
+                status_note.set(message);
+            } else {
+                status_note.set(format!("セマンティック検索に失敗しました ({hash}): {message}"));
+            }
+            let progress = semantic_progress.read().clone();
+            semantic_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::Error { hash },
             ));
         }
         // Core notifies a completed scan (face_infer worker) with no
@@ -1768,6 +1813,9 @@ pub fn App() -> Element {
     // transcript, and the speech-model download payload (routed from
     // `face-download-progress` events whose pack is "asr").
     let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
+    // Semantic index progress row (None = no run); the worker lives in
+    // core and the UI that starts it arrives in the next slice.
+    let semantic_progress = use_signal(|| None::<crate::home::SemanticProgress>);
     // Engine-cache lifecycle while the first-run speech model load
     // runs on a background thread; `Loading` turns a second click into
     // a note instead of a parallel load.
@@ -1905,6 +1953,7 @@ pub fn App() -> Element {
                         face_download,
                         face_index_version,
                         transcription_progress,
+                        semantic_progress,
                         transcript_version,
                         transcript_index,
                         transcript_tokens,
@@ -3063,6 +3112,7 @@ pub fn App() -> Element {
     };
     let importing_now = *importing.read();
     let transcription_progress_now = transcription_progress.read().clone();
+    let semantic_progress_now = semantic_progress.read().clone();
     let settings_now = settings.read().clone();
     // Shell theme from buttonSettings.darkMode.toggled: flips the
     // whole window immediately when the settings toggle saves.
@@ -3810,6 +3860,11 @@ pub fn App() -> Element {
                         onclick: move |_| on_transcribe_cancel.call(()),
                         "文字起こしをキャンセル"
                     }
+                }
+            }
+            if let Some(progress) = semantic_progress_now.clone() {
+                div { class: "toolbar-row",
+                    p { class: "meta", "{crate::home::semantic_progress_text(&progress)}" }
                 }
             }
             if let Some(err) = error_now.as_ref() {

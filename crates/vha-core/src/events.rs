@@ -53,6 +53,13 @@ pub enum CoreEvent {
   TranscriptionDone,
   /// `[hash, message]` one queued video failed transcribing.
   TranscriptionError,
+  /// `[done, total, fileName]` semantic index queue progress.
+  SemanticProgress,
+  /// `[hash]` one thumbnail's embedding was saved.
+  SemanticDone,
+  /// `[hash, message]` one item failed indexing, or the run aborted
+  /// (empty hash on cancel or hub switch).
+  SemanticError,
   /// `[path]` the media scan is watching this directory.
   StartedWatchingThisDir,
   /// `[path]` the media scan found all files in this directory.
@@ -90,6 +97,9 @@ impl CoreEvent {
       CoreEvent::TranscriptionProgress => "transcription-progress",
       CoreEvent::TranscriptionDone => "transcription-done",
       CoreEvent::TranscriptionError => "transcription-error",
+      CoreEvent::SemanticProgress => "semantic-progress",
+      CoreEvent::SemanticDone => "semantic-done",
+      CoreEvent::SemanticError => "semantic-error",
       CoreEvent::StartedWatchingThisDir => "started-watching-this-dir",
       CoreEvent::AllFilesFoundInDir => "all-files-found-in-dir",
       CoreEvent::NewVideoMeta => "new-video-meta",
@@ -123,6 +133,9 @@ impl CoreEvent {
       "transcription-progress" => Some(CoreEvent::TranscriptionProgress),
       "transcription-done" => Some(CoreEvent::TranscriptionDone),
       "transcription-error" => Some(CoreEvent::TranscriptionError),
+      "semantic-progress" => Some(CoreEvent::SemanticProgress),
+      "semantic-done" => Some(CoreEvent::SemanticDone),
+      "semantic-error" => Some(CoreEvent::SemanticError),
       "started-watching-this-dir" => Some(CoreEvent::StartedWatchingThisDir),
       "all-files-found-in-dir" => Some(CoreEvent::AllFilesFoundInDir),
       "new-video-meta" => Some(CoreEvent::NewVideoMeta),
@@ -139,7 +152,7 @@ mod tests {
 
   /// Every variant, written out in full so a new variant must be added
   /// here and round-trip through its wire name.
-  const ALL: [CoreEvent; 26] = [
+  const ALL: [CoreEvent; 29] = [
     CoreEvent::ShowMsgDialog,
     CoreEvent::ImportProgressUpdate,
     CoreEvent::OpenHubFileFromOs,
@@ -161,6 +174,9 @@ mod tests {
     CoreEvent::TranscriptionProgress,
     CoreEvent::TranscriptionDone,
     CoreEvent::TranscriptionError,
+    CoreEvent::SemanticProgress,
+    CoreEvent::SemanticDone,
+    CoreEvent::SemanticError,
     CoreEvent::StartedWatchingThisDir,
     CoreEvent::AllFilesFoundInDir,
     CoreEvent::NewVideoMeta,

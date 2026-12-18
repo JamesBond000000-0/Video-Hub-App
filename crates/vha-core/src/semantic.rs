@@ -17,14 +17,17 @@ use std::{
   fs,
   io::ErrorKind,
   path::{Path, PathBuf},
-  sync::{Mutex, MutexGuard},
+  sync::{Arc, Mutex, MutexGuard},
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 use ort::{session::Session, value::Tensor};
 use serde_json::{Map, Value, json};
 use tokenizers::Tokenizer;
 
+use crate::EventSink;
 use crate::face_infer::OrtSessionFactory;
+use crate::state::VhaState;
 use crate::transcript::safe_hash;
 
 /// One stored embedding for a media file.
@@ -560,6 +563,132 @@ impl SemanticEngine {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Index worker
+// ---------------------------------------------------------------------------
+
+/// Model name recorded in every embedding sidecar saved by the worker.
+pub const EMBEDDING_MODEL_NAME: &str = "embeddinggemma-2";
+
+fn unix_now() -> u64 {
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .map(|elapsed| elapsed.as_secs())
+    .unwrap_or(0)
+}
+
+/// The item loop of an index run, separated from the thread and the engine
+/// so it can be tested with a fake embedder: `embed` turns one thumbnail's
+/// JPEG bytes into a vector. Emits `semantic-progress` before each item,
+/// `semantic-done` after its sidecar is saved, and `semantic-error` when it
+/// fails (the queue continues). When `generation` is stale (cancel or hub
+/// switch) the run stops at the next item boundary with an abort event.
+fn run_index_job(
+  state: &VhaState,
+  sink: &dyn EventSink,
+  asset_dir: &Path,
+  items: Vec<(String, PathBuf)>,
+  generation: u64,
+  embed: &mut dyn FnMut(&[u8]) -> Result<Vec<f32>, String>,
+) {
+  let total = items.len();
+  for (done, (hash, thumbnail)) in items.into_iter().enumerate() {
+    if !state.background_work_is_current(generation) {
+      eprintln!("semantic indexing cancelled (background generation changed)");
+      // A terminal event: the progress row belongs to this run, and
+      // nothing else would clear it when the run stops early. The empty
+      // hash marks a run-level abort (no single item failed).
+      sink.emit(
+        "semantic-error",
+        vec![
+          Value::String(String::new()),
+          Value::String("セマンティック検索のインデックス作成を中止しました".to_string()),
+        ],
+      );
+      return;
+    }
+    let file_name = thumbnail
+      .file_name()
+      .map(|name| name.to_string_lossy().into_owned())
+      .unwrap_or_default();
+    sink.emit(
+      "semantic-progress",
+      vec![
+        Value::from(done as u64),
+        Value::from(total as u64),
+        Value::String(file_name),
+      ],
+    );
+    let result = fs::read(&thumbnail)
+      .map_err(|error| {
+        format!(
+          "サムネイルを読み込めません {}: {error}",
+          thumbnail.display()
+        )
+      })
+      .and_then(|jpeg| embed(&jpeg))
+      .and_then(|vector| {
+        let entry = SemanticEntry {
+          model: EMBEDDING_MODEL_NAME.to_string(),
+          dim: vector.len(),
+          vector,
+          created_at: unix_now(),
+        };
+        save_entry(asset_dir, &hash, &entry)
+      });
+    match result {
+      Ok(()) => sink.emit("semantic-done", vec![Value::String(hash)]),
+      Err(error) => {
+        eprintln!("semantic indexing failed for {hash}: {error}");
+        sink.emit(
+          "semantic-error",
+          vec![Value::String(hash), Value::String(error)],
+        );
+      }
+    }
+  }
+}
+
+/// Run the queue `(hash, thumbnail full path)` on a worker thread, one
+/// thumbnail at a time, saving each embedding and emitting:
+///
+/// - `semantic-progress [done, total, fileName]` before each item,
+/// - `semantic-done [hash]` after it is saved,
+/// - `semantic-error [hash, message]` when it fails (the queue continues
+///   with the next item).
+///
+/// The job stops between items when the background generation changes.
+pub fn start_semantic_index_job(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  engine: &Arc<Mutex<SemanticEngine>>,
+  asset_dir: PathBuf,
+  items: Vec<(String, PathBuf)>,
+) -> Result<(), String> {
+  let generation = state.background_generation();
+  let state = Arc::clone(state);
+  let sink = Arc::clone(sink);
+  let engine = Arc::clone(engine);
+  std::thread::spawn(move || {
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
+    let mut embed = |jpeg: &[u8]| -> Result<Vec<f32>, String> {
+      let engine = engine
+        .lock()
+        .map_err(|_| "セマンティック検索エンジンの状態が不正です".to_string())?;
+      engine.embed_thumbnail(jpeg)
+    };
+    run_index_job(
+      &state,
+      sink.as_ref(),
+      &asset_dir,
+      items,
+      generation,
+      &mut embed,
+    );
+  });
+  Ok(())
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -873,6 +1002,120 @@ mod tests {
     for name in SEMANTIC_MODEL_FILES_REQUIRED {
       assert!(error.contains(name), "{error} should name {name}");
     }
+    fs::remove_dir_all(&dir).expect("cleanup");
+  }
+
+  // -- index worker ---------------------------------------------------------
+
+  #[derive(Default)]
+  struct RecordingSink {
+    events: Mutex<Vec<(String, Vec<Value>)>>,
+  }
+
+  impl crate::EventSink for RecordingSink {
+    fn emit(&self, channel: &str, args: Vec<Value>) {
+      self
+        .events
+        .lock()
+        .expect("recorded events")
+        .push((channel.to_string(), args));
+    }
+  }
+
+  fn event_names(sink: &RecordingSink) -> Vec<String> {
+    sink
+      .events
+      .lock()
+      .expect("events")
+      .iter()
+      .map(|(channel, _)| channel.clone())
+      .collect()
+  }
+
+  #[test]
+  fn index_job_saves_sidecars_and_reports_progress_done_and_errors() {
+    let dir = temp_dir("index-job");
+    let thumbnail = dir.join("thumb.jpg");
+    fs::write(&thumbnail, b"jpeg").expect("write thumbnail");
+    let state = VhaState::new().expect("state");
+    let sink = RecordingSink::default();
+    let items = vec![
+      ("good".to_string(), thumbnail),
+      ("missing".to_string(), dir.join("missing.jpg")),
+    ];
+    let generation = state.background_generation();
+    let mut embed = |jpeg: &[u8]| {
+      assert_eq!(jpeg, b"jpeg");
+      Ok(vec![0.5, 0.25])
+    };
+    run_index_job(&state, &sink, &dir, items, generation, &mut embed);
+
+    assert_eq!(
+      event_names(&sink),
+      vec![
+        "semantic-progress",
+        "semantic-done",
+        "semantic-progress",
+        "semantic-error",
+      ]
+    );
+    let events = sink.events.lock().expect("events");
+    assert_eq!(
+      events[0].1,
+      vec![
+        Value::from(0u64),
+        Value::from(2u64),
+        Value::String("thumb.jpg".into())
+      ]
+    );
+    assert_eq!(events[1].1, vec![Value::String("good".into())]);
+    assert_eq!(events[2].1[0], Value::from(1u64));
+    assert_eq!(events[2].1[1], Value::from(2u64));
+    assert_eq!(events[3].1[0], Value::String("missing".into()));
+    assert!(
+      events[3].1[1]
+        .as_str()
+        .is_some_and(|message| message.contains("missing.jpg"))
+    );
+    drop(events);
+
+    let entry = load_entry(&dir, "good").expect("load").expect("saved");
+    assert_eq!(entry.model, EMBEDDING_MODEL_NAME);
+    assert_eq!(entry.dim, 2);
+    assert_eq!(entry.vector, vec![0.5, 0.25]);
+    assert!(entry.created_at > 0);
+    assert!(load_entry(&dir, "missing").expect("load").is_none());
+    fs::remove_dir_all(&dir).expect("cleanup");
+  }
+
+  #[test]
+  fn index_job_aborts_with_empty_hash_when_generation_changed() {
+    let dir = temp_dir("index-job-cancel");
+    let state = VhaState::new().expect("state");
+    let sink = RecordingSink::default();
+    let generation = state.background_generation();
+    state.cancel_background_work();
+    let mut embed = |_: &[u8]| -> Result<Vec<f32>, String> {
+      panic!("no thumbnail may be embedded after a cancel");
+    };
+    run_index_job(
+      &state,
+      &sink,
+      &dir,
+      vec![("a".to_string(), dir.join("thumb.jpg"))],
+      generation,
+      &mut embed,
+    );
+    let events = sink.events.lock().expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "semantic-error");
+    assert_eq!(events[0].1[0], Value::String(String::new()));
+    assert!(
+      events[0].1[1]
+        .as_str()
+        .is_some_and(|message| !message.is_empty())
+    );
+    assert!(!semantic_dir(&dir).exists(), "nothing may be saved");
     fs::remove_dir_all(&dir).expect("cleanup");
   }
 
