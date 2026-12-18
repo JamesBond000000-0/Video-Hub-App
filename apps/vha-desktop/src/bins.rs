@@ -49,15 +49,6 @@ pub fn bins_path(settings_dir: &Path) -> PathBuf {
     settings_dir.join("bins.json")
 }
 
-/// Append `suffix` to the full file name (`bins.json` + `.bak` ->
-/// `bins.json.bak`), unlike `with_extension` which would drop the
-/// existing extension.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
 /// Read `bins.json`: a missing file is the empty default, an
 /// unreadable or malformed file is an error (the caller must block
 /// saving so a malformed file is never overwritten).
@@ -75,30 +66,7 @@ pub fn load_bins(path: &Path) -> Result<BinsFile, String> {
 /// previous file to `<name>.bak` (when it exists), then rename the temp
 /// file over the destination.
 pub fn save_bins(path: &Path, data: &BinsFile) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(data)
-        .map_err(|error| format!("bins.json を保存できませんでした: {error}"))?;
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("bins.json を保存できませんでした: {error}"))?;
-
-    let temp = with_suffix(path, ".tmp");
-    let backup = with_suffix(path, ".bak");
-    fs::write(&temp, &bytes)
-        .map_err(|error| format!("bins.json を保存できませんでした: {error}"))?;
-    if path.exists() {
-        if let Err(error) = fs::copy(path, &backup) {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("bins.json を保存できませんでした: {error}"));
-        }
-    }
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("bins.json を保存できませんでした: {error}"));
-    }
-    Ok(())
+    crate::json_store::save_json_store(path, data, "bins.json")
 }
 
 /// Indices of the bins whose parent is `parent`, in saved order. A

@@ -240,13 +240,32 @@ fn insert_temporary_fields(final_object: &mut Value) -> Result<(), String> {
   Ok(())
 }
 
+/// Windows device names are reserved whatever the extension, so
+/// `CON.txt` is as unusable as `CON`; only the stem before the first
+/// dot counts, case-insensitively.
+fn is_windows_reserved_name(hub_name: &str) -> bool {
+  let stem = hub_name.split('.').next().unwrap_or(hub_name);
+  let stem = stem.to_ascii_uppercase();
+  matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+    || (stem.len() == 4
+      && (stem.starts_with("COM") || stem.starts_with("LPT"))
+      && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 pub fn validate_hub_name(hub_name: &str) -> Result<(), String> {
+  // The hub asset folder is `vha-<hubName>` on every platform, so a
+  // name Windows cannot store (reserved device name, forbidden
+  // character, control character, trailing dot/space) is rejected
+  // everywhere instead of failing only on Windows.
   if hub_name.is_empty()
     || hub_name == "."
     || hub_name == ".."
-    || hub_name.contains('/')
-    || hub_name.contains('\\')
-    || hub_name.contains('\0')
+    || hub_name.ends_with('.')
+    || hub_name.ends_with(' ')
+    || hub_name
+      .chars()
+      .any(|c| c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+    || is_windows_reserved_name(hub_name)
   {
     Err("Hub has an invalid hubName".to_string())
   } else {
@@ -454,6 +473,55 @@ pub fn connected_sources(final_object: &Value) -> Vec<(u64, String)> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn validate_hub_name_rejects_windows_reserved_names_and_characters() {
+    for valid in [
+      "demo",
+      "旅行 2024",
+      "my.hub",
+      "console",
+      "CONSOLE",
+      "com10",
+      "lpt0",
+      "a.b.c",
+    ] {
+      assert!(validate_hub_name(valid).is_ok(), "{valid:?} should be valid");
+    }
+    for invalid in [
+      "",
+      ".",
+      "..",
+      "a/b",
+      "a\\b",
+      "CON",
+      "con",
+      "Con.txt",
+      "PRN",
+      "aux.json",
+      "NUL",
+      "COM1",
+      "com9.old",
+      "LPT9",
+      "a<b",
+      "a>b",
+      "a:b",
+      "a\"b",
+      "a|b",
+      "a?b",
+      "a*b",
+      "trailing.",
+      "trailing ",
+      "tab\tname",
+      "zero\u{0}name",
+      "ctl\u{1f}",
+    ] {
+      assert!(
+        validate_hub_name(invalid).is_err(),
+        "{invalid:?} should be rejected"
+      );
+    }
+  }
 
   #[test]
   fn upgrades_old_hubs_and_adds_display_fields() {

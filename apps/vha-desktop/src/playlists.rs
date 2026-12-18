@@ -68,13 +68,10 @@ pub fn playlists_path(settings_dir: &Path) -> PathBuf {
     settings_dir.join("playlists.json")
 }
 
-/// Append `suffix` to the full file name (`playlists.json` +
-/// `.bak` -> `playlists.json.bak`), unlike `with_extension` which would
-/// drop the existing extension.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
+/// Save `playlists.json` atomically (pretty JSON, `.bak` of the
+/// previous file, `.tmp` renamed over the destination).
+pub fn save_playlists(path: &Path, data: &PlaylistsFile) -> Result<(), String> {
+    crate::json_store::save_json_store(path, data, "playlists.json")
 }
 
 /// Case-insensitive path comparison (item identity; Windows paths are
@@ -94,36 +91,6 @@ pub fn load_playlists(path: &Path) -> Result<PlaylistsFile, String> {
         .map_err(|error| format!("playlists.json を読み込めませんでした: {error}"))?;
     serde_json::from_str(&text)
         .map_err(|error| format!("playlists.json を読み込めませんでした: {error}"))
-}
-
-/// Save `playlists.json` atomically: serialize, write `<name>.tmp`, copy
-/// the previous file to `<name>.bak` (when it exists), then rename the
-/// temp file over the destination.
-pub fn save_playlists(path: &Path, data: &PlaylistsFile) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(data)
-        .map_err(|error| format!("playlists.json を保存できませんでした: {error}"))?;
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("playlists.json を保存できませんでした: {error}"))?;
-
-    let temp = with_suffix(path, ".tmp");
-    let backup = with_suffix(path, ".bak");
-    fs::write(&temp, &bytes)
-        .map_err(|error| format!("playlists.json を保存できませんでした: {error}"))?;
-    if path.exists() {
-        if let Err(error) = fs::copy(path, &backup) {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("playlists.json を保存できませんでした: {error}"));
-        }
-    }
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("playlists.json を保存できませんでした: {error}"));
-    }
-    Ok(())
 }
 
 /// Append `item` to the playlist `playlist_id` unless an item with the

@@ -72,9 +72,11 @@ pub(crate) fn edl_contents(title: &str, items: &[PlaylistItem]) -> String {
         let source_out = timecode_from_frames(frames, FPS);
         let record_in = timecode_from_frames(record, FPS);
         let record_out = timecode_from_frames(record + frames, FPS);
+        // CMX3600 event numbers are three digits: wrap after 999 so a
+        // long playlist stays parseable instead of emitting "1000".
+        let event_number = index % 999 + 1;
         out.push_str(&format!(
-            "{:03}  AX       V     C        {source_in} {source_out} {record_in} {record_out}\r\n",
-            index + 1
+            "{event_number:03}  AX       V     C        {source_in} {source_out} {record_in} {record_out}\r\n"
         ));
         out.push_str(&format!("* FROM CLIP NAME: {}\r\n", item.file_name));
         record += frames;
@@ -218,6 +220,24 @@ mod tests {
         assert!(edl.contains(
             "002  AX       V     C        00:00:00:00 00:00:00:00 01:00:05:00 01:00:05:00"
         ));
+    }
+
+    #[test]
+    fn edl_event_numbers_stay_three_digits_past_999() {
+        let items: Vec<PlaylistItem> = (0..1000)
+            .map(|n| item(&format!("{n}.mp4"), "C:\\v\\x.mp4", Some(1.0)))
+            .collect();
+        let edl = edl_contents("Long", &items);
+        let event_lines: Vec<&str> = edl
+            .lines()
+            .filter(|line| line.contains("  AX       V     C"))
+            .collect();
+        assert_eq!(event_lines.len(), 1000);
+        assert!(event_lines[0].starts_with("001  "));
+        assert!(event_lines[998].starts_with("999  "));
+        // Event 1000 wraps back to 001 instead of a four-digit field.
+        assert!(event_lines[999].starts_with("001  "));
+        assert!(!edl.contains("1000  AX"));
     }
 
     #[test]

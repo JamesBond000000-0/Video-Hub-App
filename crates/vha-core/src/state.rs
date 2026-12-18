@@ -264,6 +264,12 @@ impl VhaState {
     self.model_download_running.store(false, Ordering::Relaxed);
   }
 
+  /// Whether a model download currently holds the single-flight slot
+  /// (`begin_model_download` would return None).
+  pub fn model_download_in_progress(&self) -> bool {
+    self.model_download_running.load(Ordering::Relaxed)
+  }
+
   /// The lock serializing all face-store writes (see the field doc).
   /// Clone it into worker threads and lock it there.
   pub fn face_work_lock(&self) -> Arc<Mutex<()>> {
@@ -574,6 +580,22 @@ impl VhaState {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn model_download_slot_reports_and_excludes_a_second_begin() {
+    let state = VhaState::new().expect("state");
+    assert!(!state.model_download_in_progress());
+    let cancel = state.begin_model_download().expect("first begin");
+    assert!(state.model_download_in_progress());
+    assert!(
+      state.begin_model_download().is_none(),
+      "a second begin must be refused while one runs"
+    );
+    state.finish_model_download();
+    assert!(!state.model_download_in_progress());
+    assert!(state.begin_model_download().is_some());
+    drop(cancel);
+  }
 
   #[test]
   fn face_work_lock_excludes_concurrent_holders() {

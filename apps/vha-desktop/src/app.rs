@@ -315,7 +315,7 @@ fn handle_event(
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
     mut transcript_version: Signal<u64>,
-    mut transcript_index: Signal<std::collections::HashMap<String, String>>,
+    mut transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
     mut transcript_tokens: Signal<Vec<String>>,
     mut asr_download: Signal<Value>,
     mut photo_viewer_open: Signal<Option<usize>>,
@@ -412,12 +412,13 @@ fn handle_event(
                 Some(hub) => connected_source_set(hub),
                 None => std::collections::HashSet::new(),
             };
-            // Transcript search index for the incoming hub, computed
-            // before the hub value moves into its Signal. `None` means
-            // no hub object at all (empty index).
-            let transcript_index_result = hub_value
+            // Transcript search index for the incoming hub, built off
+            // the UI thread (reading every sidecar can be slow on a big
+            // hub) from owned copies taken before the hub value moves
+            // into its Signal. `None` means no hub object at all.
+            let transcript_index_build = hub_value
                 .as_ref()
-                .map(|hub| crate::home::transcript_index_for(&path, hub));
+                .map(|hub| (path.clone(), hub.clone()));
             hub_object.set(hub_value);
             if !path.is_empty() {
                 hub_path.set(path.clone());
@@ -488,19 +489,40 @@ fn handle_event(
             file_exclusion.set(Vec::new());
             notes_tokens.set(Vec::new());
             // Transcript state is hub-scoped too: the filter tokens clear
-            // and the search index rebuilds from the new hub's sidecars.
-            // A failed index load leaves an empty index and says so in the
-            // status note (replacing the "hub opened" line on purpose).
+            // and the search index rebuilds from the new hub's sidecars on
+            // a background thread. A failed index load leaves an empty
+            // index and says so in the status note (replacing the "hub
+            // opened" line on purpose); a build whose hub was replaced
+            // meanwhile is dropped by the path check.
             transcript_tokens.set(Vec::new());
-            match transcript_index_result {
-                Some(Ok(index)) => transcript_index.set(index),
-                Some(Err(error)) => {
-                    transcript_index.set(std::collections::HashMap::new());
-                    status_note.set(format!(
-                        "文字起こしインデックスを読み込めませんでした: {error}"
-                    ));
+            match transcript_index_build {
+                Some((index_path, index_hub)) => {
+                    transcript_index.set(Arc::new(std::collections::HashMap::new()));
+                    let path_for_task = index_path.clone();
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::home::transcript_index_for(
+                            &index_path,
+                            &index_hub,
+                        ));
+                    });
+                    let mut index_signal = transcript_index;
+                    let mut status_signal = status_note;
+                    let hub_path_signal = hub_path;
+                    spawn(async move {
+                        let Ok(result) = rx.await else { return };
+                        if *hub_path_signal.read() != path_for_task {
+                            return;
+                        }
+                        match result {
+                            Ok(index) => index_signal.set(Arc::new(index)),
+                            Err(error) => status_signal.set(format!(
+                                "文字起こしインデックスを読み込めませんでした: {error}"
+                            )),
+                        }
+                    });
                 }
-                None => transcript_index.set(std::collections::HashMap::new()),
+                None => transcript_index.set(Arc::new(std::collections::HashMap::new())),
             }
             duration_range.set(new_ranges[0]);
             size_range.set(new_ranges[1]);
@@ -679,7 +701,12 @@ fn handle_event(
                 if let Some(hub) = hub_now {
                     let hub_path_now = hub_path.read().clone();
                     let mut index = transcript_index.write();
-                    crate::home::refresh_transcript_index(&mut index, &hub_path_now, &hub, &hash);
+                    crate::home::refresh_transcript_index(
+                        Arc::make_mut(&mut index),
+                        &hub_path_now,
+                        &hub,
+                        &hash,
+                    );
                 }
             }
             let progress = transcription_progress.read().clone();
@@ -1661,7 +1688,10 @@ pub fn App() -> Element {
     // hash -> lowercased full text for the open hub (rebuilt on hub open,
     // refreshed per finished transcription), and the token set backs the
     // Home transcript filter row (hub-scoped like the other token sets).
-    let transcript_index = use_signal(std::collections::HashMap::<String, String>::new);
+    // The map sits behind an Arc so handing it to the Home view clones a
+    // pointer instead of every transcript.
+    let transcript_index =
+        use_signal(|| Arc::new(std::collections::HashMap::<String, String>::new()));
     let transcript_tokens = use_signal(Vec::<String>::new);
     let asr_download = use_signal(|| Value::Null);
     // Lazily loaded ASR engine shared by every transcription run:

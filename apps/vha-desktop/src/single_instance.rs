@@ -165,7 +165,7 @@ pub(crate) fn decode_forward_payload(payload: &[u8]) -> Option<String> {
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_PIPE_CONNECTED, GENERIC_WRITE, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 };
 #[cfg(windows)]
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -213,12 +213,35 @@ pub(crate) fn try_acquire_single_instance() -> SingleInstance {
     SingleInstance::Primary(SingleInstanceGuard { handle: 0 })
 }
 
+/// Win32 `ERROR_MORE_DATA` code (mirrors the windows-sys constant; kept
+/// local so the pure read-loop decision needs no Win32 types).
+const ERROR_MORE_DATA_CODE: u32 = 234;
+/// Upper bound on one forwarded payload: a `.vha2` path is far below
+/// it; the cap only bounds a misbehaving local client.
+const MAX_PIPE_PAYLOAD: usize = 8192;
+
+/// Whether one `ReadFile` result leaves more of the message to read.
+/// A message-mode pipe whose message is larger than the buffer returns
+/// FALSE with `ERROR_MORE_DATA` plus the bytes read so far: that is not
+/// an error and must keep looping. EOF (0 bytes), the `\n` terminator
+/// and the size cap stop the read.
+fn pipe_read_continues(
+    ok: bool,
+    last_error: u32,
+    bytes_read: u32,
+    payload_len: usize,
+    has_newline: bool,
+) -> bool {
+    let more_data = !ok && last_error == ERROR_MORE_DATA_CODE;
+    (ok || more_data) && bytes_read > 0 && !has_newline && payload_len < MAX_PIPE_PAYLOAD
+}
+
 /// Read one forwarded payload from a connected pipe instance: until
-/// the `\n` terminator, EOF, or a sane size cap (a `.vha2` path is
-/// far below it; the cap only bounds a misbehaving local client).
+/// the `\n` terminator, EOF, or the size cap. The pipe is in message
+/// mode, so a message larger than `buffer` is read in several calls
+/// (see [`pipe_read_continues`]).
 #[cfg(windows)]
 fn read_pipe_payload(server: HANDLE) -> Vec<u8> {
-    const MAX_PAYLOAD: usize = 8192;
     let mut payload = Vec::new();
     let mut buffer = [0u8; 1024];
     loop {
@@ -232,10 +255,17 @@ fn read_pipe_payload(server: HANDLE) -> Vec<u8> {
                 std::ptr::null_mut(),
             )
         };
+        let last_error = if ok == 0 { unsafe { GetLastError() } } else { 0 };
         if bytes_read > 0 {
             payload.extend_from_slice(&buffer[..bytes_read as usize]);
         }
-        if ok == 0 || bytes_read == 0 || payload.contains(&b'\n') || payload.len() >= MAX_PAYLOAD {
+        if !pipe_read_continues(
+            ok != 0,
+            last_error,
+            bytes_read,
+            payload.len(),
+            payload.contains(&b'\n'),
+        ) {
             break;
         }
     }
@@ -431,6 +461,33 @@ mod tests {
     #[test]
     fn decode_rejects_non_utf8() {
         assert_eq!(decode_forward_payload(&[0xff, 0xfe, b'\n']), None);
+    }
+
+    #[test]
+    fn pipe_reads_continue_past_error_more_data() {
+        // A normal read with bytes and room keeps going.
+        assert!(pipe_read_continues(true, 0, 512, 512, false));
+        // A message larger than the buffer: FALSE / ERROR_MORE_DATA
+        // with the partial bytes is not an error.
+        assert!(pipe_read_continues(
+            false,
+            ERROR_MORE_DATA_CODE,
+            1024,
+            1024,
+            false
+        ));
+        // A real read error stops.
+        assert!(!pipe_read_continues(false, 109, 0, 0, false));
+        // EOF, the terminator and the size cap stop.
+        assert!(!pipe_read_continues(true, 0, 0, 0, false));
+        assert!(!pipe_read_continues(true, 0, 10, 10, true));
+        assert!(!pipe_read_continues(
+            true,
+            0,
+            10,
+            MAX_PIPE_PAYLOAD,
+            false
+        ));
     }
 
     #[test]

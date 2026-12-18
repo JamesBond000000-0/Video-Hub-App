@@ -62,10 +62,14 @@ pub(super) fn transcription_queue(
     };
     targets.sort_unstable();
     targets.dedup();
+    // Index the items once: the per-target lookup below must not scan
+    // the whole list for every target (O(n²) on a big hub).
+    let by_index: std::collections::HashMap<usize, &GridItem> =
+        items.iter().map(|item| (item.index, item)).collect();
     let mut seen_hashes = std::collections::HashSet::new();
     let mut queue = Vec::new();
     for index in targets {
-        let Some(item) = items.iter().find(|item| item.index == index) else {
+        let Some(item) = by_index.get(&index).copied() else {
             continue;
         };
         if item.is_photo || !seen_hashes.insert(item.hash.clone()) {

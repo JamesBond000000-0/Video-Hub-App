@@ -15,6 +15,7 @@ mod contact_sheet;
 mod duplicates;
 mod export;
 mod home;
+mod json_store;
 mod persons;
 mod photo_viewer;
 mod playlists;

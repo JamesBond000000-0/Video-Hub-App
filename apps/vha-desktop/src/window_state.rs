@@ -475,6 +475,54 @@ pub(crate) fn trace_builder_request(
     ));
 }
 
+/// The window's restored (normal-state) outer rect from
+/// `GetWindowPlacement`'s `rcNormalPosition`: while maximized the live
+/// outer rect is the maximized one, but a later launch must reopen at
+/// the pre-maximize geometry. `None` when the platform cannot report
+/// it (the live rect is then kept).
+#[cfg(windows)]
+fn normal_outer_rect(
+    window: &dioxus::desktop::tao::window::Window,
+) -> Option<(i32, i32, u32, u32)> {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+
+    let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+    placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+    if unsafe { GetWindowPlacement(hwnd, &mut placement) } == 0 {
+        return None;
+    }
+    let rect = placement.rcNormalPosition;
+    Some((
+        rect.left,
+        rect.top,
+        (rect.right - rect.left).max(0) as u32,
+        (rect.bottom - rect.top).max(0) as u32,
+    ))
+}
+
+#[cfg(not(windows))]
+fn normal_outer_rect(
+    _window: &dioxus::desktop::tao::window::Window,
+) -> Option<(i32, i32, u32, u32)> {
+    None
+}
+
+/// Outer rect to persist: the live one normally, the normal-state one
+/// while maximized (falling back to live when it cannot be read).
+fn saved_outer_rect(
+    maximized: bool,
+    live: (i32, i32, u32, u32),
+    normal: Option<(i32, i32, u32, u32)>,
+) -> (i32, i32, u32, u32) {
+    if maximized {
+        normal.unwrap_or(live)
+    } else {
+        live
+    }
+}
+
 /// Capture the current geometry from a tao window handle:
 /// outer position/size, inner size, scale factor, maximized
 /// state, and the menubar cost. The frame delta decomposes the
@@ -491,19 +539,35 @@ pub(crate) fn capture(window: &dioxus::desktop::tao::window::Window) -> Option<W
     let outer = window.outer_size();
     let (menu_present, menu_height) = menu_height_of(window);
     let menu_height = if menu_present { menu_height } else { 0 };
+    let maximized = window.is_maximized();
+    // While maximized the live rect is the maximized one; store the
+    // normal-state rect so the next launch restores the old geometry.
+    let (x, y, outer_width, outer_height) = saved_outer_rect(
+        maximized,
+        (position.x, position.y, outer.width, outer.height),
+        if maximized {
+            normal_outer_rect(window)
+        } else {
+            None
+        },
+    );
+    let frame_width = outer.width.saturating_sub(inner.width);
+    let frame_height = outer
+        .height
+        .saturating_sub(inner.height)
+        .saturating_sub(menu_height);
     Some(WindowStateData {
-        width: inner.width,
-        height: inner.height,
-        x: position.x,
-        y: position.y,
-        maximized: window.is_maximized(),
-        outer_width: outer.width,
-        outer_height: outer.height,
-        frame_width: outer.width.saturating_sub(inner.width),
-        frame_height: outer
-            .height
-            .saturating_sub(inner.height)
+        width: outer_width.saturating_sub(frame_width),
+        height: outer_height
+            .saturating_sub(frame_height)
             .saturating_sub(menu_height),
+        x,
+        y,
+        maximized,
+        outer_width,
+        outer_height,
+        frame_width,
+        frame_height,
         menu_height,
         scale_factor: window.scale_factor(),
     })
@@ -531,8 +595,8 @@ pub(crate) fn save_from_window(window: &dioxus::desktop::tao::window::Window) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        builder_inner_size, clamp_to_visible, load, save, MonitorRect, WindowStateData,
-        WINDOW_STATE_FILE,
+        builder_inner_size, clamp_to_visible, load, save, saved_outer_rect, MonitorRect,
+        WindowStateData, WINDOW_STATE_FILE,
     };
     use std::path::PathBuf;
 
@@ -789,6 +853,18 @@ mod tests {
         let monitors = [monitor(0, 0, 1920, 1080)];
         let clamped = clamp_to_visible(data, &monitors);
         assert_eq!((clamped.x, clamped.y), (0, 0));
+    }
+
+    #[test]
+    fn saved_outer_rect_uses_the_normal_rect_only_when_maximized() {
+        let live = (10, 20, 1920, 1080);
+        let normal = Some((100, 50, 800, 600));
+        // Restored windows save exactly what is on screen.
+        assert_eq!(saved_outer_rect(false, live, normal), live);
+        // Maximized windows save the pre-maximize rect.
+        assert_eq!(saved_outer_rect(true, live, normal), (100, 50, 800, 600));
+        // Without a normal rect the live one is the fallback.
+        assert_eq!(saved_outer_rect(true, live, None), live);
     }
 
     #[test]

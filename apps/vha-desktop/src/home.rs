@@ -37,7 +37,7 @@ use crate::contact_sheet::{
     SHEET_COLUMNS, SHEET_GAP, SHEET_TILE_H, SHEET_TILE_W, compose_sheet, load_thumbnail, save_sheet,
 };
 use crate::export::csv::{input_dir_paths, metadata_csv};
-use crate::export::nfo::{nfo_for_image, nfo_relative_path};
+use crate::export::nfo::{nfo_export_note, write_nfo_files};
 use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
@@ -1327,8 +1327,8 @@ pub fn HomeView(
     transcript_version: Signal<u64>,
     /// App-owned transcript search index (hash -> lowercased full
     /// text), rebuilt on hub open and refreshed per finished
-    /// transcription.
-    transcript_index: Signal<std::collections::HashMap<String, String>>,
+    /// transcription. Behind an Arc so passing it around is cheap.
+    transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
     /// App-owned transcript filter tokens (AND, whitespace-separated
     /// substrings).
     transcript_tokens: Signal<Vec<String>>,
@@ -1499,6 +1499,13 @@ pub fn HomeView(
                 // (the final await), so the channel stays open for
                 // every later resize push. The retry loop covers the
                 // eval running before the element exists.
+                //
+                // Dioxus cannot tell the JS side when the Rust `Eval`
+                // is dropped, so a remount's old observer would leak.
+                // Instead each eval takes a generation number, the
+                // previous generation's cleanup (observer + resize
+                // listener) runs before the new one attaches, and the
+                // generation flag stops stale pushes and retry timers.
                 let script = r#"
                     // Space below the scroller: bottom margin of the element
                     // itself plus padding/margin/border of every ancestor
@@ -1515,10 +1522,19 @@ pub fn HomeView(
                         }
                         return total;
                     };
+                    const generation = (window.__vhaGridViewportGeneration || 0) + 1;
+                    window.__vhaGridViewportGeneration = generation;
+                    const isCurrent = () => window.__vhaGridViewportGeneration === generation;
+                    if (window.__vhaGridViewportCleanup) {
+                        window.__vhaGridViewportCleanup();
+                        window.__vhaGridViewportCleanup = null;
+                    }
                     const attach = () => {
+                        if (!isCurrent()) { return; }
                         const el = document.getElementById('grid-scroller');
                         if (!el) { setTimeout(attach, 250); return; }
                         const push = () => {
+                            if (!isCurrent()) { return; }
                             const rect = el.getBoundingClientRect();
                             // Document-space top: the height must not grow
                             // when the page itself is scrolled.
@@ -1529,6 +1545,10 @@ pub fn HomeView(
                         const ro = new ResizeObserver(push);
                         ro.observe(el);
                         window.addEventListener('resize', push);
+                        window.__vhaGridViewportCleanup = () => {
+                            ro.disconnect();
+                            window.removeEventListener('resize', push);
+                        };
                         push();
                     };
                     attach();
@@ -1733,6 +1753,7 @@ pub fn HomeView(
     // rebuilt on hub open and refreshed per finished transcription;
     // reading it here keeps the grid subscribed to those refreshes.
     let transcript_tokens_now = transcript_tokens.read().clone();
+    // Arc clone: the index map itself is shared, not copied.
     let transcript_index_now = transcript_index.read().clone();
     filtered.retain(|item| {
         transcript_matches(
@@ -2648,49 +2669,14 @@ pub fn HomeView(
                                 .and_then(Value::as_array)
                                 .cloned()
                                 .unwrap_or_default();
-                            let mut written = 0usize;
-                            for image in &images {
-                                if image.get("deleted").and_then(Value::as_bool) == Some(true) {
-                                    continue;
+                            match write_nfo_files(&root, &images) {
+                                Ok((written, skipped)) => {
+                                    note.set(nfo_export_note(written, skipped))
                                 }
-                                let file_name = image
-                                    .get("fileName")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default();
-                                if file_name.is_empty() {
-                                    continue;
+                                Err(error) => {
+                                    note.set(format!("NFO の書き出しに失敗しました: {error}"))
                                 }
-                                let partial_path = image
-                                    .get("partialPath")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or_default();
-                                // Keep only normal components: a leading
-                                // separator or `..` in partialPath must not
-                                // escape the chosen folder.
-                                let relative: PathBuf = nfo_relative_path(partial_path, file_name)
-                                    .components()
-                                    .filter(|part| {
-                                        matches!(part, std::path::Component::Normal(_))
-                                    })
-                                    .collect();
-                                let target = root.join(relative);
-                                if let Some(parent) = target.parent() {
-                                    if let Err(error) = std::fs::create_dir_all(parent) {
-                                        note.set(format!(
-                                            "NFO の書き出しに失敗しました: {error}"
-                                        ));
-                                        return;
-                                    }
-                                }
-                                if let Err(error) =
-                                    std::fs::write(&target, nfo_for_image(image))
-                                {
-                                    note.set(format!("NFO の書き出しに失敗しました: {error}"));
-                                    return;
-                                }
-                                written += 1;
                             }
-                            note.set(format!("NFO を書き出しました: {written} 件"));
                         });
                     },
                     "NFO書き出し"

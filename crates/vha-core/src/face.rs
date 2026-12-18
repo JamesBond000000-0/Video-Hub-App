@@ -245,13 +245,15 @@ fn compute_stats(index: Option<&Value>) -> Value {
 /// format is unchanged.
 fn slim_index(index: &Value) -> Value {
   let mut videos_out = Map::new();
+  // One exclusion set for every video: it only depends on the index,
+  // not on the entry being slimmed.
+  let excluded = excluded_face_ids(index);
   if let Some(videos) = index.get("videos").and_then(Value::as_object) {
     for (hash, entry) in videos {
       // Group summaries in first-appearance order.
       let mut order: Vec<i64> = Vec::new();
       let mut groups: std::collections::HashMap<i64, (String, String, u64, Vec<f64>)> =
         std::collections::HashMap::new();
-      let excluded = excluded_face_ids(index);
       if let Some(faces) = entry.get("faces").and_then(Value::as_array) {
         for face in faces {
           if excluded.contains(face.get("faceId").and_then(Value::as_str).unwrap_or_default()) {

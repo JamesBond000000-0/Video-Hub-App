@@ -105,13 +105,10 @@ pub fn smart_bins_path(settings_dir: &Path) -> PathBuf {
     settings_dir.join("smart_bins.json")
 }
 
-/// Append `suffix` to the full file name (`smart_bins.json` + `.bak` ->
-/// `smart_bins.json.bak`), unlike `with_extension` which would drop the
-/// existing extension.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
+/// Save `smart_bins.json` atomically (pretty JSON, `.bak` of the
+/// previous file, `.tmp` renamed over the destination).
+pub fn save_smart_bins(path: &Path, data: &SmartBinsFile) -> Result<(), String> {
+    crate::json_store::save_json_store(path, data, "smart_bins.json")
 }
 
 /// Read `smart_bins.json`: a missing file is the empty default, an
@@ -125,36 +122,6 @@ pub fn load_smart_bins(path: &Path) -> Result<SmartBinsFile, String> {
         .map_err(|error| format!("smart_bins.json を読み込めませんでした: {error}"))?;
     serde_json::from_str(&text)
         .map_err(|error| format!("smart_bins.json を読み込めませんでした: {error}"))
-}
-
-/// Save `smart_bins.json` atomically: serialize, write `<name>.tmp`,
-/// copy the previous file to `<name>.bak` (when it exists), then rename
-/// the temp file over the destination.
-pub fn save_smart_bins(path: &Path, data: &SmartBinsFile) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(data)
-        .map_err(|error| format!("smart_bins.json を保存できませんでした: {error}"))?;
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("smart_bins.json を保存できませんでした: {error}"))?;
-
-    let temp = with_suffix(path, ".tmp");
-    let backup = with_suffix(path, ".bak");
-    fs::write(&temp, &bytes)
-        .map_err(|error| format!("smart_bins.json を保存できませんでした: {error}"))?;
-    if path.exists() {
-        if let Err(error) = fs::copy(path, &backup) {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("smart_bins.json を保存できませんでした: {error}"));
-        }
-    }
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(format!("smart_bins.json を保存できませんでした: {error}"));
-    }
-    Ok(())
 }
 
 /// A trimmed, non-empty name that does not collide with `existing`:
