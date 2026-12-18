@@ -111,7 +111,7 @@ pub(super) fn playlist_items_from_selection(
 /// Asset folder of the open hub (`<hub dir>/vha-<hubName>`), the same
 /// rule core `hub::load` uses (the output folder is the .vha2's
 /// parent). `None` while the hub path or name is unknown.
-pub(super) fn hub_asset_folder(hub_path: &str, hub_object: &Value) -> Option<PathBuf> {
+pub(crate) fn hub_asset_folder(hub_path: &str, hub_object: &Value) -> Option<PathBuf> {
     if hub_path.is_empty() {
         return None;
     }

@@ -5,8 +5,10 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use crate::extended_properties::ExtendedPropertiesFile;
+
 /// CSV header row, in output order (without the BOM and line ending).
-const HEADER: &str = "fileName,partialPath,fullPath,title,kind,duration,sizeBytes,width,height,stars,timesPlayed,year,tags,notes";
+const HEADER: &str = "fileName,partialPath,fullPath,title,kind,duration,sizeBytes,width,height,stars,timesPlayed,year,tags,notes,extendedProperties";
 
 /// Quote one CSV field (RFC 4180): only fields containing a double
 /// quote, comma, CR or LF are wrapped, and inner double quotes are
@@ -47,8 +49,14 @@ pub(crate) fn input_dir_paths(hub: &Value) -> Vec<String> {
 /// `input_dirs` is the ordered `inputDirs` path list
 /// (see [`input_dir_paths`]); an image's `fullPath` joins its source
 /// root, `partialPath` and `fileName` through core
-/// `hub::video_path` (traversal-safe).
-pub(crate) fn metadata_csv(images: &[Value], input_dirs: &[String]) -> String {
+/// `hub::video_path` (traversal-safe). `extended` is the open hub's
+/// extended-properties sidecar: each row's last column joins the image
+/// hash's entries as `key=value;`.
+pub(crate) fn metadata_csv(
+    images: &[Value],
+    input_dirs: &[String],
+    extended: &ExtendedPropertiesFile,
+) -> String {
     let mut csv = String::new();
     csv.push('\u{FEFF}');
     csv.push_str(HEADER);
@@ -71,6 +79,9 @@ pub(crate) fn metadata_csv(images: &[Value], input_dirs: &[String]) -> String {
         } else {
             clean_name
         };
+        let extended_properties = crate::extended_properties::csv_field(
+            extended.for_hash(&string_field(image, "hash")),
+        );
         let fields = [
             file_name,
             partial_path,
@@ -86,6 +97,7 @@ pub(crate) fn metadata_csv(images: &[Value], input_dirs: &[String]) -> String {
             year_field(image),
             tags_field(image),
             string_field(image, "notes"),
+            extended_properties,
         ];
         let row: Vec<String> = fields.iter().map(|field| quote_field(field)).collect();
         csv.push_str(&row.join(","));
@@ -166,17 +178,22 @@ mod tests {
     #[test]
     fn csv_has_bom_header_and_one_row_per_image() {
         let images = vec![
-            json!({"fileName": "a.mp4", "partialPath": "sub", "inputSource": 0, "duration": 12.5,
+            json!({"hash": "h1", "fileName": "a.mp4", "partialPath": "sub", "inputSource": 0, "duration": 12.5,
                    "fileSize": 100, "width": 1920, "height": 1080, "stars": 2.5, "timesPlayed": 3,
                    "year": 2020, "tags": ["x", {"name": "y"}], "notes": "メモ, カンマ",
                    "cleanName": "A", "kind": "video"}),
             json!({"fileName": "b.mp4", "deleted": true}),
         ];
         let dirs = vec!["C:\\videos".to_string()];
-        let csv = metadata_csv(&images, &dirs);
+        let mut extended = ExtendedPropertiesFile::default();
+        let mut properties = std::collections::BTreeMap::new();
+        properties.insert("mood".to_string(), "calm".to_string());
+        properties.insert("camera".to_string(), "front".to_string());
+        extended.set_for_hash("h1", properties);
+        let csv = metadata_csv(&images, &dirs, &extended);
         assert!(csv.starts_with('\u{FEFF}'));
-        assert!(csv.starts_with("\u{FEFF}fileName,partialPath,fullPath,title,kind,duration,sizeBytes,width,height,stars,timesPlayed,year,tags,notes\r\n"));
-        assert!(csv.contains("a.mp4,sub,C:\\videos\\sub\\a.mp4,A,video,12.5,100,1920,1080,2.5,3,2020,x|y,\"メモ, カンマ\""));
+        assert!(csv.starts_with("\u{FEFF}fileName,partialPath,fullPath,title,kind,duration,sizeBytes,width,height,stars,timesPlayed,year,tags,notes,extendedProperties\r\n"));
+        assert!(csv.contains("a.mp4,sub,C:\\videos\\sub\\a.mp4,A,video,12.5,100,1920,1080,2.5,3,2020,x|y,\"メモ, カンマ\",camera=front;mood=calm;"));
         assert!(!csv.contains("b.mp4"), "deleted rows are skipped");
         assert_eq!(csv.matches("\r\n").count(), 2); // header + 1 row (+ trailing CRLF)
     }

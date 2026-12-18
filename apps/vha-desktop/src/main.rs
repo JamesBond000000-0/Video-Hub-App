@@ -14,6 +14,7 @@ mod close_state;
 mod contact_sheet;
 mod duplicates;
 mod export;
+mod extended_properties;
 mod home;
 mod i18n;
 mod json_store;

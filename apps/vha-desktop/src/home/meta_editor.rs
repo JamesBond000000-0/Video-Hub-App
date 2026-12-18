@@ -696,3 +696,105 @@ pub(super) fn MetaEditor(
         }
     }
 }
+
+/// Details-pane extended-properties editor: the selected item's
+/// `key = value` rows (each removable), draft key/value inputs with an
+/// add button, and a datalist of keys already used anywhere in the hub
+/// sidecar. Each add/remove calls `on_set` once: `(hash, key,
+/// Some(value))` stores or replaces the property, `None` removes it;
+/// the App saves the sidecar once per gesture.
+#[component]
+pub(super) fn ExtendedPropertiesEditor(
+    hash: String,
+    /// The item's properties, in sidecar order.
+    properties: Vec<(String, String)>,
+    /// Existing keys across the hub (datalist suggestions).
+    suggestions: Vec<String>,
+    on_set: EventHandler<(String, String, Option<String>)>,
+) -> Element {
+    let mut key_draft = use_signal(String::new);
+    let mut value_draft = use_signal(String::new);
+    let key_now = key_draft.read().clone();
+    let value_now = value_draft.read().clone();
+    let add_hash = hash.clone();
+    rsx! {
+        div { style: "margin-top: 8px;",
+            strong { "拡張プロパティ" }
+            if properties.is_empty() {
+                p { class: "meta", style: "margin: 2px 0;", "まだありません。" }
+            }
+            for (key, value) in properties {
+                {
+                    let row_key = key.clone();
+                    let remove_key = key.clone();
+                    let remove_hash = hash.clone();
+                    let remove = on_set;
+                    rsx! {
+                        div {
+                            key: "{row_key}",
+                            style: "display: flex; gap: 6px; align-items: center; margin-top: 2px;",
+                            span {
+                                class: "meta",
+                                style: "flex: 1; min-width: 0; overflow-wrap: anywhere;",
+                                "{key} = {value}"
+                            }
+                            button {
+                                class: "btn btn-ghost",
+                                title: "このプロパティを削除",
+                                "aria-label": "remove {row_key}",
+                                // Same containment as the meta controls:
+                                // clicks never reach a surrounding handler.
+                                onclick: move |e: MouseEvent| {
+                                    e.stop_propagation();
+                                    remove.call((remove_hash.clone(), remove_key.clone(), None));
+                                },
+                                "×"
+                            }
+                        }
+                    }
+                }
+            }
+            div { style: "display: flex; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap;",
+                input {
+                    r#type: "text",
+                    placeholder: "キー",
+                    "aria-label": "拡張プロパティのキー",
+                    value: "{key_now}",
+                    list: "extended-property-keys",
+                    oninput: move |e: FormEvent| key_draft.set(e.value()),
+                    class: "field",
+                    style: "width: 110px;",
+                }
+                datalist { id: "extended-property-keys",
+                    for suggestion in suggestions {
+                        option { value: "{suggestion}" }
+                    }
+                }
+                input {
+                    r#type: "text",
+                    placeholder: "値",
+                    "aria-label": "拡張プロパティの値",
+                    value: "{value_now}",
+                    oninput: move |e: FormEvent| value_draft.set(e.value()),
+                    class: "field",
+                    style: "width: 140px;",
+                }
+                button {
+                    class: "btn",
+                    onclick: move |e: MouseEvent| {
+                        e.stop_propagation();
+                        let key = key_draft.read().trim().to_string();
+                        if key.is_empty() {
+                            return;
+                        }
+                        let value = value_draft.read().clone();
+                        on_set.call((add_hash.clone(), key, Some(value)));
+                        key_draft.set(String::new());
+                        value_draft.set(String::new());
+                    },
+                    "追加"
+                }
+            }
+        }
+    }
+}
