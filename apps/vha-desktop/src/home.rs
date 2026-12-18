@@ -1598,6 +1598,10 @@ pub fn HomeView(
     // here and derives its window from prefix sums. Other modes
     // never read it.
     let full_scroll_top = use_signal(|| 0.0f64);
+    // Bins-panel open state lives here (not inside BinsPanel) so the
+    // panel's hub prop is cloned only while the panel is open: props
+    // are built eagerly on every Home render.
+    let bins_panel_open = use_signal(|| false);
     // Details-pane tag editor (Task 3): add-tag input text, the
     // duplicate inline note, and the color-picker popover state
     // (tag name + client coordinates of the opening right-click).
@@ -2504,6 +2508,19 @@ pub fn HomeView(
     let subtitle_status_srt = status_note;
     let subtitle_status_vtt = status_note;
 
+    // The popover panels use the hub only in their open view, so clone it
+    // only while open (their props are built eagerly every render). The
+    // reads also subscribe Home to the open toggles: the panel re-renders
+    // itself on open, but only a Home re-render rebuilds this prop.
+    let playlist_panel_hub = playlist_panel_open
+        .read()
+        .then(|| hub_object.clone())
+        .unwrap_or(Value::Null);
+    let bins_panel_hub = bins_panel_open
+        .read()
+        .then(|| hub_object.clone())
+        .unwrap_or(Value::Null);
+
     rsx! {
         div {
             class: "home-fill",
@@ -2626,9 +2643,9 @@ pub fn HomeView(
                     },
                     "フォルダ"
                 }
-                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: hub_object.clone() }
+                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: playlist_panel_hub }
                 SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
-                BinsPanel { bins, bins_load_failed, hub_path, hub_object: hub_object.clone(), selection: tag_selection, items: items.clone(), settings }
+                BinsPanel { bins, bins_load_failed, panel_open: bins_panel_open, hub_path, hub_object: bins_panel_hub, selection: tag_selection, items: items.clone(), settings }
                 DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
                 button {
                     class: "btn",

@@ -118,13 +118,16 @@ fn commit_bin_rename(
 pub(super) fn BinsPanel(
     bins: Signal<BinsFile>,
     bins_load_failed: Signal<bool>,
+    /// Open state owned by the Home view so the hub prop is cloned only
+    /// while the panel is open.
+    panel_open: Signal<bool>,
     hub_path: Signal<String>,
     hub_object: Value,
     selection: Signal<std::collections::HashSet<usize>>,
     items: Vec<GridItem>,
     settings: Signal<Value>,
 ) -> Element {
-    let mut panel_open = use_signal(|| false);
+    let mut panel_open = panel_open;
     let mut open_bin = use_signal(|| None::<String>);
     let error_note = use_signal(String::new);
     let mut anchor = use_signal(|| (0.0f64, 0.0f64));

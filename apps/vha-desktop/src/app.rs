@@ -2908,7 +2908,16 @@ pub fn App() -> Element {
     let error_now = error_dialog.read().clone();
     let progress_now = progress_text.read().clone();
     let status_now = status_note.read().clone();
-    let hub_now = hub_object.read().clone();
+    // The hub value is cloned only where the render consumes it: the
+    // Home and Persons screens, and the photo viewer overlay. Other
+    // screens take the Signal itself and read it in their own views.
+    let hub_now = if matches!(screen_now, Screen::Home | Screen::Persons)
+        || photo_viewer_open_now.is_some()
+    {
+        hub_object.read().clone()
+    } else {
+        None
+    };
     let importing_now = *importing.read();
     let transcription_progress_now = transcription_progress.read().clone();
     let settings_now = settings.read().clone();

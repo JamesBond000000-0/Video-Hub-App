@@ -152,6 +152,45 @@ pub(crate) fn record_hub_opened(
     }
 }
 
+/// True when two hub objects are equal key-for-key except for
+/// `images`, which the caller compares separately.
+fn same_fields_except_images(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return false;
+    };
+    a.len() == b.len()
+        && a.iter()
+            .all(|(key, value)| b.get(key).is_some_and(|other| key == "images" || other == value))
+}
+
+/// Append-only fast path for the recorded hub: when `incoming` differs
+/// from `recorded` only by elements appended to `images` (scan
+/// accumulation), push those elements onto the recorded array instead
+/// of replacing the whole object. Returns false when the values do not
+/// have that shape (first record, deletion, in-place edit), leaving
+/// `recorded` untouched so the caller can take the full replacement.
+fn extend_recorded_images(recorded: &mut Value, incoming: &Value) -> bool {
+    let Some(recorded_images) = recorded.get("images").and_then(Value::as_array) else {
+        return false;
+    };
+    let start = recorded_images.len();
+    let Some(incoming_images) = incoming.get("images").and_then(Value::as_array) else {
+        return false;
+    };
+    if start > incoming_images.len()
+        || !recorded_images.iter().eq(incoming_images.iter().take(start))
+        || !same_fields_except_images(recorded, incoming)
+    {
+        return false;
+    }
+    if let Some(images) = recorded.get_mut("images").and_then(Value::as_array_mut) {
+        images.extend_from_slice(&incoming_images[start..]);
+        true
+    } else {
+        false
+    }
+}
+
 /// Record an in-memory hub mutation (scan accumulation) in the
 /// snapshot. This schedules a debounced save; the caller owns the
 /// timer and passes the returned generation as the token to
@@ -170,7 +209,16 @@ pub(crate) fn record_hub_mutation(
     snap.scan_generation += 1;
     let generation = snap.scan_generation;
     snap.pending_scan_generation = Some(generation);
-    snap.hub_object = Some(hub_object.clone());
+    // Scan accumulation only appends to `images`: clone just the new
+    // elements instead of the whole hub on every event. Anything else
+    // (first record, deletion, in-place edit) replaces the record.
+    if !snap
+        .hub_object
+        .as_mut()
+        .is_some_and(|recorded| extend_recorded_images(recorded, hub_object))
+    {
+        snap.hub_object = Some(hub_object.clone());
+    }
     snap.dirty = true;
     generation
 }
@@ -1305,5 +1353,84 @@ mod tests {
             "stale token must not create or overwrite B's file"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- append-only hub record (deep-clone reduction) ---
+    // Scan accumulation appends to `images`; the snapshot must follow
+    // by pushing only the new elements, never losing the earlier ones.
+
+    #[test]
+    fn recorded_hub_extends_only_appended_images() {
+        let mut recorded = sample_hub();
+        let mut incoming = sample_hub();
+        incoming["images"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "fileName": "b.mp4", "partialPath": "", "inputSource": 0 }));
+
+        assert!(extend_recorded_images(&mut recorded, &incoming));
+        // Exactly the incoming hub: old element untouched, new one added,
+        // every non-image field kept.
+        assert_eq!(recorded, incoming);
+        assert_eq!(recorded["hubName"], json!("demo"));
+        assert_eq!(recorded["images"][0]["timesPlayed"], json!(1));
+    }
+
+    #[test]
+    fn recorded_hub_rejects_non_append_changes() {
+        let base = sample_hub();
+        let mut recorded = base.clone();
+        // An unchanged record needs no replacement either (empty tail).
+        assert!(extend_recorded_images(&mut recorded, &base));
+        assert_eq!(recorded, base);
+
+        // In-place edit: same length, one element differs.
+        let mut edited = sample_hub();
+        edited["images"][0]["timesPlayed"] = json!(2);
+        assert!(!extend_recorded_images(&mut recorded, &edited));
+        assert_eq!(recorded, base);
+
+        // Deletion: fewer images.
+        let mut deleted = sample_hub();
+        deleted["images"] = json!([]);
+        assert!(!extend_recorded_images(&mut recorded, &deleted));
+        assert_eq!(recorded, base);
+
+        // Reordered: same length, prefix differs.
+        let mut reordered = sample_hub();
+        reordered["images"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({ "fileName": "z.mp4", "partialPath": "", "inputSource": 0 }));
+        assert!(!extend_recorded_images(&mut recorded, &reordered));
+        assert_eq!(recorded, base);
+
+        // Appended images but another hub field changed too: the other
+        // field must not be silently dropped from the record.
+        let mut other = sample_hub();
+        other["hubName"] = json!("other");
+        other["images"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "fileName": "b.mp4", "partialPath": "", "inputSource": 0 }));
+        assert!(!extend_recorded_images(&mut recorded, &other));
+        assert_eq!(recorded, base);
+    }
+
+    #[test]
+    fn record_hub_mutation_first_clones_then_appends() {
+        let snap = snapshot_with(json!({}), false);
+        record_hub_mutation(&snap, &sample_hub());
+
+        let mut incoming = sample_hub();
+        incoming["images"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "fileName": "b.mp4", "partialPath": "", "inputSource": 0 }));
+        record_hub_mutation(&snap, &incoming);
+
+        let guard = snap.lock().unwrap();
+        assert_eq!(guard.hub_object, Some(incoming));
+        assert!(guard.dirty);
     }
 }
