@@ -38,6 +38,9 @@ use crate::contact_sheet::{
 };
 use crate::export::csv::{input_dir_paths, metadata_csv};
 use crate::export::nfo::{nfo_export_note, write_nfo_files};
+use crate::metadata_write::{
+    metadata_targets, metadata_write_note, output_dir_is_source_dir, write_metadata_targets,
+};
 use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
@@ -2532,6 +2535,14 @@ pub fn HomeView(
     let subtitle_hub_path = hub_path;
     let subtitle_status_srt = status_note;
     let subtitle_status_vtt = status_note;
+    // Metadata write: same dialog guard and selection-or-display
+    // targets as the subtitle exports; the source path per item comes
+    // from the hub snapshot cloned here.
+    let metadata_hub = hub_object.clone();
+    let metadata_items = items.clone();
+    let metadata_display = display_indices.clone();
+    let metadata_selection = selection_set.clone();
+    let metadata_status = status_note;
 
     // The popover panels use the hub only in their open view, so clone it
     // only while open (their props are built eagerly every render). The
@@ -2757,6 +2768,53 @@ pub fn HomeView(
                         });
                     },
                     "NFO書き出し"
+                }
+                button {
+                    class: "btn",
+                    title: "選択中（無ければ表示中）の動画にメタデータを書き込み、選んだフォルダに保存",
+                    onclick: move |_| {
+                        if *export_dialog_open.read() {
+                            return;
+                        }
+                        export_dialog_open.set(true);
+                        let hub = metadata_hub.clone();
+                        let items_now = metadata_items.clone();
+                        let display = metadata_display.clone();
+                        let selected = metadata_selection.clone();
+                        let mut open = export_dialog_open;
+                        let mut note = metadata_status;
+                        spawn(async move {
+                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+                            open.set(false);
+                            let Some(handle) = picked else { return };
+                            let root = handle.path().to_path_buf();
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            std::thread::spawn(move || {
+                                let targets =
+                                    metadata_targets(&root, &hub, &items_now, &display, &selected);
+                                let note_text = if targets.is_empty() {
+                                    "メタデータ: 対象がありません".to_string()
+                                } else if targets
+                                    .iter()
+                                    .any(|target| output_dir_is_source_dir(&target.input, &root))
+                                {
+                                    "メタデータ: 元ファイルと同じフォルダは選べません".to_string()
+                                } else {
+                                    let summary = write_metadata_targets(&targets);
+                                    metadata_write_note(
+                                        summary.written,
+                                        summary.skipped,
+                                        summary.failed,
+                                    )
+                                };
+                                let _ = tx.send(note_text);
+                            });
+                            if let Ok(note_text) = rx.await {
+                                note.set(note_text);
+                            }
+                        });
+                    },
+                    "メタデータ書き込み"
                 }
                 button {
                     class: "btn",
