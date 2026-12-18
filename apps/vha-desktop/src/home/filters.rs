@@ -139,3 +139,57 @@ pub(super) fn TagFilterRow(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wraps `TagFilterRow` in a real component scope: its props are
+    /// Signals, and `Signal::new` panics outside a Dioxus runtime, so
+    /// the signals must come from `use_signal` during a render.
+    #[component]
+    fn Harness(tokens: Vec<String>, toggle_on: bool) -> Element {
+        let set = use_signal(|| tokens);
+        let mounted_inputs = use_signal(
+            std::collections::HashMap::<&'static str, std::rc::Rc<MountedData>>::new,
+        );
+        rsx! {
+            TagFilterRow {
+                label: "tags",
+                input_id: "tag-filter",
+                placeholder: "filter tags",
+                clear_aria: "clear tag filter",
+                set,
+                toggle_on,
+                mounted_inputs,
+            }
+        }
+    }
+
+    // First UI test in the desktop app: dioxus-ssr renders rsx to an
+    // HTML string, so component output can be asserted without a window.
+    #[test]
+    fn tag_filter_row_renders_chips_and_input_only_when_relevant() {
+        // Nothing active and the toggle off: the whole row is hidden.
+        let hidden = dioxus_ssr::render_element(rsx! {
+            Harness { tokens: vec![], toggle_on: false }
+        });
+        assert!(hidden.contains("display: none"), "{hidden}");
+
+        // One active token: the chip and both aria-labelled buttons render.
+        let chips = dioxus_ssr::render_element(rsx! {
+            Harness { tokens: vec!["music".to_string()], toggle_on: false }
+        });
+        assert!(!chips.contains("display: none"), "{chips}");
+        assert!(chips.contains("music"), "{chips}");
+        assert!(chips.contains(r#"aria-label="remove music""#), "{chips}");
+        assert!(chips.contains(r#"aria-label="clear tag filter""#), "{chips}");
+
+        // Toggle on: the typed input appears with its placeholder.
+        let input = dioxus_ssr::render_element(rsx! {
+            Harness { tokens: vec![], toggle_on: true }
+        });
+        assert!(input.contains(r#"id="tag-filter""#), "{input}");
+        assert!(input.contains(r#"placeholder="filter tags""#), "{input}");
+    }
+}

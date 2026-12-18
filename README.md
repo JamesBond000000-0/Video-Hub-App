@@ -23,6 +23,8 @@
 
 - 起動: `cargo run --manifest-path apps/vha-desktop/Cargo.toml`
 - テスト: `cargo test --manifest-path apps/vha-desktop/Cargo.toml`
+- 全テストを1コマンドで: `pwsh scripts/test-all.ps1`（ルートワークスペース → デスクトップワークスペースの順。`LIBTORCH` 未設定ならデスクトップはスキップされた旨を表示し、実行したテストの終了コードを集約します）
+- UI テスト: `dioxus-ssr`（dev-dependency）で rsx を HTML 文字列にレンダリングして assertion できます（例: `src/home/filters.rs` の `tag_filter_row_renders_chips_and_input_only_when_relevant`）
 - スタイル: `apps/vha-desktop/assets/app.css`（デザイントークンと `data-theme` によるライト/ダーク）。アプリに `include_str!` で埋め込まれます
 - インストーラー: `apps/vha-desktop/packaging/build-payload.ps1` で payload を作り、`makensis apps/vha-desktop/packaging/VideoHubApp.nsi` で `VideoHubApp3-Setup.exe` を生成します（NSIS、ユーザー単位インストール）
 - ビルド時の前提: 文字起こし（音声認識）エンジンは libtorch を使うため、`LIBTORCH` 環境変数に libtorch の展開先を設定してからビルド・テストしてください（例: `$env:LIBTORCH = 'C:\path\to\libtorch'`）。未設定だとビルドが失敗します

@@ -38,6 +38,23 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   `apps/vha-desktop` and `tools/dioxus-spike`. Always use:
   `cargo build/test --manifest-path apps/vha-desktop/Cargo.toml`
   → desktop tests **62 passed**. `cargo build -p vha-desktop` from root fails.
+- All tests in one command: `pwsh scripts/test-all.ps1` runs the root
+  workspace, then the desktop workspace, and aggregates the exit codes.
+  When `LIBTORCH` is unset it skips the desktop run with a clear message
+  instead of failing obscurely.
+- Workspace merge re-checked 2026-12-18: still impossible. Adding
+  `apps/vha-desktop` to the root workspace makes cargo resolution fail
+  with `links` conflicts on **gtk-3** (rfd 0.18 → gtk-sys 0.19 vs
+  muda 0.17 → gtk 0.18 → gtk-sys 0.18) and on **webkit2gtk**
+  (2.0.1 vs 3.1.0). Cargo resolves the graph for every target, so this
+  fails on Windows too, not just Linux.
+- UI tests: `dioxus-ssr` 0.7.10 is a dev-dependency of
+  `apps/vha-desktop`, so rsx can be rendered to an HTML string and
+  asserted without a window. Signal-taking components need a small
+  harness component that creates the signals with `use_signal` inside
+  the render (see
+  `tag_filter_row_renders_chips_and_input_only_when_relevant` in
+  `apps/vha-desktop/src/home/filters.rs`).
 - Speech-to-text (the `transcribe` feature, enabled by the desktop app)
   needs libtorch: set `$env:LIBTORCH` to a libtorch distribution before
   building or testing `apps/vha-desktop` (the build cannot link
