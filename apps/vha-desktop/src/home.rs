@@ -1506,6 +1506,10 @@ pub fn HomeView(
                 // previous generation's cleanup (observer + resize
                 // listener) runs before the new one attaches, and the
                 // generation flag stops stale pushes and retry timers.
+                // shortcut: an observer whose component is discarded
+                // without a remount is never disconnected (cleanup
+                // runs only when the next generation starts), upgrade
+                // if evals ever get a drop hook.
                 let script = r#"
                     // Space below the scroller: bottom margin of the element
                     // itself plus padding/margin/border of every ancestor

@@ -397,14 +397,27 @@ const ASR_MODEL_SIZES: [(&str, u64); 4] = [
 
 /// Known SHA-256 values at [`ASR_MODEL_REVISION`], verified while the
 /// file streams in. `model.safetensors` is the LFS object id published
-/// by Hugging Face.
-// TODO: pin SHA-256 for the small JSON/tokenizer files too once a
-// verified local copy exists (they are not LFS objects, so the
-// repository does not publish their digests).
-const ASR_MODEL_SHA256: [(&str, &str); 1] = [(
-  "model.safetensors",
-  "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14",
-)];
+/// by Hugging Face; the small JSON/tokenizer files are not LFS objects,
+/// so their digests were computed from the files served at the pinned
+/// revision.
+const ASR_MODEL_SHA256: [(&str, &str); 4] = [
+  (
+    "config.json",
+    "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95",
+  ),
+  (
+    "processor_config.json",
+    "c6b8badb39b4621af0348edf9c2fca088ff178d8b6e664933c5023ced493b773",
+  ),
+  (
+    "tokenizer.json",
+    "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5",
+  ),
+  (
+    "model.safetensors",
+    "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14",
+  ),
+];
 
 fn asr_expected_size(name: &str) -> Option<u64> {
   ASR_MODEL_SIZES
@@ -662,13 +675,22 @@ mod tests {
       assert!(url.ends_with(&format!("/{name}")), "{url} should end with {name}");
       assert!(asr_expected_size(name).is_some(), "{name} should have a pinned size");
     }
-    // The big weights also have a pinned digest.
+    // Every file has a pinned digest at the revision.
+    for (name, _) in files {
+      assert!(
+        asr_expected_sha256(name).is_some(),
+        "{name} should have a pinned digest"
+      );
+    }
+    assert_eq!(
+      asr_expected_sha256("config.json"),
+      Some("257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95")
+    );
     assert_eq!(
       asr_expected_sha256("model.safetensors"),
       Some("4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14")
     );
     assert_eq!(asr_expected_size("model.safetensors"), Some(912_147_414));
-    assert_eq!(asr_expected_sha256("config.json"), None);
   }
 
   #[test]

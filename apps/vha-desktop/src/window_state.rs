@@ -36,13 +36,14 @@ pub(crate) const WINDOW_STATE_FILE: &str = "window-state.json";
 /// geometry between creation and mount (Phase 4 fix wave — see
 /// [`capture`]/[`builder_inner_size`]): `x`/`y` + `outer_width`/
 /// `outer_height` are the canonical OUTER rect (what the user saw,
-/// `GetWindowRect` space); `width`/`height` are the inner (client)
-/// size. `frame_width`/`frame_height` is the creation-time frame
-/// delta tao's `AdjustWindowRectEx` adds around a requested inner
-/// size (outer − inner − menubar height at capture); `menu_height`
-/// is the menubar height the fork's default menu costs the client
-/// AFTER creation; `scale_factor` is the capture DPI scale (0.0 =
-/// unknown, legacy sidecars).
+/// `GetWindowRect` space, the normal-state rect while maximized);
+/// `width`/`height` are the inner (client) size of that same rect.
+/// `frame_width`/`frame_height` is the creation-time frame delta
+/// tao's `AdjustWindowRectEx` adds around a requested inner size,
+/// read from the window style so it is independent of the maximize
+/// state; `menu_height` is the menubar height the fork's default
+/// menu costs the client AFTER creation; `scale_factor` is the
+/// capture DPI scale (0.0 = unknown, legacy sidecars).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WindowStateData {
     pub width: u32,
@@ -523,16 +524,68 @@ fn saved_outer_rect(
     }
 }
 
+/// The frame tao's creation adds around a requested inner size,
+/// read from the window style with the same `AdjustWindowRectEx`
+/// call tao makes at creation (no menu: the builder passes none,
+/// and the menubar attached afterwards is accounted separately by
+/// [`menu_height_of`]). Unlike the live outer−inner gap this is
+/// independent of the maximize state, so it describes the
+/// normal-state rect saved beside it. `None` when the platform
+/// cannot report it.
+#[cfg(windows)]
+fn creation_frame(window: &dioxus::desktop::tao::window::Window) -> Option<(u32, u32)> {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AdjustWindowRectEx, GetWindowLongW, GWL_EXSTYLE, GWL_STYLE,
+    };
+
+    let hwnd = window.hwnd() as *mut std::ffi::c_void;
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if AdjustWindowRectEx(&mut rect, style, 0, ex_style) == 0 {
+            return None;
+        }
+    }
+    Some((
+        (rect.right - rect.left).max(0) as u32,
+        (rect.bottom - rect.top).max(0) as u32,
+    ))
+}
+
+#[cfg(not(windows))]
+fn creation_frame(_window: &dioxus::desktop::tao::window::Window) -> Option<(u32, u32)> {
+    None
+}
+
+/// Inner (client) size for an outer rect, the creation frame and the
+/// menubar. [`capture`] stores it; [`builder_inner_size`] is its
+/// pre-menu inverse at restore (the builder must pre-pay the menu the
+/// post-creation attach removes).
+fn inner_from_outer(outer: (u32, u32), frame: (u32, u32), menu_height: u32) -> (u32, u32) {
+    (
+        outer.0.saturating_sub(frame.0),
+        outer.1.saturating_sub(frame.1).saturating_sub(menu_height),
+    )
+}
+
 /// Capture the current geometry from a tao window handle:
 /// outer position/size, inner size, scale factor, maximized
-/// state, and the menubar cost. The frame delta decomposes the
-/// observed outer−inner gap into the part tao's creation adds
-/// (`AdjustWindowRectEx`, reproduced at restore) and the part
-/// the fork's post-creation menubar attach removes from the
-/// client (`menu_height`, measured live via `GetMenu` +
-/// `SM_CYMENU` — not a hardcoded constant: it scales with DPI
-/// and is 0 when no menu is attached). `None` when the platform
-/// cannot report an outer position.
+/// state, and the menubar cost. The saved outer rect is the
+/// normal-state one while maximized, and the frame delta is read
+/// from the window style ([`creation_frame`]) rather than from the
+/// live outer−inner gap, so every stored field describes that same
+/// normal rect; the post-creation menubar cost is measured live
+/// (`GetMenu` + `SM_CYMENU` — not a hardcoded constant: it scales
+/// with DPI and is 0 when no menu is attached). `None` when the
+/// platform cannot report an outer position.
 pub(crate) fn capture(window: &dioxus::desktop::tao::window::Window) -> Option<WindowStateData> {
     let position = window.outer_position().ok()?;
     let inner = window.inner_size();
@@ -551,16 +604,21 @@ pub(crate) fn capture(window: &dioxus::desktop::tao::window::Window) -> Option<W
             None
         },
     );
-    let frame_width = outer.width.saturating_sub(inner.width);
-    let frame_height = outer
-        .height
-        .saturating_sub(inner.height)
-        .saturating_sub(menu_height);
-    Some(WindowStateData {
-        width: outer_width.saturating_sub(frame_width),
-        height: outer_height
-            .saturating_sub(frame_height)
+    let (frame_width, frame_height) = creation_frame(window).unwrap_or((
+        outer.width.saturating_sub(inner.width),
+        outer
+            .height
+            .saturating_sub(inner.height)
             .saturating_sub(menu_height),
+    ));
+    let (width, height) = inner_from_outer(
+        (outer_width, outer_height),
+        (frame_width, frame_height),
+        menu_height,
+    );
+    Some(WindowStateData {
+        width,
+        height,
         x,
         y,
         maximized,
@@ -595,8 +653,8 @@ pub(crate) fn save_from_window(window: &dioxus::desktop::tao::window::Window) ->
 #[cfg(test)]
 mod tests {
     use super::{
-        builder_inner_size, clamp_to_visible, load, save, saved_outer_rect, MonitorRect,
-        WindowStateData, WINDOW_STATE_FILE,
+        builder_inner_size, clamp_to_visible, inner_from_outer, load, save, saved_outer_rect,
+        MonitorRect, WindowStateData, WINDOW_STATE_FILE,
     };
     use std::path::PathBuf;
 
@@ -865,6 +923,30 @@ mod tests {
         assert_eq!(saved_outer_rect(true, live, normal), (100, 50, 800, 600));
         // Without a normal rect the live one is the fallback.
         assert_eq!(saved_outer_rect(true, live, None), live);
+    }
+
+    #[test]
+    fn inner_from_outer_roundtrips_with_builder_inner_size() {
+        // The capture-side conversion (outer − frame − menu) and the
+        // restore-side one (outer − frame) describe the same window:
+        // the builder pre-pays the menu the post-creation attach
+        // removes from the client.
+        let outer = (1280, 800);
+        let frame = (18, 47);
+        let menu_height = 25;
+        assert_eq!(inner_from_outer(outer, frame, menu_height), (1262, 728));
+        let data = WindowStateData {
+            width: 1262,
+            height: 728,
+            outer_width: outer.0,
+            outer_height: outer.1,
+            frame_width: frame.0,
+            frame_height: frame.1,
+            menu_height,
+            ..sample()
+        };
+        let monitors = [monitor_with_work(0, 0, 1920, 1080, 0, 0, 1920, 1020, 1.25)];
+        assert_eq!(builder_inner_size(&data, &monitors), (1262, 753));
     }
 
     #[test]
