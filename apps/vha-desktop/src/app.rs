@@ -318,6 +318,9 @@ fn handle_event(
     mut transcript_version: Signal<u64>,
     mut transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
     mut transcript_tokens: Signal<Vec<String>>,
+    mut extended_properties: Signal<crate::extended_properties::ExtendedPropertiesFile>,
+    mut extended_property_tokens: Signal<Vec<String>>,
+    mut extended_properties_load_failed: Signal<bool>,
     mut asr_download: Signal<Value>,
     mut photo_viewer_open: Signal<Option<usize>>,
     mut folder_union: Signal<Vec<String>>,
@@ -418,6 +421,11 @@ fn handle_event(
             // hub) from owned copies taken before the hub value moves
             // into its Signal. `None` means no hub object at all.
             let transcript_index_build = hub_value
+                .as_ref()
+                .map(|hub| (path.clone(), hub.clone()));
+            // Same owned snapshot for the extended-properties sidecar
+            // (loaded below, after the hub value moves into its Signal).
+            let extended_properties_load = hub_value
                 .as_ref()
                 .map(|hub| (path.clone(), hub.clone()));
             hub_object.set(hub_value);
@@ -524,6 +532,36 @@ fn handle_event(
                     });
                 }
                 None => transcript_index.set(Arc::new(std::collections::HashMap::new())),
+            }
+            // Extended properties are hub-scoped like the transcript
+            // index: the filter tokens clear and the sidecar reloads from
+            // the incoming hub's asset folder. A corrupt sidecar leaves an
+            // empty in-memory file, sets the load-failed flag that blocks
+            // every save (never overwrite the user's data) and says so in
+            // the status note.
+            extended_property_tokens.set(Vec::new());
+            let extended_load = extended_properties_load
+                .as_ref()
+                .and_then(|(load_path, load_hub)| {
+                    crate::home::hub_asset_folder(load_path, load_hub)
+                        .map(|asset_folder| crate::extended_properties::load(&asset_folder))
+                });
+            match extended_load {
+                Some(Ok(file)) => {
+                    extended_properties.set(file);
+                    extended_properties_load_failed.set(false);
+                }
+                Some(Err(error)) => {
+                    extended_properties
+                        .set(crate::extended_properties::ExtendedPropertiesFile::default());
+                    extended_properties_load_failed.set(true);
+                    status_note.set(format!("拡張プロパティを読み込めませんでした: {error}"));
+                }
+                None => {
+                    extended_properties
+                        .set(crate::extended_properties::ExtendedPropertiesFile::default());
+                    extended_properties_load_failed.set(false);
+                }
             }
             duration_range.set(new_ranges[0]);
             size_range.set(new_ranges[1]);
@@ -1393,7 +1431,13 @@ fn open_hub_item(
     let open_at_timestamp = matches!(seek, OpenSeek::Seconds(_))
         || crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
     let player_args = preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
-    let full_path_string = full_path.to_string_lossy().to_string();
+    // Special folders / session mappings apply only when the recorded
+    // path is missing (resolve_playback_path returns it unchanged
+    // otherwise), so a moved library can still play.
+    let full_path_string = crate::path_resolve::resolve_playback_path(
+        &settings_now,
+        &full_path.to_string_lossy(),
+    );
     if let Err(error) = launch_media_path(&settings_now, &full_path_string, &player_args) {
         error_dialog.set(Some(ErrorDialog {
             title: "エラー".to_string(),
@@ -1448,7 +1492,7 @@ pub(crate) fn play_playlist(
         .items
         .iter()
         .filter(|item| item.kind == "video")
-        .map(|item| item.path.clone())
+        .map(|item| crate::path_resolve::resolve_playback_path(settings, &item.path))
         .filter(|path| std::path::Path::new(path).exists())
         .collect();
     if paths.is_empty() {
@@ -1477,6 +1521,11 @@ pub(crate) fn launch_playlist_item(
     item: &crate::playlists::PlaylistItem,
     settings: &Value,
 ) -> Result<(), String> {
+    // Path resolution reads the real settings for both kinds (special
+    // folders are about locations, not players) ...
+    let resolved = crate::path_resolve::resolve_playback_path(settings, &item.path);
+    // ... while a photo still takes the OS handler: the preferred
+    // player is a video player, so empty settings select that branch.
     let no_player = Value::Null;
     let settings = if item.kind == "photo" {
         &no_player
@@ -1484,7 +1533,7 @@ pub(crate) fn launch_playlist_item(
         settings
     };
     let template = video_player_args_template(settings);
-    launch_media_path(settings, &item.path, &template)
+    launch_media_path(settings, &resolved, &template)
 }
 
 #[component]
@@ -1733,6 +1782,13 @@ pub fn App() -> Element {
     let transcript_index =
         use_signal(|| Arc::new(std::collections::HashMap::<String, String>::new()));
     let transcript_tokens = use_signal(Vec::<String>::new);
+    // Extended-properties sidecar for the open hub (hash -> key/value),
+    // its filter tokens and the load-failed flag that blocks saves over a
+    // corrupt file. Hub-scoped: reloaded or cleared on every hub open.
+    let extended_properties =
+        use_signal(crate::extended_properties::ExtendedPropertiesFile::default);
+    let extended_property_tokens = use_signal(Vec::<String>::new);
+    let extended_properties_load_failed = use_signal(|| false);
     let asr_download = use_signal(|| Value::Null);
     // Lazily loaded ASR engine shared by every transcription run:
     // loading the weights is expensive, so the first run creates it and
@@ -1852,6 +1908,9 @@ pub fn App() -> Element {
                         transcript_version,
                         transcript_index,
                         transcript_tokens,
+                        extended_properties,
+                        extended_property_tokens,
+                        extended_properties_load_failed,
                         asr_download,
                         photo_viewer_open,
                         folder_union,
@@ -2702,6 +2761,54 @@ pub fn App() -> Element {
             ));
         }
     });
+
+    // Extended-properties edit callback: the details-pane editor emits
+    // one (hash, key, Some(value) | None) gesture; apply it to the
+    // sidecar Signal, then save the whole file once through the shared
+    // atomic JSON store. A sidecar that failed to load is never
+    // overwritten (the flag from the hub-open arm blocks every save);
+    // a failed save leaves the Signal untouched and notes the error.
+    let mut extended_for_set = extended_properties;
+    let extended_load_failed_for_set = extended_properties_load_failed;
+    let hub_path_for_extended = hub_path;
+    let hub_for_extended = hub_object;
+    let mut status_for_extended = status_note;
+    let on_extended_properties_set =
+        EventHandler::new(move |(hash, key, value): (String, String, Option<String>)| {
+            if *extended_load_failed_for_set.read() {
+                status_for_extended
+                    .set("拡張プロパティ: 読み込みに失敗しているため保存できません".to_string());
+                return;
+            }
+            let hub_now = hub_for_extended.read().clone().unwrap_or(Value::Null);
+            let Some(asset_folder) =
+                crate::home::hub_asset_folder(&hub_path_for_extended.read(), &hub_now)
+            else {
+                status_for_extended
+                    .set("拡張プロパティ: ハブのフォルダが特定できません".to_string());
+                return;
+            };
+            let mut file = extended_for_set.read().clone();
+            let mut properties = file.for_hash(&hash).cloned().unwrap_or_default();
+            match value {
+                Some(value) => {
+                    properties.insert(key, value);
+                }
+                None => {
+                    properties.remove(&key);
+                }
+            }
+            file.set_for_hash(&hash, properties);
+            if file == *extended_for_set.read() {
+                return;
+            }
+            match crate::extended_properties::save(&asset_folder, &file) {
+                Ok(()) => extended_for_set.set(file),
+                Err(error) => status_for_extended.set(format!(
+                    "拡張プロパティを保存できませんでした: {error}"
+                )),
+            }
+        });
 
     // Tag-filter auto-enable callback (Task 2): persist
     // `buttonSettings.<tagUnion|tagIntersection|tagExclusion>.toggled
@@ -3827,6 +3934,9 @@ pub fn App() -> Element {
                                 transcript_version,
                                 transcript_index,
                                 transcript_tokens,
+                                extended_properties,
+                                extended_property_tokens,
+                                on_extended_properties_set,
                                 media_epoch: *media_epoch.read(),
                                 face_index,
                                 person_filter: face_person_filter,
@@ -3942,6 +4052,7 @@ pub fn App() -> Element {
                     crate::photo_viewer::PhotoViewer {
                         hub_object: hub_now.clone(),
                         photo_viewer_open,
+                        settings: settings_now.clone(),
                     }
                 }
             }

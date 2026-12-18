@@ -38,6 +38,9 @@ use crate::contact_sheet::{
 };
 use crate::export::csv::{input_dir_paths, metadata_csv};
 use crate::export::nfo::{nfo_export_note, write_nfo_files};
+use crate::metadata_write::{
+    metadata_targets, metadata_write_note, output_dir_is_source_dir, write_metadata_targets,
+};
 use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
@@ -88,11 +91,12 @@ use self::grid::{
     thumb_index_from_frac, thumbnail_image_width, thumbnail_row_height, trace_film, visible_range,
     visible_rows_for,
 };
-use self::meta_editor::MetaEditor;
+use self::meta_editor::{ExtendedPropertiesEditor, MetaEditor};
 use self::playlists_panel::{
-    PlaylistPanel, copy_playlist_thumbnails, hub_asset_folder, new_playlist_id, persist_playlists,
+    PlaylistPanel, copy_playlist_thumbnails, new_playlist_id, persist_playlists,
     playlist_item_from_grid_item,
 };
+pub(crate) use self::playlists_panel::hub_asset_folder;
 use self::smart_bins_panel::SmartBinsPanel;
 pub use self::tiles::{GridItem, map_images};
 pub(crate) use self::tiles::photo_indices;
@@ -1349,6 +1353,16 @@ pub fn HomeView(
     /// App-owned transcript filter tokens (AND, whitespace-separated
     /// substrings).
     transcript_tokens: Signal<Vec<String>>,
+    /// App-owned extended properties for the open hub (sidecar-backed,
+    /// hash-keyed): the filter stage, the details-pane editor and the
+    /// CSV export read it.
+    extended_properties: Signal<crate::extended_properties::ExtendedPropertiesFile>,
+    /// App-owned extended-property filter tokens (`key=value`, AND).
+    extended_property_tokens: Signal<Vec<String>>,
+    /// App-owned callback for one editor gesture: `(hash, key,
+    /// Some(value))` stores or replaces a property, `None` removes it;
+    /// the App applies it to the sidecar and saves once.
+    on_extended_properties_set: EventHandler<(String, String, Option<String>)>,
     /// Bumped by the bridge when a scan finishes; media elements
     /// are keyed by it so thumbnails extracted after the tile
     /// first rendered (whose initial request 404'd) re-request.
@@ -1784,6 +1798,18 @@ pub fn HomeView(
         transcript_matches(
             transcript_index_now.get(&item.hash).map(String::as_str),
             &transcript_tokens_now,
+        )
+    });
+    // Extended properties (`key=value` AND tokens over the open hub's
+    // sidecar entries): an item with no properties only matches an
+    // empty token set (see `filter_matches`). The snapshot also feeds
+    // the details editor and the CSV export below.
+    let extended_properties_now = extended_properties.read().clone();
+    let extended_tokens_now = extended_property_tokens.read().clone();
+    filtered.retain(|item| {
+        crate::extended_properties::filter_matches(
+            extended_properties_now.for_hash(&item.hash),
+            &extended_tokens_now,
         )
     });
     // Magic (toggle-gated, ruling (a)): its OWN stage over its own
@@ -2485,6 +2511,7 @@ pub fn HomeView(
     // nothing and failures land in the status note.
     let mut export_dialog_open = use_signal(|| false);
     let csv_hub = hub_object.clone();
+    let csv_extended = extended_properties;
     let nfo_hub = hub_object.clone();
     let csv_export_status = status_note;
     let nfo_export_status = status_note;
@@ -2508,6 +2535,14 @@ pub fn HomeView(
     let subtitle_hub_path = hub_path;
     let subtitle_status_srt = status_note;
     let subtitle_status_vtt = status_note;
+    // Metadata write: same dialog guard and selection-or-display
+    // targets as the subtitle exports; the source path per item comes
+    // from the hub snapshot cloned here.
+    let metadata_hub = hub_object.clone();
+    let metadata_items = items.clone();
+    let metadata_display = display_indices.clone();
+    let metadata_selection = selection_set.clone();
+    let metadata_status = status_note;
 
     // The popover panels use the hub only in their open view, so clone it
     // only while open (their props are built eagerly every render). The
@@ -2657,6 +2692,7 @@ pub fn HomeView(
                         }
                         export_dialog_open.set(true);
                         let hub = csv_hub.clone();
+                        let extended = csv_extended.read().clone();
                         let mut open = export_dialog_open;
                         let mut note = csv_export_status;
                         spawn(async move {
@@ -2675,7 +2711,7 @@ pub fn HomeView(
                                     .and_then(Value::as_array)
                                     .cloned()
                                     .unwrap_or_default();
-                                let csv = metadata_csv(&images, &input_dir_paths(&hub));
+                                let csv = metadata_csv(&images, &input_dir_paths(&hub), &extended);
                                 let note_text = match std::fs::write(&path, csv.as_bytes()) {
                                     Ok(()) => {
                                         format!("CSV を書き出しました: {}", path.display())
@@ -2732,6 +2768,53 @@ pub fn HomeView(
                         });
                     },
                     "NFO書き出し"
+                }
+                button {
+                    class: "btn",
+                    title: "選択中（無ければ表示中）の動画にメタデータを書き込み、選んだフォルダに保存",
+                    onclick: move |_| {
+                        if *export_dialog_open.read() {
+                            return;
+                        }
+                        export_dialog_open.set(true);
+                        let hub = metadata_hub.clone();
+                        let items_now = metadata_items.clone();
+                        let display = metadata_display.clone();
+                        let selected = metadata_selection.clone();
+                        let mut open = export_dialog_open;
+                        let mut note = metadata_status;
+                        spawn(async move {
+                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
+                            open.set(false);
+                            let Some(handle) = picked else { return };
+                            let root = handle.path().to_path_buf();
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            std::thread::spawn(move || {
+                                let targets =
+                                    metadata_targets(&root, &hub, &items_now, &display, &selected);
+                                let note_text = if targets.is_empty() {
+                                    "メタデータ: 対象がありません".to_string()
+                                } else if targets
+                                    .iter()
+                                    .any(|target| output_dir_is_source_dir(&target.input, &root))
+                                {
+                                    "メタデータ: 元ファイルと同じフォルダは選べません".to_string()
+                                } else {
+                                    let summary = write_metadata_targets(&targets);
+                                    metadata_write_note(
+                                        summary.written,
+                                        summary.skipped,
+                                        summary.failed,
+                                    )
+                                };
+                                let _ = tx.send(note_text);
+                            });
+                            if let Ok(note_text) = rx.await {
+                                note.set(note_text);
+                            }
+                        });
+                    },
+                    "メタデータ書き込み"
                 }
                 button {
                     class: "btn",
@@ -3098,6 +3181,16 @@ pub fn HomeView(
                     set: transcript_tokens,
                     toggle_on: true,
                     split_whitespace: true,
+                    mounted_inputs: search_inputs_mounted,
+                }
+                TagFilterRow {
+                    key: "extendedProperties",
+                    label: "拡張プロパティ (AND)",
+                    input_id: "extendedProperties",
+                    placeholder: "key=value を入力してEnter",
+                    clear_aria: "clear extendedProperties",
+                    set: extended_property_tokens,
+                    toggle_on: true,
                     mounted_inputs: search_inputs_mounted,
                 }
                 div { style: "display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 6px 0;",
@@ -4408,6 +4501,33 @@ pub fn HomeView(
                                 meta_show_fps_on: display.meta_show_fps_on,
                                 meta_show_times_played_on: display.meta_show_times_played_on,
                                 meta_show_year_on: display.meta_show_year_on,
+                            }
+                            {
+                                // Extended-properties editor (pane only):
+                                // the selected item's sidecar entries plus
+                                // every key already used in this hub as
+                                // datalist suggestions. Each gesture goes
+                                // through the App callback, which saves
+                                // the sidecar once.
+                                let item_hash = item.hash.clone();
+                                let item_properties = extended_properties_now
+                                    .for_hash(&item_hash)
+                                    .map(|props| {
+                                        props
+                                            .iter()
+                                            .map(|(key, value)| (key.clone(), value.clone()))
+                                            .collect::<Vec<_>>()
+                                    })
+                                    .unwrap_or_default();
+                                let key_suggestions = extended_properties_now.all_keys();
+                                rsx! {
+                                    ExtendedPropertiesEditor {
+                                        hash: item_hash,
+                                        properties: item_properties,
+                                        suggestions: key_suggestions,
+                                        on_set: on_extended_properties_set,
+                                    }
+                                }
                             }
                             if let Some(result) = selected_transcript.clone() {
                                 div { class: "section",
