@@ -865,22 +865,40 @@ impl FaceStore {
     self.assert_writable()?;
     let mut records = Vec::with_capacity(faces.len());
     if !faces.is_empty() {
-      use std::io::Write;
+      use std::io::{Seek, SeekFrom, Write};
       fs::create_dir_all(&self.faces_dir)
         .map_err(|e| format!("Cannot create {}: {e}", self.faces_dir.display()))?;
+      let bin_path = self.faces_dir.join("embeddings.bin");
+      // Opened for writing (not append): Windows append handles cannot
+      // change the file length, and the torn-tail trim below (and the
+      // rollback on error) both need set_len. Writes still land at the
+      // end because the handle seeks there first.
       let mut bin = fs::OpenOptions::new()
         .create(true)
-        .append(true)
-        .open(self.faces_dir.join("embeddings.bin"))
+        .write(true)
+        .open(&bin_path)
         .map_err(|e| format!("Cannot open embeddings.bin: {e}"))?;
+      let file_len = bin
+        .metadata()
+        .map(|meta| meta.len())
+        .map_err(|e| format!("Cannot stat embeddings.bin: {e}"))?;
+      // A torn tail left by an interrupted append is not a whole
+      // record; loading already ignores it, so drop it before writing
+      // or every later record would land at a non-multiple offset and
+      // be unreadable.
+      let original_len = file_len - file_len % EMBEDDING_BYTES as u64;
+      if original_len != file_len {
+        bin
+          .set_len(original_len)
+          .map_err(|e| format!("Cannot truncate embeddings.bin: {e}"))?;
+      }
+      bin
+        .seek(SeekFrom::End(0))
+        .map_err(|e| format!("Cannot seek embeddings.bin: {e}"))?;
       // Roll back any partially appended tail on error: the caller
       // may continue with this same store, and `embeddings_stored`
       // is not advanced on failure, so leftover bytes would shift
       // the offsets of every later successful append.
-      let original_len = bin
-        .metadata()
-        .map(|meta| meta.len())
-        .map_err(|e| format!("Cannot stat embeddings.bin: {e}"))?;
       for (offset, face) in faces.iter().enumerate() {
         records.push(json!({
           "faceId": face.face_id,
@@ -1210,6 +1228,39 @@ mod tests {
         .expect("parse index");
     assert_eq!(on_disk["persons"][0]["name"], "Alice");
     assert_eq!(on_disk["videos"]["hashA"]["faces"][0]["personId"], "p000001");
+    fs::remove_dir_all(dir).ok();
+  }
+
+  #[test]
+  fn appending_embeddings_truncates_a_torn_tail() {
+    let dir = temp_dir("faces-torn-tail");
+    // Two whole records plus half a record, as an interrupted append
+    // would leave them.
+    let mut bin = vec![0u8; EMBEDDING_BYTES * 2];
+    bin.extend_from_slice(&[1u8; EMBEDDING_BYTES / 2]);
+    fs::write(dir.join("embeddings.bin"), &bin).expect("write bin");
+
+    let mut store = FaceStore::load(&dir, "buffalo_l-r50", 0.5);
+    let embedding: Vec<f32> = (0..EMBEDDING_DIM).map(|i| i as f32 / 512.0).collect();
+    let face = ScannedFace {
+      face_id: "h-0000".into(),
+      t: 0.0,
+      bbox: [0.0; 4],
+      score: 0.9,
+      quality: 0.9,
+      embedding: embedding.clone(),
+      group_id: 0,
+      representative: true,
+    };
+    store.set_video("h", "done", 1, &[face], None).expect("set video");
+
+    // The new record sits right after the two whole records and reads
+    // back intact; the torn tail is gone.
+    assert_eq!(store.read_embedding(2).expect("read appended"), embedding);
+    assert_eq!(
+      fs::metadata(dir.join("embeddings.bin")).expect("stat").len(),
+      (3 * EMBEDDING_BYTES) as u64
+    );
     fs::remove_dir_all(dir).ok();
   }
 

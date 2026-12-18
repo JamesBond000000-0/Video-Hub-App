@@ -155,6 +155,14 @@ pub(crate) fn playlist_csv(items: &[PlaylistItem]) -> String {
     out
 }
 
+/// One mpv EDL v0 entry: `%<byte length>%<path>`. mpv reads the length
+/// prefix and takes exactly that many bytes literally, so `,`, `%` or a
+/// newline in a path cannot split or end the entry. The length counts
+/// UTF-8 bytes, which is what mpv consumes.
+fn edl_path(path: &str) -> String {
+    format!("%{}%{}", path.len(), path)
+}
+
 /// An mpv EDL v0 document: a header line then one path per item in
 /// order. Lines end with LF only, including the last one: mpv's EDL
 /// parser splits on `\n`, so a CRLF would leave a trailing `\r` on
@@ -162,7 +170,7 @@ pub(crate) fn playlist_csv(items: &[PlaylistItem]) -> String {
 pub(crate) fn mpv_edl(items: &[PlaylistItem]) -> String {
     let mut out = String::from("# mpv EDL v0\n");
     for item in items {
-        out.push_str(&item.path);
+        out.push_str(&edl_path(&item.path));
         out.push('\n');
     }
     out
@@ -230,8 +238,22 @@ mod tests {
         let csv = playlist_csv(&items);
         assert!(csv.starts_with("order,title,kind,path,duration,addedAt\r\n"));
         assert!(csv.contains("1,a.mp4,video,C:\\v\\a.mp4,1,0\r\n"));
-        assert_eq!(mpv_edl(&items), "# mpv EDL v0\nC:\\v\\a.mp4\nC:\\v\\b.mp4\n");
+        assert_eq!(
+            mpv_edl(&items),
+            "# mpv EDL v0\n%10%C:\\v\\a.mp4\n%10%C:\\v\\b.mp4\n"
+        );
         assert_eq!(mpv_edl(&[]), "# mpv EDL v0\n");
+    }
+
+    #[test]
+    fn mpv_edl_wraps_paths_with_their_utf8_byte_length() {
+        // A comma, a percent sign and non-ASCII text would otherwise
+        // split or truncate the entry; the length prefix keeps them
+        // literal. "あ" is 3 UTF-8 bytes.
+        let path = "C:\\v\\あ,%.mp4";
+        assert_eq!(path.len(), 14);
+        let items = vec![item("x.mp4", path, None)];
+        assert_eq!(mpv_edl(&items), format!("# mpv EDL v0\n%14%{path}\n"));
     }
 
     #[test]

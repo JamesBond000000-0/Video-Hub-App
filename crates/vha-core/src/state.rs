@@ -32,6 +32,30 @@ pub fn resolved_settings_dir() -> Option<PathBuf> {
   settings_dir(portable.as_deref(), config_dir.as_deref())
 }
 
+/// Path components lowercased, `.` dropped and `..` resolved, for a
+/// case-insensitive comparison (Windows paths are case-insensitive).
+fn normalized_components(path: &Path) -> Vec<String> {
+  let mut parts = Vec::new();
+  for component in path.components() {
+    match component {
+      std::path::Component::CurDir => {}
+      std::path::Component::ParentDir => {
+        parts.pop();
+      }
+      other => parts.push(other.as_os_str().to_string_lossy().to_lowercase()),
+    }
+  }
+  parts
+}
+
+/// True when `path` is `root` itself or lies under it, compared after
+/// normalization and case folding.
+fn path_is_within(path: &Path, root: &Path) -> bool {
+  let path = normalized_components(path);
+  let root = normalized_components(root);
+  !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
+}
+
 #[derive(Clone)]
 pub struct CurrentHub {
   pub path: PathBuf,
@@ -385,10 +409,25 @@ impl VhaState {
     path: &Path,
   ) -> Result<(), String> {
     let source = source_index;
+    // The hub's generated media (thumbnails, filmstrips, clips,
+    // previews) lives under its asset folder. When that folder is inside
+    // a watched source, writing it must not trigger a rescan.
+    let asset_folder = self
+      .current_hub
+      .lock()
+      .ok()
+      .and_then(|current| current.as_ref().map(|hub| hub.asset_folder.clone()));
     let mut debouncer = notify_debouncer_mini::new_debouncer(
       Duration::from_secs(2),
       move |result: notify_debouncer_mini::DebounceEventResult| {
-        if result.is_ok() {
+        let Ok(events) = result else { return };
+        let source_changed = events.iter().any(|event| {
+          asset_folder
+            .as_deref()
+            .map(|folder| !path_is_within(&event.path, folder))
+            .unwrap_or(true)
+        });
+        if source_changed {
           on_change(source);
         }
       },
@@ -568,5 +607,22 @@ mod tests {
   #[test]
   fn settings_dir_without_either_source_is_none() {
     assert_eq!(settings_dir(None, None), None);
+  }
+
+  #[test]
+  fn path_is_within_folds_case_and_resolves_dots() {
+    let root = Path::new("C:/Videos/Hub/vha-Demo");
+    assert!(path_is_within(root, root));
+    assert!(path_is_within(
+      Path::new("c:/videos/hub/VHA-demo/thumbnails/a.jpg"),
+      root
+    ));
+    assert!(path_is_within(
+      Path::new("C:/Videos/Hub/other/../vha-Demo/clips/b.mp4"),
+      root
+    ));
+    // A sibling folder that only shares the name prefix is outside.
+    assert!(!path_is_within(Path::new("C:/Videos/Hub/vha-Demo2/a.jpg"), root));
+    assert!(!path_is_within(Path::new("C:/Videos/Hub"), root));
   }
 }

@@ -690,17 +690,20 @@ fn handle_event(
             transcription_progress.set(next);
         }
         // args: [hash, message]; the queue continues with the next
-        // video, so only the row/status are updated.
+        // video, so only the row/status are updated. An empty hash is a
+        // run-level abort (cancel or hub switch): no video owns it, so
+        // the progress row is cleared instead of stepped.
         CoreEvent::TranscriptionError => {
             let hash = arg_text(&args, 0);
             let message = arg_text(&args, 1);
-            status_note.set(if hash.is_empty() {
-                format!("文字起こしに失敗しました: {message}")
+            if hash.is_empty() {
+                status_note.set(message);
+                transcription_progress.set(None);
             } else {
-                format!("文字起こしに失敗しました ({hash}): {message}")
-            });
-            let progress = transcription_progress.read().clone();
-            transcription_progress.set(crate::home::transcription_item_finished(&progress));
+                status_note.set(format!("文字起こしに失敗しました ({hash}): {message}"));
+                let progress = transcription_progress.read().clone();
+                transcription_progress.set(crate::home::transcription_item_finished(&progress));
+            }
         }
         // Core notifies a completed scan (face_infer worker) with no
         // args; re-request the index through the sink like Angular's

@@ -401,11 +401,23 @@ pub fn clusterize_index<F: Fn(i64) -> Result<Vec<f32>, String>>(
     group_keys: HashSet<String>,
   }
   let mut face_by_id: HashMap<String, Value> = HashMap::new();
+  // personId -> group keys, from one pass over every face (per-person
+  // scans would be O(persons x faces)).
+  let mut groups_by_person: HashMap<String, HashSet<String>> = HashMap::new();
   if let Some(videos) = index.get("videos").and_then(Value::as_object) {
-    for entry in videos.values() {
+    for (hash, entry) in videos {
       if let Some(faces) = entry.get("faces").and_then(Value::as_array) {
         for face in faces {
           face_by_id.insert(face_str(face, "faceId"), face.clone());
+          let gid = face_i64(face, "groupId");
+          if gid >= 0 {
+            if let Some(person_id) = face.get("personId").and_then(Value::as_str) {
+              groups_by_person
+                .entry(person_id.to_string())
+                .or_default()
+                .insert(group_key(hash, gid));
+            }
+          }
         }
       }
     }
@@ -418,21 +430,7 @@ pub fn clusterize_index<F: Fn(i64) -> Result<Vec<f32>, String>>(
         Some(face) => Some(read(face_i64(face, "embeddingIdx"))?),
         None => None,
       };
-      let mut group_keys = HashSet::new();
-      if let Some(videos) = index.get("videos").and_then(Value::as_object) {
-        for (hash, entry) in videos {
-          if let Some(faces) = entry.get("faces").and_then(Value::as_array) {
-            for face in faces {
-              if face.get("personId").and_then(Value::as_str) == Some(person_id.as_str()) {
-                let gid = face_i64(face, "groupId");
-                if gid >= 0 {
-                  group_keys.insert(group_key(hash, gid));
-                }
-              }
-            }
-          }
-        }
-      }
+      let group_keys = groups_by_person.remove(&person_id).unwrap_or_default();
       Ok(PrevPerson {
         record,
         rep_embedding,
@@ -961,4 +959,37 @@ pub fn set_person_representative_in_index(
     }
   }
   true
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn read(_: i64) -> Result<Vec<f32>, String> {
+    Ok(vec![1.0, 0.0])
+  }
+
+  #[test]
+  fn clusterize_keeps_attributes_when_a_persons_group_set_is_unchanged() {
+    let index = json!({
+      "version": 1,
+      "modelId": "m",
+      "clusterThreshold": 0.5,
+      "nextPersonSeq": 2,
+      "videos": {
+        "a": { "status": "done", "faces": [
+          { "faceId": "a-0", "groupId": 0, "personId": "p000001",
+            "embeddingIdx": 0, "quality": 1.0, "representative": true }
+        ]}
+      },
+      "persons": [
+        { "personId": "p000001", "representativeFaceId": "a-0",
+          "attributes": { "age": 30 } }
+      ]
+    });
+    let result = clusterize_index(&index, &read, 0.5).expect("clusterize");
+    assert_eq!(result.persons.len(), 1);
+    assert_eq!(result.persons[0]["personId"], "p000001");
+    assert_eq!(result.persons[0]["attributes"], json!({ "age": 30 }));
+  }
 }

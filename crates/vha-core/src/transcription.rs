@@ -16,7 +16,7 @@
 use std::{
   path::{Path, PathBuf},
   sync::{Arc, Mutex},
-  time::{SystemTime, UNIX_EPOCH},
+  time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use cohere_transcribe_rs::align::is_chinese_or_japanese_script;
@@ -41,6 +41,12 @@ const JOB_LANGUAGE: &str = "auto";
 
 /// Maximum decoder tokens per audio chunk.
 const MAX_TOKENS: usize = 448;
+
+/// Time limit for one ffmpeg audio extraction. Unlike a single frame
+/// grab, this decodes the whole audio track, so the 60-second default
+/// is far too short for long recordings; 30 minutes covers
+/// feature-length input even on slow storage.
+const AUDIO_EXTRACT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// A pause between words that starts a new segment.
 const SEGMENT_GAP_SECONDS: f64 = 0.75;
@@ -430,7 +436,10 @@ fn transcribe_path(
 ) -> Result<(), String> {
   let wav_path = temp_wav_path(hash);
   let result = (|| {
-    crate::face_infer::run_ffmpeg(&extract_audio_args(video_path, &wav_path))?;
+    crate::face_infer::run_ffmpeg_with_timeout(
+      &extract_audio_args(video_path, &wav_path),
+      AUDIO_EXTRACT_TIMEOUT,
+    )?;
     let bytes = std::fs::read(&wav_path)
       .map_err(|error| format!("cannot read extracted audio {}: {error}", wav_path.display()))?;
     let samples = wav_samples(&bytes)?;
@@ -489,6 +498,16 @@ pub fn start_transcription_job(
     for (done, (hash, video_path)) in paths.into_iter().enumerate() {
       if !state.background_work_is_current(generation) {
         eprintln!("transcription cancelled (background generation changed)");
+        // A terminal event: the progress row belongs to this run, and
+        // nothing else would clear it when the run stops early. The
+        // empty hash marks a run-level abort (no single video failed).
+        sink.emit(
+          "transcription-error",
+          vec![
+            Value::String(String::new()),
+            Value::String("文字起こしを中止しました".to_string()),
+          ],
+        );
         return;
       }
       let file_name = video_path

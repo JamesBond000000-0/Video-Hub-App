@@ -52,6 +52,16 @@ pub fn srt_contents(transcript: &TranscriptFile) -> String {
   out
 }
 
+/// Escape a cue payload for WebVTT: `&` and `<` start markup there,
+/// and a line containing `-->` could be mistaken for a timing line, so
+/// the arrow's `>` is escaped too.
+fn vtt_text(text: &str) -> String {
+  text
+    .replace('&', "&amp;")
+    .replace('<', "&lt;")
+    .replace("-->", "--&gt;")
+}
+
 /// Renders `transcript` as WebVTT: a `WEBVTT` header line followed by
 /// unnumbered cues with CRLF line endings, skipping empty segments. An
 /// empty transcript yields just the header.
@@ -65,7 +75,7 @@ pub fn vtt_contents(transcript: &TranscriptFile) -> String {
       "\r\n{} --> {}\r\n{}\r\n",
       vtt_timestamp(segment.start),
       vtt_timestamp(segment.end),
-      segment.text
+      vtt_text(&segment.text)
     ));
   }
   out
@@ -175,6 +185,19 @@ mod tests {
       "さようなら\r\n",
     );
     assert_eq!(vtt_contents(&transcript), expected);
+  }
+
+  #[test]
+  fn vtt_contents_escapes_cue_text_and_breaks_timing_arrows() {
+    let transcript = transcript(vec![segment(0.0, 1.0, "a & b <c> --> d")]);
+    let vtt = vtt_contents(&transcript);
+    // The body line is escaped; the timing line above it keeps its arrow.
+    let body = vtt
+      .lines()
+      .find(|line| line.starts_with("a "))
+      .expect("cue body");
+    assert_eq!(body, "a &amp; b &lt;c> --&gt; d");
+    assert!(!body.contains("-->"));
   }
 
   #[test]
