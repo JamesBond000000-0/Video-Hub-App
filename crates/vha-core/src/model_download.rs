@@ -1,8 +1,9 @@
-//! One-click face and speech model downloads: fetch the selected
-//! pack's files from their official sources (InsightFace GitHub
-//! releases for the buffalo packs, Hugging Face for LVFace-T and the
-//! Cohere Transcribe 2 Nano speech model) into their model folders,
-//! with progress events and cancellation. The models are never bundled
+//! One-click face, speech and semantic embedding model downloads:
+//! fetch the selected pack's files from their official sources
+//! (InsightFace GitHub releases for the buffalo packs, Hugging Face for
+//! LVFace-T, the Cohere Transcribe 2 Nano speech model and the
+//! EmbeddingGemma 2 embedding model) into their model folders, with
+//! progress events and cancellation. The models are never bundled
 //! with the app; this only automates the manual placement the README
 //! describes, at the user's explicit click.
 
@@ -419,18 +420,41 @@ const ASR_MODEL_SHA256: [(&str, &str); 4] = [
   ),
 ];
 
-fn asr_expected_size(name: &str) -> Option<u64> {
-  ASR_MODEL_SIZES
-    .iter()
-    .find(|(known, _)| *known == name)
-    .map(|(_, size)| *size)
+/// A downloadable model's file table: the pack label reported in
+/// progress events, file name/URL pairs, and the pinned sizes and
+/// digests used to reject corrupt or replaced downloads.
+struct ModelFileSet {
+  label: &'static str,
+  files: &'static [(&'static str, &'static str)],
+  sizes: &'static [(&'static str, u64)],
+  digests: &'static [(&'static str, &'static str)],
 }
 
-fn asr_expected_sha256(name: &str) -> Option<&'static str> {
-  ASR_MODEL_SHA256
-    .iter()
-    .find(|(known, _)| *known == name)
-    .map(|(_, digest)| *digest)
+impl ModelFileSet {
+  fn expected_size(&self, name: &str) -> Option<u64> {
+    self
+      .sizes
+      .iter()
+      .find(|(known, _)| *known == name)
+      .map(|(_, size)| *size)
+  }
+
+  fn expected_sha256(&self, name: &str) -> Option<&'static str> {
+    self
+      .digests
+      .iter()
+      .find(|(known, _)| *known == name)
+      .map(|(_, digest)| *digest)
+  }
+}
+
+fn asr_file_set() -> ModelFileSet {
+  ModelFileSet {
+    label: ASR_PACK_LABEL,
+    files: &ASR_MODEL_FILES,
+    sizes: &ASR_MODEL_SIZES,
+    digests: &ASR_MODEL_SHA256,
+  }
 }
 
 /// File name / URL pairs for the speech model, in download order.
@@ -468,35 +492,40 @@ pub fn asr_model_dir() -> Result<PathBuf, String> {
 
 /// A file counts as already downloaded when it is a non-empty regular
 /// file: empty leftovers from an interrupted write are fetched again.
-pub fn asr_file_ready(path: &Path) -> bool {
+pub fn model_file_ready(path: &Path) -> bool {
   fs::metadata(path)
     .map(|meta| meta.is_file() && meta.len() > 0)
     .unwrap_or(false)
 }
 
-/// Fetch every speech model file into `dir`, skipping files that are
-/// already present, then verify all of them exist. Downloads are checked
-/// against the pinned size (and digest where known). Emits the same
-/// `face-download-progress` payloads as the face packs, under the
-/// "asr" pack label.
-fn download_asr_files(sink: &dyn EventSink, dir: &Path, cancel: &AtomicBool) -> Result<(), String> {
+/// Fetch every file of `set` into `dir`, skipping files that are
+/// already present, then verify all of them exist. Downloads are
+/// checked against the pinned size (and digest where known). Emits the
+/// same `face-download-progress` payloads as the face packs, under the
+/// set's pack label.
+fn download_model_files(
+  sink: &dyn EventSink,
+  dir: &Path,
+  cancel: &AtomicBool,
+  set: &ModelFileSet,
+) -> Result<(), String> {
   fs::create_dir_all(dir).map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
-  for &(name, url) in ASR_MODEL_FILES.iter() {
+  for &(name, url) in set.files.iter() {
     if cancel.load(Ordering::Relaxed) {
       return Err("cancelled".to_string());
     }
     let dest = dir.join(name);
-    let expected_size = asr_expected_size(name);
-    if asr_file_ready(&dest) {
+    let expected_size = set.expected_size(name);
+    if model_file_ready(&dest) {
       continue;
     }
     download_file(
       sink,
-      ASR_PACK_LABEL,
+      set.label,
       url,
       &dest,
       cancel,
-      asr_expected_sha256(name),
+      set.expected_sha256(name),
     )?;
     if let Some(size) = expected_size {
       let actual = fs::metadata(&dest).map(|meta| meta.len()).unwrap_or(0);
@@ -508,16 +537,20 @@ fn download_asr_files(sink: &dyn EventSink, dir: &Path, cancel: &AtomicBool) -> 
       }
     }
   }
-  for &(name, _) in ASR_MODEL_FILES.iter() {
-    if !asr_file_ready(&dir.join(name)) {
+  for &(name, _) in set.files.iter() {
+    if !model_file_ready(&dir.join(name)) {
       return Err(format!(
         "Download finished but {name} is missing from {}",
         dir.display()
       ));
     }
   }
-  emit_progress(sink, progress_payload(ASR_PACK_LABEL, "done", 0, 0, ""));
+  emit_progress(sink, progress_payload(set.label, "done", 0, 0, ""));
   Ok(())
+}
+
+fn download_asr_files(sink: &dyn EventSink, dir: &Path, cancel: &AtomicBool) -> Result<(), String> {
+  download_model_files(sink, dir, cancel, &asr_file_set())
 }
 
 /// Download the speech model into `asr_model_dir()`, skipping files
@@ -542,6 +575,182 @@ pub fn download_asr_model(
       sink.as_ref(),
       progress_payload(
         ASR_PACK_LABEL,
+        stage,
+        0,
+        0,
+        if stage == "error" { error } else { "" },
+      ),
+    );
+  }
+  result
+}
+
+/// Folder name of the semantic embedding model under `semantic-models/`.
+const SEMANTIC_MODEL_NAME: &str = "embeddinggemma-2";
+/// Pack label reported in progress events for the semantic model.
+const SEMANTIC_PACK_LABEL: &str = "semantic";
+/// Pinned Hugging Face revision (commit hash) of the semantic embedding
+/// model repository. `main` moves, so every URL below resolves this exact
+/// revision and the sizes and digests belong to it.
+pub const SEMANTIC_MODEL_REVISION: &str = "daa72c51243991dfcaf9f9137d2c573d8f7790c0";
+
+/// The semantic embedding model files and their download URLs. The
+/// model is Apache-2.0 licensed and is never bundled with the app: it is
+/// fetched from Hugging Face only when the user asks for it. The ONNX
+/// graphs keep their weights in the sibling `*_data` files, so those are
+/// downloaded next to them under the names the graphs reference.
+static SEMANTIC_MODEL_FILES: [(&str, &str); 7] = [
+  (
+    "config.json",
+    "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/config.json",
+  ),
+  (
+    "tokenizer.json",
+    "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer.json",
+  ),
+  (
+    "tokenizer_config.json",
+    "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer_config.json",
+  ),
+  (
+    "model.onnx",
+    "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model.onnx",
+  ),
+  (
+    "model.onnx_data",
+    "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model.onnx_data",
+  ),
+  (
+    "vision_encoder.onnx",
+    "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/vision_encoder.onnx",
+  ),
+  (
+    "vision_encoder.onnx_data",
+    "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/vision_encoder.onnx_data",
+  ),
+];
+
+/// Expected byte size of each semantic model file at
+/// [`SEMANTIC_MODEL_REVISION`]. A mismatch means the download is corrupt
+/// or the revision changed; the file is removed instead of being used.
+const SEMANTIC_MODEL_SIZES: [(&str, u64); 7] = [
+  ("config.json", 5_031),
+  ("tokenizer.json", 32_170_510),
+  ("tokenizer_config.json", 1_599),
+  ("model.onnx", 421_421),
+  ("model.onnx_data", 1_084_170_240),
+  ("vision_encoder.onnx", 121_253),
+  ("vision_encoder.onnx_data", 671_026_176),
+];
+
+/// Known SHA-256 values at [`SEMANTIC_MODEL_REVISION`], verified while
+/// the file streams in. The ONNX graphs, their weight files and the
+/// tokenizer are LFS objects, so their digests are the object ids
+/// published by Hugging Face; the small JSON files are not LFS objects,
+/// so their digests were computed from the files served at the pinned
+/// revision.
+const SEMANTIC_MODEL_SHA256: [(&str, &str); 7] = [
+  (
+    "config.json",
+    "8d011bfe08b5e345bbe0b81e5c6fd02c381920b345b986047bc2a33ce7b90d1d",
+  ),
+  (
+    "tokenizer.json",
+    "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+  ),
+  (
+    "tokenizer_config.json",
+    "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874",
+  ),
+  (
+    "model.onnx",
+    "bc47de15f81208a5c99e5ab10f746d5e33b51ea228b7dc0bef9c133a94f1c1c3",
+  ),
+  (
+    "model.onnx_data",
+    "9fd452bfc6916e5a92f080f8dada35598ca4512b21c65897d4c5974d5f9630a2",
+  ),
+  (
+    "vision_encoder.onnx",
+    "a3fb44f8b5b152cfee6afe16e2cd69e774b7e1d3b822d1db1190ddf7b08b575e",
+  ),
+  (
+    "vision_encoder.onnx_data",
+    "ca8d28c99feb8129618f141978a27adae25090e0dadb68a30c235e191c01e37e",
+  ),
+];
+
+fn semantic_file_set() -> ModelFileSet {
+  ModelFileSet {
+    label: SEMANTIC_PACK_LABEL,
+    files: &SEMANTIC_MODEL_FILES,
+    sizes: &SEMANTIC_MODEL_SIZES,
+    digests: &SEMANTIC_MODEL_SHA256,
+  }
+}
+
+/// File name / URL pairs for the semantic embedding model, in download
+/// order.
+pub fn semantic_model_files() -> &'static [(&'static str, &'static str)] {
+  &SEMANTIC_MODEL_FILES
+}
+
+/// Resolve the semantic model folder under explicit roots, the same way
+/// the speech model folder is resolved.
+fn semantic_model_dir_with(
+  portable: Option<PathBuf>,
+  config: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+  let base = match portable {
+    Some(dir) => dir,
+    None => config
+      .ok_or_else(|| "Cannot determine the operating system configuration directory".to_string())?
+      .join("video-hub-app-2"),
+  };
+  Ok(base.join("semantic-models").join(SEMANTIC_MODEL_NAME))
+}
+
+/// Where the semantic embedding model files live:
+/// `<userData>/semantic-models/embeddinggemma-2/`, with `userData` being
+/// `PORTABLE_EXECUTABLE_DIR` in a portable build and otherwise the app
+/// settings directory.
+pub fn semantic_model_dir() -> Result<PathBuf, String> {
+  semantic_model_dir_with(
+    std::env::var_os("PORTABLE_EXECUTABLE_DIR").map(PathBuf::from),
+    dirs::config_dir(),
+  )
+}
+
+fn download_semantic_files(
+  sink: &dyn EventSink,
+  dir: &Path,
+  cancel: &AtomicBool,
+) -> Result<(), String> {
+  download_model_files(sink, dir, cancel, &semantic_file_set())
+}
+
+/// Download the semantic embedding model into [`semantic_model_dir()`],
+/// skipping files already present and emitting `face-download-progress`
+/// events (pack "semantic"). Shares the single-flight model-download
+/// slot with the face packs and the speech model. Designed to run on a
+/// background thread; pair with the VhaState begin/finish bookkeeping
+/// done here.
+pub fn download_semantic_model(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+  let Some(cancel) = state.begin_model_download() else {
+    return Ok(());
+  };
+  let result =
+    semantic_model_dir().and_then(|dir| download_semantic_files(sink.as_ref(), &dir, &cancel));
+  state.finish_model_download();
+  if let Err(error) = &result {
+    let stage = if error == "cancelled" { "cancelled" } else { "error" };
+    emit_progress(
+      sink.as_ref(),
+      progress_payload(
+        SEMANTIC_PACK_LABEL,
         stage,
         0,
         0,
@@ -673,38 +882,148 @@ mod tests {
       );
       assert!(!url.contains("/resolve/main/"), "{url} must not follow main");
       assert!(url.ends_with(&format!("/{name}")), "{url} should end with {name}");
-      assert!(asr_expected_size(name).is_some(), "{name} should have a pinned size");
+      assert!(asr_file_set().expected_size(name).is_some(), "{name} should have a pinned size");
     }
     // Every file has a pinned digest at the revision.
     for (name, _) in files {
       assert!(
-        asr_expected_sha256(name).is_some(),
+        asr_file_set().expected_sha256(name).is_some(),
         "{name} should have a pinned digest"
       );
     }
     assert_eq!(
-      asr_expected_sha256("config.json"),
+      asr_file_set().expected_sha256("config.json"),
       Some("257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95")
     );
     assert_eq!(
-      asr_expected_sha256("model.safetensors"),
+      asr_file_set().expected_sha256("model.safetensors"),
       Some("4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14")
     );
-    assert_eq!(asr_expected_size("model.safetensors"), Some(912_147_414));
+    assert_eq!(asr_file_set().expected_size("model.safetensors"), Some(912_147_414));
   }
 
   #[test]
-  fn asr_file_ready_requires_a_non_empty_regular_file() {
+  fn semantic_model_dir_resolves_portable_and_settings_roots() {
+    let portable = std::env::temp_dir().join("vha-semantic-portable");
+    let config = std::env::temp_dir().join("vha-semantic-config");
+    let model = Path::new("semantic-models").join("embeddinggemma-2");
+    assert_eq!(
+      semantic_model_dir_with(Some(portable.clone()), Some(config.clone())).expect("portable"),
+      portable.join(&model)
+    );
+    assert_eq!(
+      semantic_model_dir_with(None, Some(config.clone())).expect("settings dir"),
+      config.join("video-hub-app-2").join(&model)
+    );
+    assert!(semantic_model_dir_with(None, None).is_err());
+  }
+
+  #[test]
+  fn semantic_model_files_lists_pinned_hugging_face_urls() {
+    let files = semantic_model_files();
+    assert_eq!(
+      files.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+      vec![
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "model.onnx",
+        "model.onnx_data",
+        "vision_encoder.onnx",
+        "vision_encoder.onnx_data"
+      ]
+    );
+    let prefix = format!(
+      "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/{SEMANTIC_MODEL_REVISION}/"
+    );
+    for (name, url) in files {
+      assert!(
+        url.starts_with(&prefix),
+        "{url} should resolve the pinned revision {SEMANTIC_MODEL_REVISION}"
+      );
+      assert!(!url.contains("/resolve/main/"), "{url} must not follow main");
+      assert!(url.ends_with(&format!("/{name}")), "{url} should end with {name}");
+      assert!(
+        semantic_file_set().expected_size(name).is_some(),
+        "{name} should have a pinned size"
+      );
+      assert!(
+        semantic_file_set().expected_sha256(name).is_some(),
+        "{name} should have a pinned digest"
+      );
+    }
+    // The ONNX graphs and their weight files live under onnx/ upstream.
+    for name in [
+      "model.onnx",
+      "model.onnx_data",
+      "vision_encoder.onnx",
+      "vision_encoder.onnx_data",
+    ] {
+      let url = files
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map(|(_, url)| *url)
+        .expect(name);
+      assert!(url.contains("/onnx/"), "{url}");
+    }
+    assert_eq!(
+      semantic_file_set().expected_size("model.onnx_data"),
+      Some(1_084_170_240)
+    );
+    assert_eq!(
+      semantic_file_set().expected_sha256("model.onnx_data"),
+      Some("9fd452bfc6916e5a92f080f8dada35598ca4512b21c65897d4c5974d5f9630a2")
+    );
+  }
+
+  #[test]
+  fn semantic_download_skips_files_already_present() {
+    let root = std::env::temp_dir().join(format!("vha-semantic-skip-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create test dir");
+    for (name, _) in semantic_model_files() {
+      fs::write(root.join(name), b"already here").expect("seed file");
+    }
+    let sink = CollectingSink::default();
+    download_semantic_files(&sink, &root, &AtomicBool::new(false)).expect("skip everything");
+    let events = sink.events.lock().expect("sink lock");
+    assert_eq!(events.len(), 1, "no download events when every file exists");
+    assert_eq!(events[0].0, "face-download-progress");
+    assert_eq!(events[0].1[0]["stage"], json!("done"));
+    assert_eq!(events[0].1[0]["pack"], json!("semantic"));
+    drop(events);
+    fs::remove_dir_all(root).expect("cleanup");
+  }
+
+  /// Real end-to-end download of the semantic embedding model from
+  /// Hugging Face. Ignored by default: needs network access and a
+  /// ~1.8 GB transfer. Run with:
+  /// cargo test --manifest-path crates/vha-core/Cargo.toml download_semantic_model_end_to_end -- --ignored
+  #[test]
+  #[ignore]
+  fn download_semantic_model_end_to_end() {
+    let root = std::env::temp_dir().join(format!("vha-semantic-dl-e2e-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let sink = CollectingSink::default();
+    download_semantic_files(&sink, &root, &AtomicBool::new(false)).expect("download");
+    for (name, _) in semantic_model_files() {
+      assert!(model_file_ready(&root.join(name)), "{name} should be downloaded");
+    }
+    fs::remove_dir_all(root).expect("cleanup");
+  }
+
+  #[test]
+  fn model_file_ready_requires_a_non_empty_regular_file() {
     let root = std::env::temp_dir().join(format!("vha-asr-ready-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).expect("create test dir");
     let path = root.join("config.json");
-    assert!(!asr_file_ready(&path), "missing file is not ready");
+    assert!(!model_file_ready(&path), "missing file is not ready");
     fs::write(&path, b"").expect("write empty file");
-    assert!(!asr_file_ready(&path), "empty file is not ready");
+    assert!(!model_file_ready(&path), "empty file is not ready");
     fs::write(&path, b"{}").expect("write file");
-    assert!(asr_file_ready(&path), "non-empty file is ready");
-    assert!(!asr_file_ready(&root), "a directory is not ready");
+    assert!(model_file_ready(&path), "non-empty file is ready");
+    assert!(!model_file_ready(&root), "a directory is not ready");
     fs::remove_dir_all(root).expect("cleanup");
   }
 
@@ -738,7 +1057,7 @@ mod tests {
     let sink = CollectingSink::default();
     download_asr_files(&sink, &root, &AtomicBool::new(false)).expect("download");
     for (name, _) in asr_model_files() {
-      assert!(asr_file_ready(&root.join(name)), "{name} should be downloaded");
+      assert!(model_file_ready(&root.join(name)), "{name} should be downloaded");
     }
     fs::remove_dir_all(root).expect("cleanup");
   }

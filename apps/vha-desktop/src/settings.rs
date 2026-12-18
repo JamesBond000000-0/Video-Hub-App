@@ -1708,7 +1708,7 @@ pub fn SettingsView(
                 .map(|(name, _)| {
                     (
                         name.to_string(),
-                        vha_core::model_download::asr_file_ready(&dir.join(name)),
+                        vha_core::model_download::model_file_ready(&dir.join(name)),
                     )
                 })
                 .collect()
