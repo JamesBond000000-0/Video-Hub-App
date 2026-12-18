@@ -65,6 +65,7 @@ mod filters;
 mod grid;
 mod meta_editor;
 mod playlists_panel;
+mod semantic_ui;
 mod smart_bins_panel;
 mod tiles;
 
@@ -74,6 +75,14 @@ pub(crate) use self::export_ui::{
     EngineClick, EngineLoadState, TranscriptionEvent, TranscriptionProgress, engine_click,
     engine_load_finished, refresh_transcript_index, transcript_index_for,
     transcription_event_applied, transcription_progress_text,
+};
+pub(crate) use self::semantic_ui::{
+    SemanticEvent, SemanticProgress, refresh_semantic_index, semantic_event_applied,
+    semantic_index_for, semantic_progress_text,
+};
+use self::semantic_ui::{
+    active_semantic_vector, semantic_queue, semantic_scores, similar_target_label,
+    sort_by_similarity,
 };
 use self::export_ui::{
     CONTACT_SHEET_MAX_TILES, SubtitleFormat, contact_sheet_batch, contact_sheet_sources,
@@ -1222,6 +1231,20 @@ pub struct FilterProps {
     pub sort_opt_time: bool,
     pub sort_opt_times_played: bool,
     pub sort_opt_year: bool,
+    /// `appState.semanticSearchEnabled` gate for the semantic filter row
+    /// and the similar-video menu entry.
+    pub semantic_on: bool,
+    /// App-owned semantic search text; its embedding is computed by the
+    /// App (debounced) and cached in `semantic_embedding`.
+    pub semantic_query: Signal<String>,
+    /// App-owned similar-to target hash (context menu). Kept apart from
+    /// the text so its saved vector is used with no inference.
+    pub similar_target: Signal<Option<String>>,
+    /// App-owned cached query embedding `(text it was computed from,
+    /// vector)`; a cache whose text no longer matches is ignored.
+    pub semantic_embedding: Signal<Option<(String, Arc<Vec<f32>>)>>,
+    /// Reports semantic input edits to the App (debounced embedding).
+    pub on_semantic_query: EventHandler<String>,
 }
 
 /// Display state for [`HomeView`]: view mode, tile width, focus
@@ -1353,6 +1376,13 @@ pub fn HomeView(
     /// App-owned transcript filter tokens (AND, whitespace-separated
     /// substrings).
     transcript_tokens: Signal<Vec<String>>,
+    /// App-owned semantic embedding index (hash -> saved embedding),
+    /// rebuilt on hub open and refreshed per indexed item. Behind an
+    /// Arc so passing it around is cheap.
+    semantic_index: Signal<Arc<std::collections::HashMap<String, vha_core::semantic::SemanticEntry>>>,
+    /// Queue a semantic embedding index run (toolbar button):
+    /// `(hash, thumbnail file)` pairs.
+    on_semantic_index: EventHandler<Vec<(String, PathBuf)>>,
     /// App-owned extended properties for the open hub (sidecar-backed,
     /// hash-keyed): the filter stage, the details-pane editor and the
     /// CSV export read it.
@@ -1928,6 +1958,37 @@ pub fn HomeView(
             in_strict_range(value, &range)
         });
     }
+    // Semantic search (embedding-based): the active query vector is the
+    // context-menu similar target when set, else the cached text
+    // embedding (only while it still matches the input). Items without a
+    // stored embedding are excluded while a query is active; an empty
+    // query passes everything (AND with the filters above).
+    let semantic_index_now = semantic_index.read().clone();
+    let semantic_text_now = filters.semantic_query.read().clone();
+    let similar_now = filters.similar_target.read().clone();
+    let semantic_embedding_now = filters.semantic_embedding.read().clone();
+    let semantic_vector_now = if filters.semantic_on {
+        active_semantic_vector(
+            &semantic_text_now,
+            similar_now.as_deref(),
+            semantic_embedding_now.as_ref(),
+            &semantic_index_now,
+        )
+    } else {
+        None
+    };
+    let semantic_scores_now: Option<std::collections::HashMap<String, f64>> = semantic_vector_now
+        .as_deref()
+        .map(|query| semantic_scores(query, &semantic_index_now));
+    if let Some(scores) = &semantic_scores_now {
+        filtered.retain(|item| scores.contains_key(&item.hash));
+        // Similarity sort is meaningful only with a query; without one
+        // the sort stage keeps the traditional order (Similarity is a
+        // no-op there, like Default).
+        if *filters.sort_mode.read() == SortMode::Similarity {
+            sort_by_similarity(&mut filtered, scores);
+        }
+    }
     // Toolbar count = filtered length before sorting (Angular
     // countPipe position; sorting never changes the count). The
     // count stays pre-folder-collapse: folder synthetics never
@@ -2249,6 +2310,7 @@ pub fn HomeView(
         sort_entries.push((SortMode::PlaylistAsc, "プレイリスト ▲"));
         sort_entries.push((SortMode::PlaylistDesc, "プレイリスト ▼"));
     }
+    sort_entries.push((SortMode::Similarity, "類似度順"));
     sort_entries.push((SortMode::Random, "ランダム"));
     if !sort_entries.iter().any(|(mode, _)| *mode == sort_mode_now) {
         sort_entries.push((sort_mode_now, sort_mode_now.to_setting()));
@@ -2472,6 +2534,11 @@ pub fn HomeView(
     // when non-empty, otherwise every filtered item in display order.
     let transcription_targets =
         transcription_queue(&items, &display_indices, &selection_set, &hub_object);
+    // Semantic index button inputs: the queue is built on click (it
+    // stats every thumbnail, so it must not run per render). The item
+    // list sits behind an Arc so the handler capture is a pointer clone.
+    let semantic_items = Arc::new(items.clone());
+    let semantic_hub = hub_object.clone();
     let view_height = if is_full {
         FULL_VIEWPORT_H as usize
     } else {
@@ -2934,6 +3001,22 @@ pub fn HomeView(
                     },
                     "文字起こし"
                 }
+                button {
+                    class: "btn",
+                    title: "ハブ内の動画の意味埋め込みインデックスを作成",
+                    onclick: {
+                        let queue_items = semantic_items.clone();
+                        let queue_hub = semantic_hub.clone();
+                        let queue_hub_path = hub_path;
+                        move |_| {
+                            let queue = hub_asset_folder(&queue_hub_path.read(), &queue_hub)
+                                .map(|folder| semantic_queue(queue_items.as_slice(), &folder))
+                                .unwrap_or_default();
+                            on_semantic_index.call(queue);
+                        }
+                    },
+                    "セマンティック"
+                }
             }
             if !union_now.is_empty()
                 || !intersection_now.is_empty()
@@ -3182,6 +3265,55 @@ pub fn HomeView(
                     toggle_on: true,
                     split_whitespace: true,
                     mounted_inputs: search_inputs_mounted,
+                }
+                if filters.semantic_on {
+                    div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;",
+                        span { style: "font-weight: bold; font-size: 12px;", "セマンティック検索" }
+                        input {
+                            "aria-label": "semantic search",
+                            r#type: "text",
+                            placeholder: "意味で検索 (例: 赤い車が走る映像)",
+                            value: "{semantic_text_now}",
+                            oninput: {
+                                let mut text_input = filters.semantic_query;
+                                let mut similar_clear = filters.similar_target;
+                                let report = filters.on_semantic_query;
+                                move |e: FormEvent| {
+                                    let value = e.value();
+                                    text_input.set(value.clone());
+                                    // Typing replaces the similar-to mode.
+                                    similar_clear.set(None);
+                                    report.call(value);
+                                }
+                            },
+                            class: "field search-input",
+                        }
+                        if let Some(target) = similar_now.clone() {
+                            {
+                                let label = similar_target_label(&items, &target);
+                                let mut similar_clear = filters.similar_target;
+                                let mut text_clear = filters.semantic_query;
+                                rsx! {
+                                    span { class: "meta", "似ている動画: {label}" }
+                                    button {
+                                        class: "btn",
+                                        title: "類似モードを解除",
+                                        onclick: move |_| {
+                                            similar_clear.set(None);
+                                            text_clear.set(String::new());
+                                        },
+                                        "✕"
+                                    }
+                                }
+                            }
+                        } else if !semantic_text_now.trim().is_empty()
+                            && semantic_embedding_now
+                                .as_ref()
+                                .is_none_or(|(text, _)| text != &semantic_text_now)
+                        {
+                            span { class: "meta", "埋め込み中…" }
+                        }
+                    }
                 }
                 TagFilterRow {
                     key: "extendedProperties",
@@ -4712,6 +4844,14 @@ pub fn HomeView(
                                             let mut close_delete = context_menu;
                                             let mut open_delete = delete_confirm;
                                             let delete_targets = context_targets.clone();
+                                            let mut close_similar = context_menu;
+                                            let similar_hash = menu_hash.clone();
+                                            let semantic_index_menu = semantic_index_now.clone();
+                                            let mut similar_set = filters.similar_target;
+                                            let mut semantic_text_set = filters.semantic_query;
+                                            let mut sort_similarity = filters.sort_mode;
+                                            let mut similar_status = status_note;
+                                            let semantic_on_menu = filters.semantic_on;
                                             let play_open = on_open;
                                             let favorite_meta = on_meta_mutate;
                                             // Navigation entries switch the global
@@ -4760,6 +4900,30 @@ pub fn HomeView(
                                                         details_mode.set(ViewMode::Details);
                                                     },
                                                     "詳細を開く"
+                                                }
+                                                if semantic_on_menu {
+                                                    button {
+                                                        class: "context-menu-item",
+                                                        onclick: move |_| {
+                                                            close_similar.set(None);
+                                                            if semantic_index_menu.contains_key(&similar_hash) {
+                                                                // Similar mode is its own filter
+                                                                // state, not a marker inside the
+                                                                // text field: the saved vector is
+                                                                // used directly (no inference) and
+                                                                // the text input stays empty.
+                                                                semantic_text_set.set(String::new());
+                                                                similar_set.set(Some(similar_hash.clone()));
+                                                                sort_similarity.set(SortMode::Similarity);
+                                                            } else {
+                                                                similar_status.set(
+                                                                    "この動画の埋め込みがありません。先に「セマンティック」でインデックスを作成してください。"
+                                                                        .to_string(),
+                                                                );
+                                                            }
+                                                        },
+                                                        "似ている動画を探す"
+                                                    }
                                                 }
                                                 div { class: "context-menu-sep" }
                                                 button {

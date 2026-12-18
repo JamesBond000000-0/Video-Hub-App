@@ -67,6 +67,10 @@ pub(crate) enum SortMode {
     PlaylistAsc,
     PlaylistDesc,
     Random,
+    /// Semantic similarity to the active semantic query. The order
+    /// itself is applied by the home pipeline before sorting; this
+    /// mode is a no-op here (like Default) so the pre-order stands.
+    Similarity,
     SizeAsc,
     SizeDesc,
     StarAsc,
@@ -107,6 +111,7 @@ impl SortMode {
             "playlistAsc" => SortMode::PlaylistAsc,
             "playlistDesc" => SortMode::PlaylistDesc,
             "random" => SortMode::Random,
+            "similarity" => SortMode::Similarity,
             "sizeAsc" => SortMode::SizeAsc,
             "sizeDesc" => SortMode::SizeDesc,
             "starAsc" => SortMode::StarAsc,
@@ -147,6 +152,7 @@ impl SortMode {
             SortMode::PlaylistAsc => "playlistAsc",
             SortMode::PlaylistDesc => "playlistDesc",
             SortMode::Random => "random",
+            SortMode::Similarity => "similarity",
             SortMode::SizeAsc => "sizeAsc",
             SortMode::SizeDesc => "sizeDesc",
             SortMode::StarAsc => "starAsc",
@@ -293,7 +299,7 @@ fn file_sort_key(item: &GridItem, mode: SortMode) -> SortKey {
         SortMode::YearAsc | SortMode::YearDesc => {
             SortKey::OptNum(item.year.map(|year| year as f64))
         }
-        SortMode::Default | SortMode::Random => SortKey::Num(0.0),
+        SortMode::Default | SortMode::Random | SortMode::Similarity => SortKey::Num(0.0),
     }
 }
 
@@ -338,7 +344,7 @@ fn folder_sort_key(folder: &FolderItem, mode: SortMode) -> SortKey {
             SortKey::Num(folder.times_played_max)
         }
         SortMode::YearAsc | SortMode::YearDesc => SortKey::OptNum(None),
-        SortMode::Default | SortMode::Random => SortKey::Num(0.0),
+        SortMode::Default | SortMode::Random | SortMode::Similarity => SortKey::Num(0.0),
     }
 }
 
@@ -384,7 +390,7 @@ fn cmp_sort_keys(a: &SortKey, b: &SortKey, mode: SortMode) -> Ordering {
 /// reseeds when the mode is (re)selected).
 pub(crate) fn sort_items(items: &mut Vec<GridItem>, mode: SortMode, shuffle_seed: u64) {
     match mode {
-        SortMode::Default => {}
+        SortMode::Default | SortMode::Similarity => {}
         SortMode::Random => shuffle(items, shuffle_seed),
         _ => items.sort_by(|a, b| {
             cmp_sort_keys(&file_sort_key(a, mode), &file_sort_key(b, mode), mode)
@@ -605,7 +611,7 @@ pub(crate) fn sort_rows(rows: &mut Vec<GridRow>, mode: SortMode, shuffle_seed: u
         }
     }
     match mode {
-        SortMode::Default => {}
+        SortMode::Default | SortMode::Similarity => {}
         SortMode::Random => shuffle(&mut rest, shuffle_seed),
         _ => rest.sort_by(|a, b| {
             cmp_sort_keys(&row_sort_key(a, mode), &row_sort_key(b, mode), mode)
@@ -1011,6 +1017,7 @@ mod tests {
             (SortMode::PlaylistAsc, "playlistAsc"),
             (SortMode::PlaylistDesc, "playlistDesc"),
             (SortMode::Random, "random"),
+            (SortMode::Similarity, "similarity"),
             (SortMode::SizeAsc, "sizeAsc"),
             (SortMode::SizeDesc, "sizeDesc"),
             (SortMode::StarAsc, "starAsc"),
@@ -1038,6 +1045,25 @@ mod tests {
         let mut items = vec![item("c"), item("a"), item("b")];
         sort_items(&mut items, SortMode::Default, 42);
         assert_eq!(hashes(&items), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn sort_similarity_keeps_the_preordered_sequence() {
+        // Similarity order is applied by the home pipeline before
+        // sorting; the sort stage itself must not disturb it.
+        let mut items = vec![item("b"), item("c"), item("a")];
+        sort_items(&mut items, SortMode::Similarity, 42);
+        assert_eq!(hashes(&items), ["b", "c", "a"]);
+        let mut rows: Vec<GridRow> = items.into_iter().map(GridRow::File).collect();
+        sort_rows(&mut rows, SortMode::Similarity, 42);
+        let row_hashes: Vec<&str> = rows
+            .iter()
+            .map(|row| match row {
+                GridRow::File(item) => item.hash.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(row_hashes, ["b", "c", "a"]);
     }
 
     #[test]

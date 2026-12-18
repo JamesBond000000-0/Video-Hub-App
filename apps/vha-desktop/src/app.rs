@@ -20,6 +20,7 @@ use dioxus::prelude::*;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use vha_core::events::CoreEvent;
+use vha_core::semantic::{SemanticEngine, SemanticEntry};
 use vha_core::state::VhaState;
 
 use crate::close_state::{
@@ -316,6 +317,11 @@ fn handle_event(
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
     mut semantic_progress: Signal<Option<crate::home::SemanticProgress>>,
+    mut semantic_index: Signal<Arc<std::collections::HashMap<String, SemanticEntry>>>,
+    mut semantic_query: Signal<String>,
+    mut similar_target: Signal<Option<String>>,
+    mut semantic_embedding: Signal<Option<(String, Arc<Vec<f32>>)>>,
+    mut semantic_download: Signal<Value>,
     mut transcript_version: Signal<u64>,
     mut transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
     mut transcript_tokens: Signal<Vec<String>>,
@@ -422,6 +428,10 @@ fn handle_event(
             // hub) from owned copies taken before the hub value moves
             // into its Signal. `None` means no hub object at all.
             let transcript_index_build = hub_value
+                .as_ref()
+                .map(|hub| (path.clone(), hub.clone()));
+            // Same owned snapshot for the semantic embedding index.
+            let semantic_index_build = hub_value
                 .as_ref()
                 .map(|hub| (path.clone(), hub.clone()));
             // Same owned snapshot for the extended-properties sidecar
@@ -534,6 +544,40 @@ fn handle_event(
                 }
                 None => transcript_index.set(Arc::new(std::collections::HashMap::new())),
             }
+            // Semantic embedding index for the incoming hub, built off
+            // the UI thread exactly like the transcript index above
+            // (reading every sidecar can be slow on a big hub). A build
+            // whose hub was replaced meanwhile is dropped by the path
+            // check; a failed build leaves an empty index and says so.
+            match semantic_index_build {
+                Some((index_path, index_hub)) => {
+                    semantic_index.set(Arc::new(std::collections::HashMap::new()));
+                    let path_for_task = index_path.clone();
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::home::semantic_index_for(
+                            &index_path,
+                            &index_hub,
+                        ));
+                    });
+                    let mut index_signal = semantic_index;
+                    let mut status_signal = status_note;
+                    let hub_path_signal = hub_path;
+                    spawn(async move {
+                        let Ok(result) = rx.await else { return };
+                        if *hub_path_signal.read() != path_for_task {
+                            return;
+                        }
+                        match result {
+                            Ok(index) => index_signal.set(Arc::new(index)),
+                            Err(error) => status_signal.set(format!(
+                                "セマンティック検索インデックスを読み込めませんでした: {error}"
+                            )),
+                        }
+                    });
+                }
+                None => semantic_index.set(Arc::new(std::collections::HashMap::new())),
+            }
             // Extended properties are hub-scoped like the transcript
             // index: the filter tokens clear and the sidecar reloads from
             // the incoming hub's asset folder. A corrupt sidecar leaves an
@@ -580,8 +624,12 @@ fn handle_event(
             // the worker stops on the generation change, and its
             // progress row must not survive the switch.
             transcription_progress.set(None);
-            // Same for a semantic index run.
+            // Same for a semantic index run, and the query state
+            // (text, similar target, cached embedding) is hub-scoped.
             semantic_progress.set(None);
+            semantic_query.set(String::new());
+            similar_target.set(None);
+            semantic_embedding.set(None);
             // Folder navigation path is hub-scoped too (Slice 8):
             // a stale prefix from the previous hub would filter the
             // new grid to an empty folder view. Cleared here on
@@ -712,10 +760,13 @@ fn handle_event(
         // args: [progress]
         CoreEvent::FaceDownloadProgress => {
             let payload = args.into_iter().next().unwrap_or(Value::Null);
-            // Face packs and the speech model share this channel; the
-            // speech model's "asr" pack feeds the transcription section.
+            // Face packs, the speech model and the semantic embedding
+            // model share this channel; each non-face pack feeds its own
+            // settings section.
             if crate::settings::is_asr_download(&payload) {
                 asr_download.set(payload);
+            } else if crate::settings::is_semantic_download(&payload) {
+                semantic_download.set(payload);
             } else {
                 face_download.set(payload);
             }
@@ -797,6 +848,20 @@ fn handle_event(
         }
         // args: [hash]; one thumbnail's embedding was saved.
         CoreEvent::SemanticDone => {
+            let hash = arg_text(&args, 0);
+            if !hash.is_empty() {
+                let hub_now = hub_object.read().clone();
+                if let Some(hub) = hub_now {
+                    let hub_path_now = hub_path.read().clone();
+                    let mut index = semantic_index.write();
+                    crate::home::refresh_semantic_index(
+                        Arc::make_mut(&mut index),
+                        &hub_path_now,
+                        &hub,
+                        &hash,
+                    );
+                }
+            }
             let progress = semantic_progress.read().clone();
             let next = crate::home::semantic_event_applied(
                 &progress,
@@ -1226,6 +1291,146 @@ fn start_transcription_run(
             }));
         }
         Err(error) => status.set(format!("文字起こしを開始できません: {error}")),
+    }
+}
+
+/// Start a semantic index run and mirror it in the header: the progress
+/// row appears as soon as the job is queued (the `semantic-*` events
+/// update it later), or the status note carries the failure.
+fn start_semantic_run(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    engine: &Arc<Mutex<SemanticEngine>>,
+    asset_dir: std::path::PathBuf,
+    queue: Vec<(String, std::path::PathBuf)>,
+    progress: &mut Signal<Option<crate::home::SemanticProgress>>,
+    status: &mut Signal<String>,
+) {
+    let total = queue.len() as u64;
+    match vha_core::semantic::start_semantic_index_job(state, sink, engine, asset_dir, queue) {
+        Ok(()) => {
+            status.set("セマンティック検索のインデックス作成を開始しました".to_string());
+            progress.set(Some(crate::home::SemanticProgress {
+                done: 0,
+                total,
+                file_name: String::new(),
+            }));
+        }
+        Err(error) => status.set(format!("セマンティック検索を開始できません: {error}")),
+    }
+}
+
+/// Start loading the semantic embedding engine off the UI thread and run
+/// `on_ready` in the UI task once it is cached. The model files are
+/// checked first: a missing model is a clear status note, never a load
+/// attempt. Returns false when no load was started.
+fn start_semantic_engine_load(
+    cache: Arc<Mutex<Option<Arc<Mutex<SemanticEngine>>>>>,
+    mut loading: Signal<crate::home::EngineLoadState>,
+    settings: Signal<Value>,
+    mut status: Signal<String>,
+    on_ready: impl FnOnce(Arc<Mutex<SemanticEngine>>) + 'static,
+) -> bool {
+    let model_dir = match vha_core::model_download::semantic_model_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            status.set(format!(
+                "セマンティック検索: モデルフォルダを特定できません: {error}"
+            ));
+            return false;
+        }
+    };
+    let missing: Vec<&str> = vha_core::model_download::semantic_model_files()
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !vha_core::model_download::model_file_ready(&model_dir.join(name)))
+        .collect();
+    if !missing.is_empty() {
+        status.set(format!(
+            "セマンティック検索: 埋め込みモデルが未ダウンロードです（{}）。設定画面からダウンロードしてください。",
+            missing.join("、")
+        ));
+        return false;
+    }
+    let (next_state, click) = crate::home::engine_click(*loading.read());
+    if click == crate::home::EngineClick::AlreadyLoading {
+        status.set("セマンティック検索: モデルを読み込み中です…".to_string());
+        return false;
+    }
+    loading.set(next_state);
+    status.set("セマンティック検索: モデルを読み込み中…".to_string());
+    let provider_settings = settings.read().clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let result = SemanticEngine::load_from_settings(&model_dir, &provider_settings);
+        let _ = tx.send(result);
+    });
+    spawn(async move {
+        let loaded = match rx.await {
+            Ok(Ok(engine)) => Some(engine),
+            Ok(Err(error)) => {
+                status.set(format!("セマンティック検索: {error}"));
+                None
+            }
+            Err(_) => {
+                status.set(
+                    "セマンティック検索: モデルの読み込み結果を受け取れませんでした".to_string(),
+                );
+                None
+            }
+        };
+        let Some(loaded) = loaded else {
+            loading.set(crate::home::engine_load_finished(
+                crate::home::EngineLoadState::Loading,
+                false,
+            ));
+            return;
+        };
+        let engine = Arc::new(Mutex::new(loaded));
+        match cache.lock() {
+            Ok(mut slot) => *slot = Some(engine.clone()),
+            Err(_) => {
+                status.set("セマンティック検索: エンジン状態を利用できません".to_string());
+                loading.set(crate::home::engine_load_finished(
+                    crate::home::EngineLoadState::Loading,
+                    false,
+                ));
+                return;
+            }
+        }
+        loading.set(crate::home::engine_load_finished(
+            crate::home::EngineLoadState::Loading,
+            true,
+        ));
+        on_ready(engine);
+    });
+    true
+}
+
+/// Embed one search query on a worker thread and cache it under its
+/// text. Inference never runs on the UI thread; the cache key lets the
+/// Home stage ignore a result from an older keystroke.
+async fn embed_semantic_query(
+    engine: Arc<Mutex<SemanticEngine>>,
+    text: String,
+    mut embedding: Signal<Option<(String, Arc<Vec<f32>>)>>,
+    mut status: Signal<String>,
+) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let embed_text = text.clone();
+    std::thread::spawn(move || {
+        let result = match engine.lock() {
+            Ok(engine) => engine.embed_text(&embed_text, true),
+            Err(_) => Err("セマンティック検索エンジンの状態が不正です".to_string()),
+        };
+        let _ = tx.send(result);
+    });
+    match rx.await {
+        Ok(Ok(vector)) => embedding.set(Some((text, Arc::new(vector)))),
+        Ok(Err(error)) => status.set(format!("セマンティック検索: {error}")),
+        Err(_) => {
+            status.set("セマンティック検索: 埋め込み結果を受け取れませんでした".to_string())
+        }
     }
 }
 
@@ -1814,8 +2019,24 @@ pub fn App() -> Element {
     // `face-download-progress` events whose pack is "asr").
     let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
     // Semantic index progress row (None = no run); the worker lives in
-    // core and the UI that starts it arrives in the next slice.
+    // core.
     let semantic_progress = use_signal(|| None::<crate::home::SemanticProgress>);
+    // Semantic search state (Slice 4): the hub's embedding index (Arc,
+    // like `transcript_index`), the text query and its debounced cached
+    // embedding, the similar-to target set from the context menu, and
+    // the embedding model's download payload. The query embedding cache
+    // is keyed by the text it was computed from, so a stale result from
+    // an older keystroke never filters.
+    let semantic_index = use_signal(|| {
+        Arc::new(std::collections::HashMap::<String, SemanticEntry>::new())
+    });
+    let semantic_query = use_signal(String::new);
+    let similar_target = use_signal(|| None::<String>);
+    let semantic_embedding = use_signal(|| None::<(String, Arc<Vec<f32>>)>);
+    // Engine-cache lifecycle while the first semantic model load runs on
+    // a background thread; shared by the index run and query embedding.
+    let semantic_loading = use_signal(crate::home::EngineLoadState::default);
+    let semantic_download = use_signal(|| Value::Null);
     // Engine-cache lifecycle while the first-run speech model load
     // runs on a background thread; `Loading` turns a second click into
     // a note instead of a parallel load.
@@ -1846,6 +2067,13 @@ pub fn App() -> Element {
         Arc::new(Mutex::new(
             None::<Arc<Mutex<vha_core::transcription::TranscriptionEngine>>>,
         ))
+    });
+    // Lazily loaded semantic embedding engine, shared by the index run
+    // and query embedding. Same slot pattern as the transcription engine:
+    // the first use loads it on a background thread, later uses reuse it
+    // (the engine serializes inference through its inner mutexes).
+    let semantic_engine = use_hook(|| {
+        Arc::new(Mutex::new(None::<Arc<Mutex<SemanticEngine>>>))
     });
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
     // Shortcut-dispatch state (Phase 3 Slice 6, Task 2), App-owned
@@ -1954,6 +2182,11 @@ pub fn App() -> Element {
                         face_index_version,
                         transcription_progress,
                         semantic_progress,
+                        semantic_index,
+                        semantic_query,
+                        similar_target,
+                        semantic_embedding,
+                        semantic_download,
                         transcript_version,
                         transcript_index,
                         transcript_tokens,
@@ -2562,6 +2795,166 @@ pub fn App() -> Element {
         status_for_transcribe_cancel.set("文字起こしをキャンセルしました".to_string());
     });
 
+    // Semantic index start (Home toolbar): target, enabled setting and the
+    // model files are validated synchronously so every click ends in a
+    // queued job or a clear status note (never a crash). The engine starts
+    // from the cache, else a background load starts it (same
+    // EngineLoadState pattern as transcription).
+    let state_for_semantic = state.clone();
+    let sink_for_semantic = sink.clone();
+    let engine_for_semantic = semantic_engine.clone();
+    let settings_for_semantic = settings;
+    let hub_object_for_semantic = hub_object;
+    let hub_path_for_semantic = hub_path;
+    let loading_for_semantic = semantic_loading;
+    let mut progress_for_semantic = semantic_progress;
+    let mut status_for_semantic = status_note;
+    let on_semantic_index = EventHandler::new(move |queue: Vec<(String, std::path::PathBuf)>| {
+        if queue.is_empty() {
+            status_for_semantic.set(
+                "セマンティック検索: 対象がありません（サムネイル付きの動画が必要です）"
+                    .to_string(),
+            );
+            return;
+        }
+        if progress_for_semantic.read().is_some() {
+            status_for_semantic
+                .set("セマンティック検索は実行中です。完了するかキャンセルしてください。".to_string());
+            return;
+        }
+        if !crate::settings::semantic_enabled(&settings_for_semantic.read()) {
+            status_for_semantic.set(
+                "セマンティック検索は設定で無効です。設定画面の「セマンティック検索」を有効にしてください。"
+                    .to_string(),
+            );
+            return;
+        }
+        let asset_dir = match hub_object_for_semantic.read().clone() {
+            Some(hub) => crate::home::hub_asset_folder(&hub_path_for_semantic.read(), &hub),
+            None => None,
+        };
+        let Some(asset_dir) = asset_dir else {
+            status_for_semantic
+                .set("セマンティック検索: ハブの保存フォルダを特定できません".to_string());
+            return;
+        };
+        let cached = engine_for_semantic
+            .lock()
+            .ok()
+            .and_then(|cache| cache.as_ref().cloned());
+        if let Some(engine) = cached {
+            start_semantic_run(
+                &state_for_semantic,
+                &sink_for_semantic,
+                &engine,
+                asset_dir,
+                queue,
+                &mut progress_for_semantic,
+                &mut status_for_semantic,
+            );
+            return;
+        }
+        // First run: load the engine off the UI thread and start the
+        // queued job from the async completion. A hub switch or cancel
+        // during the load invalidates the queue (the generation check), so
+        // it never embeds the previous hub's thumbnails into the next hub.
+        let generation = state_for_semantic.background_generation();
+        let state_ready = state_for_semantic.clone();
+        let sink_ready = sink_for_semantic.clone();
+        let mut progress_ready = progress_for_semantic;
+        let mut status_ready = status_for_semantic;
+        let _ = start_semantic_engine_load(
+            engine_for_semantic.clone(),
+            loading_for_semantic,
+            settings_for_semantic,
+            status_for_semantic,
+            move |engine| {
+                if !state_ready.background_work_is_current(generation) {
+                    status_ready.set(
+                        "セマンティック検索: 読み込み中に対象が変わったため中止しました"
+                            .to_string(),
+                    );
+                    return;
+                }
+                start_semantic_run(
+                    &state_ready,
+                    &sink_ready,
+                    &engine,
+                    asset_dir,
+                    queue,
+                    &mut progress_ready,
+                    &mut status_ready,
+                );
+            },
+        );
+    });
+
+    // Semantic query embedding (Home filter row): debounced so only the
+    // last keystroke runs inference. The result is cached under its text;
+    // the Home stage ignores a cache whose text no longer matches. When no
+    // engine is cached yet, the same background load as the index run
+    // starts and embeds the text that is still current afterwards.
+    const SEMANTIC_QUERY_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+    let engine_for_query = semantic_engine.clone();
+    let settings_for_query = settings;
+    let loading_for_query = semantic_loading;
+    let mut embedding_for_query = semantic_embedding;
+    let status_for_query = status_note;
+    let query_for_debounce = semantic_query;
+    let on_semantic_query = EventHandler::new(move |text: String| {
+        // The handler is FnMut: each call takes its own handle before
+        // the task owns it.
+        let engine_for_task = engine_for_query.clone();
+        spawn(async move {
+            tokio::time::sleep(SEMANTIC_QUERY_DEBOUNCE).await;
+            if *query_for_debounce.read() != text {
+                return;
+            }
+            if text.trim().is_empty() {
+                embedding_for_query.set(None);
+                return;
+            }
+            let cached = engine_for_task
+                .lock()
+                .ok()
+                .and_then(|cache| cache.as_ref().cloned());
+            if let Some(engine) = cached {
+                embed_semantic_query(engine, text, embedding_for_query, status_for_query).await;
+                return;
+            }
+            let embedding_ready = embedding_for_query;
+            let status_ready = status_for_query;
+            let query_ready = query_for_debounce;
+            let _ = start_semantic_engine_load(
+                engine_for_task,
+                loading_for_query,
+                settings_for_query,
+                status_for_query,
+                move |engine| {
+                    spawn(async move {
+                        let text_now = query_ready.read().clone();
+                        if text_now.trim().is_empty() {
+                            return;
+                        }
+                        embed_semantic_query(engine, text_now, embedding_ready, status_ready)
+                            .await;
+                    });
+                },
+            );
+        });
+    });
+
+    // Semantic index cancel (App progress row): same pattern as the
+    // transcription cancel.
+    let state_for_semantic_cancel = state.clone();
+    let mut progress_for_semantic_cancel = semantic_progress;
+    let mut status_for_semantic_cancel = status_note;
+    let on_semantic_cancel = EventHandler::new(move |_: ()| {
+        state_for_semantic_cancel.cancel_background_work();
+        progress_for_semantic_cancel.set(None);
+        status_for_semantic_cancel.set("セマンティック検索をキャンセルしました".to_string());
+    });
+
     // Tag mutation callback (Phase 3 Slice 3, Task 2): clone the hub
     // Signal value, apply the Task 1 helper per index (AddTag /
     // RemoveTag skip duplicates silently per item), set the Signal
@@ -3145,6 +3538,7 @@ pub fn App() -> Element {
         crate::settings::get_tag_toggle(&settings_now, "showOnlyFavorites", false);
     let hide_offline_on = crate::settings::get_tag_toggle(&settings_now, "hideOffline", false);
     let magic_on = crate::settings::get_tag_toggle(&settings_now, "magic", true);
+    let semantic_on = crate::settings::semantic_enabled(&settings_now);
     let regex_on = crate::settings::get_tag_toggle(&settings_now, "regex", false);
     let fuzzy_on = crate::settings::get_tag_toggle(&settings_now, "fuzzy", true);
     let starts_with_on = crate::settings::get_tag_toggle(&settings_now, "startsWith", false);
@@ -3339,6 +3733,11 @@ pub fn App() -> Element {
     let mut regex_for_dispatch = regex_query;
     let mut fuzzy_for_dispatch = fuzzy_query;
     let mut starts_with_for_dispatch = starts_with_query;
+    // Semantic query state (text, similar target, cached embedding) is a
+    // search variant too: clearAllFilters drops all three.
+    let mut semantic_query_for_dispatch = semantic_query;
+    let mut similar_for_dispatch = similar_target;
+    let mut semantic_embedding_for_dispatch = semantic_embedding;
     let mut regex_error_for_dispatch = regex_error;
     let mut duration_range_for_dispatch = duration_range;
     let mut size_range_for_dispatch = size_range;
@@ -3546,6 +3945,9 @@ pub fn App() -> Element {
                         regex_for_dispatch.set(String::new());
                         fuzzy_for_dispatch.set(String::new());
                         starts_with_for_dispatch.set(String::new());
+                        semantic_query_for_dispatch.set(String::new());
+                        similar_for_dispatch.set(None);
+                        semantic_embedding_for_dispatch.set(None);
                         regex_error_for_dispatch.set(false);
                         let reset_ranges = initial_ranges();
                         duration_range_for_dispatch.set(reset_ranges[0]);
@@ -3865,6 +4267,11 @@ pub fn App() -> Element {
             if let Some(progress) = semantic_progress_now.clone() {
                 div { class: "toolbar-row",
                     p { class: "meta", "{crate::home::semantic_progress_text(&progress)}" }
+                    button {
+                        class: "btn",
+                        onclick: move |_| on_semantic_cancel.call(()),
+                        "セマンティック検索をキャンセル"
+                    }
                 }
             }
             if let Some(err) = error_now.as_ref() {
@@ -3918,6 +4325,11 @@ pub fn App() -> Element {
                                     starts_with_query,
                                     regex_error,
                                     magic_string,
+                                    semantic_on,
+                                    semantic_query,
+                                    similar_target,
+                                    semantic_embedding,
+                                    on_semantic_query,
                                     on_query_toggle,
                                     playlist_only_on,
                                     favorites_only_on,
@@ -3989,6 +4401,8 @@ pub fn App() -> Element {
                                 transcript_version,
                                 transcript_index,
                                 transcript_tokens,
+                                semantic_index,
+                                on_semantic_index,
                                 extended_properties,
                                 extended_property_tokens,
                                 on_extended_properties_set,
@@ -4064,6 +4478,7 @@ pub fn App() -> Element {
                             face_model_status,
                             face_download,
                             asr_download,
+                            semantic_download,
                             face_index,
                             face_person_filter,
                             tag_union,

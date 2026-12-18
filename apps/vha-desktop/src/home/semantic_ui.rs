@@ -1,10 +1,16 @@
-//! Semantic search UI helpers: the index progress row and the queue
-//! selection for an index run. The worker itself lives in core
-//! (`vha_core::semantic::start_semantic_index_job`).
+//! Semantic search UI helpers: the index progress row, the queue
+//! selection for an index run, the hub embedding index, and the pure
+//! scoring/filtering/ranking logic. The worker and the embedding engine
+//! live in core (`vha_core::semantic`).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use vha_core::semantic::SemanticEntry;
 
 use super::GridItem;
+use super::hub_asset_folder;
 
 /// One `semantic-progress` payload: the item being processed (`done` is
 /// its 0-based queue position) out of `total`.
@@ -82,7 +88,6 @@ pub(crate) fn semantic_event_applied(
 /// Queue for a semantic index run: `(hash, thumbnail file)` in hub
 /// order. Photos, items without a hash, repeated hashes and items whose
 /// thumbnail file is missing are skipped.
-#[allow(dead_code)] // wired by the semantic index UI in the next slice
 pub(crate) fn semantic_queue(items: &[GridItem], asset_folder: &Path) -> Vec<(String, PathBuf)> {
     let mut seen_hashes = std::collections::HashSet::new();
     let mut queue = Vec::new();
@@ -99,6 +104,104 @@ pub(crate) fn semantic_queue(items: &[GridItem], asset_folder: &Path) -> Vec<(St
         queue.push((item.hash.clone(), thumbnail));
     }
     queue
+}
+
+/// Embedding index for the open hub: hash -> saved embedding under
+/// `<asset folder>/semantic`. A hub without a resolvable asset folder
+/// yields an empty index; unreadable sidecars are skipped by core.
+pub(crate) fn semantic_index_for(
+    hub_path: &str,
+    hub_object: &serde_json::Value,
+) -> Result<HashMap<String, SemanticEntry>, String> {
+    match hub_asset_folder(hub_path, hub_object) {
+        Some(asset_folder) => vha_core::semantic::build_index(&asset_folder),
+        None => Ok(HashMap::new()),
+    }
+}
+
+/// Refresh one hash's entry after its index run saved the sidecar, or
+/// drop it when the sidecar is gone. An unreadable sidecar or an
+/// unknown hub folder leaves the index unchanged.
+pub(crate) fn refresh_semantic_index(
+    index: &mut HashMap<String, SemanticEntry>,
+    hub_path: &str,
+    hub_object: &serde_json::Value,
+    hash: &str,
+) {
+    let Some(asset_folder) = hub_asset_folder(hub_path, hub_object) else {
+        return;
+    };
+    match vha_core::semantic::load_entry(&asset_folder, hash) {
+        Ok(Some(entry)) => {
+            index.insert(hash.to_string(), entry);
+        }
+        Ok(None) => {
+            index.remove(hash);
+        }
+        Err(_) => {}
+    }
+}
+
+/// Embedding vector the semantic stages score against this render.
+/// An explicit similar-to target wins (its saved vector needs no
+/// inference); otherwise the cached text embedding counts only while
+/// it still matches the current input. `None` = no semantic query.
+pub(crate) fn active_semantic_vector(
+    text: &str,
+    similar_to: Option<&str>,
+    embedding: Option<&(String, Arc<Vec<f32>>)>,
+    index: &HashMap<String, SemanticEntry>,
+) -> Option<Arc<Vec<f32>>> {
+    if let Some(hash) = similar_to {
+        return index.get(hash).map(|entry| Arc::new(entry.vector.clone()));
+    }
+    if text.trim().is_empty() {
+        return None;
+    }
+    embedding
+        .filter(|(cached, _)| cached == text)
+        .map(|(_, vector)| vector.clone())
+}
+
+/// Cosine score per hub hash for a query vector. Entries whose saved
+/// vector has another length (different model or truncated file) are
+/// left out instead of scoring 0, so they never pass the filter.
+pub(crate) fn semantic_scores(
+    query: &[f32],
+    index: &HashMap<String, SemanticEntry>,
+) -> HashMap<String, f64> {
+    index
+        .iter()
+        .filter(|(_, entry)| entry.vector.len() == query.len())
+        .map(|(hash, entry)| {
+            (
+                hash.clone(),
+                vha_core::semantic::cosine(query, &entry.vector),
+            )
+        })
+        .collect()
+}
+
+/// Order items by descending semantic score. Unscored items keep their
+/// relative order after every scored one; equal scores keep input
+/// order (stable sort).
+pub(crate) fn sort_by_similarity(items: &mut [GridItem], scores: &HashMap<String, f64>) {
+    items.sort_by(|a, b| match (scores.get(&a.hash), scores.get(&b.hash)) {
+        (Some(x), Some(y)) => y.total_cmp(x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
+}
+
+/// File name shown for the similar-to chip: the target item's name,
+/// falling back to the raw hash while the hub no longer has it.
+pub(crate) fn similar_target_label(items: &[GridItem], hash: &str) -> String {
+    items
+        .iter()
+        .find(|item| item.hash == hash)
+        .map(|item| item.file_name.clone())
+        .unwrap_or_else(|| hash.to_string())
 }
 
 #[cfg(test)]
@@ -209,5 +312,119 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    fn entry(vector: Vec<f32>) -> SemanticEntry {
+        SemanticEntry {
+            model: vha_core::semantic::EMBEDDING_MODEL_NAME.to_string(),
+            dim: vector.len(),
+            vector,
+            created_at: 1,
+        }
+    }
+
+    fn vector_of(value: Option<Arc<Vec<f32>>>) -> Option<Vec<f32>> {
+        value.map(|vector| (*vector).clone())
+    }
+
+    #[test]
+    fn active_semantic_vector_prefers_similar_target_then_matching_text() {
+        let mut index = HashMap::new();
+        index.insert("abc123".to_string(), entry(vec![1.0, 0.0]));
+        let cached = ("query text".to_string(), Arc::new(vec![0.0, 1.0]));
+        // An explicit similar-to target uses its saved vector.
+        assert_eq!(
+            vector_of(active_semantic_vector(
+                "query text",
+                Some("abc123"),
+                Some(&cached),
+                &index
+            )),
+            Some(vec![1.0, 0.0])
+        );
+        // An unknown target resolves to no query at all.
+        assert_eq!(
+            active_semantic_vector("query text", Some("missing"), Some(&cached), &index),
+            None
+        );
+        // The text embedding counts only while it matches the input.
+        assert_eq!(
+            vector_of(active_semantic_vector("query text", None, Some(&cached), &index)),
+            Some(vec![0.0, 1.0])
+        );
+        assert_eq!(
+            active_semantic_vector("edited", None, Some(&cached), &index),
+            None
+        );
+        // Empty input is no query even with a stale cache.
+        assert_eq!(
+            active_semantic_vector("  ", None, Some(&cached), &index),
+            None
+        );
+    }
+
+    #[test]
+    fn semantic_scores_rank_matching_dimensions_only() {
+        let mut index = HashMap::new();
+        index.insert("near".to_string(), entry(vec![1.0, 0.0]));
+        index.insert("far".to_string(), entry(vec![0.0, 1.0]));
+        index.insert("wrong".to_string(), entry(vec![1.0, 0.0, 0.0]));
+        let scores = semantic_scores(&[1.0, 0.0], &index);
+        assert_eq!(scores.len(), 2);
+        assert!((scores["near"] - 1.0).abs() < 1e-9);
+        assert_eq!(scores["far"], 0.0);
+        assert!(!scores.contains_key("wrong"));
+    }
+
+    #[test]
+    fn sort_by_similarity_orders_descending_and_unscored_last() {
+        let mut items = map_images(&sample_hub());
+        let mut scores = HashMap::new();
+        scores.insert("abc123".to_string(), 0.2);
+        scores.insert("def456".to_string(), 0.9);
+        sort_by_similarity(&mut items, &scores);
+        let hashes: Vec<&str> = items.iter().map(|item| item.hash.as_str()).collect();
+        assert_eq!(hashes, ["def456", "abc123"]);
+        // A missing score sorts after every scored item.
+        scores.remove("abc123");
+        sort_by_similarity(&mut items, &scores);
+        let hashes: Vec<&str> = items.iter().map(|item| item.hash.as_str()).collect();
+        assert_eq!(hashes, ["def456", "abc123"]);
+    }
+
+    #[test]
+    fn semantic_index_builds_and_refreshes_from_hub_sidecars() {
+        let folder = temp_dir("index-refresh");
+        let asset = folder.join("vha-demo");
+        let hub_path = folder.join("demo.vha2").to_string_lossy().to_string();
+        let hub = serde_json::json!({ "hubName": "demo" });
+        vha_core::semantic::save_entry(&asset, "abc123", &entry(vec![1.0, 0.0]))
+            .expect("save entry");
+
+        let mut index = semantic_index_for(&hub_path, &hub).expect("build");
+        assert_eq!(index.get("abc123").map(|entry| entry.vector.clone()), Some(vec![1.0, 0.0]));
+
+        // A saved sidecar is added on refresh, a removed one is dropped.
+        vha_core::semantic::save_entry(&asset, "def456", &entry(vec![0.0, 1.0]))
+            .expect("save second");
+        refresh_semantic_index(&mut index, &hub_path, &hub, "def456");
+        assert!(index.contains_key("def456"));
+        std::fs::remove_file(vha_core::semantic::entry_path(&asset, "abc123"))
+            .expect("remove sidecar");
+        refresh_semantic_index(&mut index, &hub_path, &hub, "abc123");
+        assert!(!index.contains_key("abc123"));
+
+        // No resolvable hub folder: empty index, refresh is a no-op.
+        assert!(semantic_index_for("", &hub).expect("empty").is_empty());
+        refresh_semantic_index(&mut index, "", &hub, "def456");
+        assert!(index.contains_key("def456"));
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+    }
+
+    #[test]
+    fn similar_target_label_uses_file_name_and_falls_back_to_hash() {
+        let items = map_images(&sample_hub());
+        assert_eq!(similar_target_label(&items, "abc123"), "Jeremy Song.mp4");
+        assert_eq!(similar_target_label(&items, "unknown"), "unknown");
     }
 }
