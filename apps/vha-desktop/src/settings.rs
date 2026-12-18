@@ -1803,6 +1803,10 @@ pub fn SettingsView(
                             &mut error_dialog, &mut status_note,
                             |s| set_app_state_str(s, "language", &code),
                         );
+                        // Apply the language immediately. The Signal
+                        // still holds the old value when the save
+                        // failed, so a failed save changes nothing.
+                        crate::i18n::init(&language(&settings.read()));
                     },
                     for code in LANGUAGES {
                         option {
