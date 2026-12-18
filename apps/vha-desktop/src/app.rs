@@ -681,11 +681,15 @@ fn handle_event(
         }
         // args: [done, total, fileName]; the item at `done` is starting.
         CoreEvent::TranscriptionProgress => {
-            transcription_progress.set(Some(crate::home::TranscriptionProgress {
-                done: arg_u64(&args, 0),
-                total: arg_u64(&args, 1),
-                file_name: arg_text(&args, 2),
-            }));
+            let progress = transcription_progress.read().clone();
+            transcription_progress.set(crate::home::transcription_event_applied(
+                &progress,
+                &crate::home::TranscriptionEvent::Started {
+                    done: arg_u64(&args, 0),
+                    total: arg_u64(&args, 1),
+                    file_name: arg_text(&args, 2),
+                },
+            ));
         }
         // args: [hash]; one queued video finished and its sidecar is
         // saved. Bumping the version reloads the details-pane viewer,
@@ -711,7 +715,10 @@ fn handle_event(
                 }
             }
             let progress = transcription_progress.read().clone();
-            let next = crate::home::transcription_item_finished(&progress);
+            let next = crate::home::transcription_event_applied(
+                &progress,
+                &crate::home::TranscriptionEvent::ItemDone,
+            );
             if next.is_none() && progress.is_some() {
                 status_note.set("文字起こしが完了しました".to_string());
             }
@@ -726,12 +733,14 @@ fn handle_event(
             let message = arg_text(&args, 1);
             if hash.is_empty() {
                 status_note.set(message);
-                transcription_progress.set(None);
             } else {
                 status_note.set(format!("文字起こしに失敗しました ({hash}): {message}"));
-                let progress = transcription_progress.read().clone();
-                transcription_progress.set(crate::home::transcription_item_finished(&progress));
             }
+            let progress = transcription_progress.read().clone();
+            transcription_progress.set(crate::home::transcription_event_applied(
+                &progress,
+                &crate::home::TranscriptionEvent::Error { hash },
+            ));
         }
         // Core notifies a completed scan (face_infer worker) with no
         // args; re-request the index through the sink like Angular's
@@ -1706,10 +1715,10 @@ pub fn App() -> Element {
     // transcript, and the speech-model download payload (routed from
     // `face-download-progress` events whose pack is "asr").
     let transcription_progress = use_signal(|| None::<crate::home::TranscriptionProgress>);
-    // True while the first-run speech model load runs on a background
-    // thread; the toolbar handler turns a second click into a note
-    // instead of a parallel load.
-    let transcription_loading = use_signal(|| false);
+    // Engine-cache lifecycle while the first-run speech model load
+    // runs on a background thread; `Loading` turns a second click into
+    // a note instead of a parallel load.
+    let transcription_loading = use_signal(crate::home::EngineLoadState::default);
     let transcript_version = use_signal(|| 0u64);
     // Transcript search index + filter tokens (Task 6): the index maps
     // hash -> lowercased full text for the open hub (rebuilt on hub open,
@@ -2281,7 +2290,24 @@ pub fn App() -> Element {
             status_for_transcribe.set("文字起こし: 対象がありません".to_string());
             return;
         }
-        if *loading_for_transcribe.read() {
+        let cached = match engine_for_transcribe.lock() {
+            Ok(cache) => cache.as_ref().cloned(),
+            Err(_) => {
+                status_for_transcribe
+                    .set("文字起こし: エンジン状態を利用できません".to_string());
+                return;
+            }
+        };
+        let engine_state =
+            if *loading_for_transcribe.read() == crate::home::EngineLoadState::Loading {
+                crate::home::EngineLoadState::Loading
+            } else if cached.is_some() {
+                crate::home::EngineLoadState::Ready
+            } else {
+                crate::home::EngineLoadState::Idle
+            };
+        let (next_state, click) = crate::home::engine_click(engine_state);
+        if click == crate::home::EngineClick::AlreadyLoading {
             status_for_transcribe.set("文字起こし: モデルを読み込み中です…".to_string());
             return;
         }
@@ -2318,19 +2344,11 @@ pub fn App() -> Element {
             return;
         }
         let language = crate::settings::transcription_language(&settings_for_transcribe.read());
-        let cached = match engine_for_transcribe.lock() {
-            Ok(cache) => cache.as_ref().cloned(),
-            Err(_) => {
-                status_for_transcribe
-                    .set("文字起こし: エンジン状態を利用できません".to_string());
-                return;
-            }
-        };
         let Some(engine) = cached else {
             // First run: load the weights off the UI thread and start
-            // the queued job from the async completion. The loading flag
+            // the queued job from the async completion. The loading state
             // turns a second click into a note instead of a parallel load.
-            loading_for_transcribe.set(true);
+            loading_for_transcribe.set(next_state);
             status_for_transcribe.set("文字起こし: モデルを読み込み中…".to_string());
             let generation = vha_core::transcription::transcribe_cancel_flag(&state_for_transcribe);
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2347,19 +2365,25 @@ pub fn App() -> Element {
             let mut status_for_load = status_for_transcribe;
             spawn(async move {
                 let result = rx.await;
-                loading_for_transcribe.set(false);
                 let loaded = match result {
-                    Ok(Ok(loaded)) => loaded,
+                    Ok(Ok(loaded)) => Some(loaded),
                     Ok(Err(error)) => {
                         status_for_load.set(format!("文字起こし: {error}"));
-                        return;
+                        None
                     }
                     Err(_) => {
                         status_for_load
                             .set("文字起こし: モデルの読み込み結果を受け取れませんでした"
                                 .to_string());
-                        return;
+                        None
                     }
+                };
+                let Some(loaded) = loaded else {
+                    loading_for_transcribe.set(crate::home::engine_load_finished(
+                        crate::home::EngineLoadState::Loading,
+                        false,
+                    ));
+                    return;
                 };
                 let engine = match cache_for_load.lock() {
                     Ok(mut cache) => {
@@ -2370,9 +2394,17 @@ pub fn App() -> Element {
                     Err(_) => {
                         status_for_load
                             .set("文字起こし: エンジン状態を利用できません".to_string());
+                        loading_for_transcribe.set(crate::home::engine_load_finished(
+                            crate::home::EngineLoadState::Loading,
+                            false,
+                        ));
                         return;
                     }
                 };
+                loading_for_transcribe.set(crate::home::engine_load_finished(
+                    crate::home::EngineLoadState::Loading,
+                    true,
+                ));
                 // A hub switch or cancel during the load invalidates the
                 // queued paths: drop the run instead of transcribing them
                 // into the new hub.

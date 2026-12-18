@@ -45,6 +45,97 @@ pub(crate) fn transcription_item_finished(
     }
 }
 
+/// One transcription-queue event that moves the header progress row.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TranscriptionEvent {
+    /// `transcription-progress`: the item at `done` is starting.
+    Started {
+        done: u64,
+        total: u64,
+        file_name: String,
+    },
+    /// `transcription-done`: the current item finished and its sidecar
+    /// was saved.
+    ItemDone,
+    /// `transcription-error`: one item failed, or the whole run aborted
+    /// when `hash` is empty (cancel or hub switch).
+    Error { hash: String },
+}
+
+/// Apply one queue event to the progress row. An abort clears the row
+/// because no item owns it; an item error is accounted exactly like a
+/// finished item, so the row only clears after the last one.
+pub(crate) fn transcription_event_applied(
+    progress: &Option<TranscriptionProgress>,
+    event: &TranscriptionEvent,
+) -> Option<TranscriptionProgress> {
+    match event {
+        TranscriptionEvent::Started {
+            done,
+            total,
+            file_name,
+        } => Some(TranscriptionProgress {
+            done: *done,
+            total: *total,
+            file_name: file_name.clone(),
+        }),
+        TranscriptionEvent::ItemDone => transcription_item_finished(progress),
+        TranscriptionEvent::Error { hash } if hash.is_empty() => None,
+        TranscriptionEvent::Error { .. } => transcription_item_finished(progress),
+    }
+}
+
+/// Engine-cache lifecycle behind the transcription toolbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EngineLoadState {
+    /// No engine cached and no load running.
+    #[default]
+    Idle,
+    /// The weights are loading on a background thread.
+    Loading,
+    /// The engine is cached; runs start directly.
+    Ready,
+    /// The last load failed; the next click retries.
+    Failed,
+}
+
+/// What a toolbar click does in the current engine state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EngineClick {
+    /// No engine yet: start the background load.
+    Load,
+    /// The engine is cached: start the queued run.
+    Run,
+    /// A load is already in flight: show a note instead of loading
+    /// the weights twice.
+    AlreadyLoading,
+}
+
+/// One toolbar click: the engine state after it and what the click
+/// does. `Loading` is sticky, so a double click never starts a second
+/// load.
+pub(crate) fn engine_click(state: EngineLoadState) -> (EngineLoadState, EngineClick) {
+    match state {
+        EngineLoadState::Idle | EngineLoadState::Failed => {
+            (EngineLoadState::Loading, EngineClick::Load)
+        }
+        EngineLoadState::Loading => (EngineLoadState::Loading, EngineClick::AlreadyLoading),
+        EngineLoadState::Ready => (EngineLoadState::Ready, EngineClick::Run),
+    }
+}
+
+/// The background load reported back: success makes the engine
+/// `Ready`, failure `Failed` so the next click retries.
+pub(crate) fn engine_load_finished(state: EngineLoadState, loaded: bool) -> EngineLoadState {
+    match (state, loaded) {
+        (EngineLoadState::Loading, true) => EngineLoadState::Ready,
+        (EngineLoadState::Loading, false) => EngineLoadState::Failed,
+        (EngineLoadState::Idle, _) => EngineLoadState::Idle,
+        (EngineLoadState::Ready, _) => EngineLoadState::Ready,
+        (EngineLoadState::Failed, _) => EngineLoadState::Failed,
+    }
+}
+
 /// Queue for the toolbar transcription button: `(hash, full media
 /// path)` for the batch selection when non-empty, else every filtered
 /// item in display order. Photos, items with an unknown source and
@@ -278,7 +369,10 @@ pub(super) fn subtitle_export_note(format: SubtitleFormat, written: usize, skipp
 
 /// Start one subtitle export from the toolbar: open the async folder
 /// picker (guarded so one dialog is up at a time), then write one
-/// sidecar per target below the picked folder. A cancelled dialog does
+/// sidecar per target below the picked folder on a background thread.
+/// The hub value and path are snapshotted before the dialog, so an
+/// export that outlives a hub switch keeps reading the hub it was
+/// started for instead of the newly opened one. A cancelled dialog does
 /// nothing; the outcome lands in the status note.
 pub(super) fn start_subtitle_export(
     format: SubtitleFormat,
@@ -295,26 +389,40 @@ pub(super) fn start_subtitle_export(
     }
     dialog_open.set(true);
     let targets = subtitle_targets(&items, &display_indices, &selection.read());
+    // Read the path now, together with the hub value: reading it after
+    // the dialog could pair the new hub's path with the old snapshot.
+    let hub_path = hub_path.read().clone();
     spawn(async move {
         let picked = rfd::AsyncFileDialog::new().pick_folder().await;
         dialog_open.set(false);
         let Some(handle) = picked else {
             return;
         };
-        let Some(asset_folder) = hub_asset_folder(&hub_path.read(), &hub) else {
-            note.set("字幕: ハブのフォルダが特定できません".to_string());
-            return;
-        };
-        if targets.is_empty() {
-            note.set("字幕: 対象がありません".to_string());
-            return;
-        }
-        match export_subtitles(handle.path(), &asset_folder, &targets, format) {
-            Ok((written, skipped)) => note.set(subtitle_export_note(format, written, skipped)),
-            Err(error) => note.set(format!(
-                "字幕 ({}) の書き出しに失敗しました: {error}",
-                format.label()
-            )),
+        let root = handle.path().to_path_buf();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let note_text = match hub_asset_folder(&hub_path, &hub) {
+                None => "字幕: ハブのフォルダが特定できません".to_string(),
+                Some(asset_folder) => {
+                    if targets.is_empty() {
+                        "字幕: 対象がありません".to_string()
+                    } else {
+                        match export_subtitles(&root, &asset_folder, &targets, format) {
+                            Ok((written, skipped)) => {
+                                subtitle_export_note(format, written, skipped)
+                            }
+                            Err(error) => format!(
+                                "字幕 ({}) の書き出しに失敗しました: {error}",
+                                format.label()
+                            ),
+                        }
+                    }
+                }
+            };
+            let _ = tx.send(note_text);
+        });
+        if let Ok(note_text) = rx.await {
+            note.set(note_text);
         }
     });
 }
@@ -419,9 +527,10 @@ impl PlaylistExportFormat {
 }
 
 /// Save one playlist export: open the async save dialog (the same
-/// pattern as the hub-open picker), fill missing item durations from the
-/// open hub, then write the chosen format. A cancelled dialog does
-/// nothing; a write failure lands in the panel note.
+/// pattern as the hub-open picker), then fill missing item durations
+/// from the snapshot of the open hub and write the chosen format on a
+/// background thread. A cancelled dialog does nothing; a write failure
+/// lands in the panel note.
 pub(super) fn export_playlist_file(
     format: PlaylistExportFormat,
     name: &str,
@@ -444,11 +553,19 @@ pub(super) fn export_playlist_file(
             .save_file()
             .await;
         let Some(handle) = picked else { return };
-        resolve_durations(&mut items, &hub);
-        let contents = format.contents(&name, &items);
-        match std::fs::write(handle.path(), contents.as_bytes()) {
-            Ok(()) => note.set(format!("書き出しました: {}", handle.path().display())),
-            Err(error) => note.set(format!("書き出しに失敗しました: {error}")),
+        let path = handle.path().to_path_buf();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            resolve_durations(&mut items, &hub);
+            let contents = format.contents(&name, &items);
+            let note_text = match std::fs::write(&path, contents.as_bytes()) {
+                Ok(()) => format!("書き出しました: {}", path.display()),
+                Err(error) => format!("書き出しに失敗しました: {error}"),
+            };
+            let _ = tx.send(note_text);
+        });
+        if let Ok(note_text) = rx.await {
+            note.set(note_text);
         }
     });
 }
@@ -607,6 +724,110 @@ mod tests {
         });
         assert_eq!(transcription_item_finished(&last), None);
         assert_eq!(transcription_item_finished(&None), None);
+    }
+
+    #[test]
+    fn transcription_event_sequence_abort_clears_the_row() {
+        // A three-item run: the first item starts, saves, then errors.
+        let mut progress = None;
+        for event in [
+            TranscriptionEvent::Started {
+                done: 0,
+                total: 3,
+                file_name: "one.mp4".to_string(),
+            },
+            TranscriptionEvent::ItemDone,
+            TranscriptionEvent::Error {
+                hash: "abc123".to_string(),
+            },
+        ] {
+            progress = transcription_event_applied(&progress, &event);
+        }
+        // An item error is one item accounted for: the row stays for
+        // the remaining items.
+        assert_eq!(
+            progress,
+            Some(TranscriptionProgress {
+                done: 0,
+                total: 3,
+                file_name: "one.mp4".to_string(),
+            })
+        );
+        // The next item starts; a run-level abort (empty hash, e.g. a
+        // generation change) clears the row even though items remain.
+        progress = transcription_event_applied(
+            &progress,
+            &TranscriptionEvent::Started {
+                done: 1,
+                total: 3,
+                file_name: "two.mp4".to_string(),
+            },
+        );
+        assert_eq!(
+            transcription_event_applied(
+                &progress,
+                &TranscriptionEvent::Error {
+                    hash: String::new(),
+                },
+            ),
+            None
+        );
+        // The last item's error also clears the row.
+        let last = Some(TranscriptionProgress {
+            done: 2,
+            total: 3,
+            file_name: "last.mp4".to_string(),
+        });
+        assert_eq!(
+            transcription_event_applied(
+                &last,
+                &TranscriptionEvent::Error {
+                    hash: "def456".to_string(),
+                },
+            ),
+            None
+        );
+        // An abort with no row is a no-op.
+        assert_eq!(
+            transcription_event_applied(
+                &None,
+                &TranscriptionEvent::Error {
+                    hash: String::new(),
+                },
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn engine_load_flag_blocks_a_second_click_until_ready_or_failed() {
+        // First click: start loading.
+        let (state, click) = engine_click(EngineLoadState::Idle);
+        assert_eq!((state, click), (EngineLoadState::Loading, EngineClick::Load));
+        // Second click while loading: never a parallel load.
+        assert_eq!(
+            engine_click(state),
+            (EngineLoadState::Loading, EngineClick::AlreadyLoading)
+        );
+        // Success: the cached engine runs directly.
+        let ready = engine_load_finished(state, true);
+        assert_eq!(ready, EngineLoadState::Ready);
+        assert_eq!(
+            engine_click(ready),
+            (EngineLoadState::Ready, EngineClick::Run)
+        );
+        // Failure clears the flag so the next click retries.
+        let failed = engine_load_finished(EngineLoadState::Loading, false);
+        assert_eq!(failed, EngineLoadState::Failed);
+        assert_eq!(
+            engine_click(failed),
+            (EngineLoadState::Loading, EngineClick::Load)
+        );
+        // A result arriving with no load in flight changes nothing.
+        assert_eq!(
+            engine_load_finished(EngineLoadState::Idle, true),
+            EngineLoadState::Idle
+        );
     }
 
     #[test]

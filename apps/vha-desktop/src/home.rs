@@ -68,8 +68,9 @@ mod tiles;
 use self::bins_panel::BinsPanel;
 use self::duplicates_panel::DuplicatesPanel;
 pub(crate) use self::export_ui::{
-    TranscriptionProgress, refresh_transcript_index, transcript_index_for,
-    transcription_item_finished, transcription_progress_text,
+    EngineClick, EngineLoadState, TranscriptionEvent, TranscriptionProgress, engine_click,
+    engine_load_finished, refresh_transcript_index, transcript_index_for,
+    transcription_event_applied, transcription_progress_text,
 };
 use self::export_ui::{
     CONTACT_SHEET_MAX_TILES, SubtitleFormat, contact_sheet_batch, contact_sheet_sources,
@@ -2666,20 +2667,27 @@ pub fn HomeView(
                                 .await;
                             open.set(false);
                             let Some(handle) = picked else { return };
-                            let images = hub
-                                .get("images")
-                                .and_then(Value::as_array)
-                                .cloned()
-                                .unwrap_or_default();
-                            let csv = metadata_csv(&images, &input_dir_paths(&hub));
-                            match std::fs::write(handle.path(), csv.as_bytes()) {
-                                Ok(()) => note.set(format!(
-                                    "CSV を書き出しました: {}",
-                                    handle.path().display()
-                                )),
-                                Err(error) => {
-                                    note.set(format!("CSV の書き出しに失敗しました: {error}"))
-                                }
+                            let path = handle.path().to_path_buf();
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            std::thread::spawn(move || {
+                                let images = hub
+                                    .get("images")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let csv = metadata_csv(&images, &input_dir_paths(&hub));
+                                let note_text = match std::fs::write(&path, csv.as_bytes()) {
+                                    Ok(()) => {
+                                        format!("CSV を書き出しました: {}", path.display())
+                                    }
+                                    Err(error) => {
+                                        format!("CSV の書き出しに失敗しました: {error}")
+                                    }
+                                };
+                                let _ = tx.send(note_text);
+                            });
+                            if let Ok(note_text) = rx.await {
+                                note.set(note_text);
                             }
                         });
                     },
@@ -2701,18 +2709,25 @@ pub fn HomeView(
                             open.set(false);
                             let Some(handle) = picked else { return };
                             let root = handle.path().to_path_buf();
-                            let images = hub
-                                .get("images")
-                                .and_then(Value::as_array)
-                                .cloned()
-                                .unwrap_or_default();
-                            match write_nfo_files(&root, &images) {
-                                Ok((written, skipped)) => {
-                                    note.set(nfo_export_note(written, skipped))
-                                }
-                                Err(error) => {
-                                    note.set(format!("NFO の書き出しに失敗しました: {error}"))
-                                }
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            std::thread::spawn(move || {
+                                let images = hub
+                                    .get("images")
+                                    .and_then(Value::as_array)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let note_text = match write_nfo_files(&root, &images) {
+                                    Ok((written, skipped)) => {
+                                        nfo_export_note(written, skipped)
+                                    }
+                                    Err(error) => {
+                                        format!("NFO の書き出しに失敗しました: {error}")
+                                    }
+                                };
+                                let _ = tx.send(note_text);
+                            });
+                            if let Ok(note_text) = rx.await {
+                                note.set(note_text);
                             }
                         });
                     },
