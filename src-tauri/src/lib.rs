@@ -2,7 +2,12 @@ mod ipc;
 
 pub use vha_core::{face, face_cluster, face_infer, hub, media, model_download, photo, settings, sleep, state, storage};
 
-use std::sync::Arc;
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+};
 
 use serde_json::Value;
 use state::VhaState;
@@ -10,6 +15,10 @@ use tauri::{Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  // Set once Angular has been asked to save before quitting. A second
+  // close request (the save failed, or the user insists) must still
+  // close the window instead of trapping the user in the app.
+  let exit_requested = AtomicBool::new(false);
   let builder = tauri::Builder::default()
     // Must be first: forwards a second instance's argv to this one and
     // exits the second process. A .vha2 argument opens that hub here.
@@ -47,7 +56,7 @@ pub fn run() {
       }
       Ok(())
     })
-    .on_window_event(|window, event| match event {
+    .on_window_event(move |window, event| match event {
       WindowEvent::CloseRequested { api, .. } => {
         let needs_angular_save = window
           .try_state::<Arc<VhaState>>()
@@ -55,6 +64,12 @@ pub fn run() {
           .unwrap_or(false);
 
         if needs_angular_save {
+          if exit_requested.swap(true, Ordering::AcqRel) {
+            // Already asked for a save: let this close through even
+            // when the save did not finish, so the window cannot get
+            // stuck when saving fails.
+            return;
+          }
           api.prevent_close();
           if let Err(error) = ipc::emit_to_angular(window, "please-shut-down-ASAP", Vec::new()) {
             eprintln!("Could not request application shutdown: {error}");

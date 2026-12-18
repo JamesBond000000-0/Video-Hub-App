@@ -152,6 +152,15 @@ export interface FaceIndexFile {
   manualGroups?: Record<string, string>;  // "<videoHash>#<groupId>" -> personId
   manualUnassigned?: string[];            // group keys pinned to "no person"
   manualRepFaces?: Record<string, string>; // personId -> representative faceId override
+  // Faces the user marked as false detections. Excluded faces keep their
+  // (stale) personId for traceability/restore, but are skipped by
+  // clustering items, group summaries, and stats.
+  excludedFaces?: string[];
+}
+
+/** Face IDs marked as false detections (`excludedFaces` in the index). */
+export function excludedFaceIds(index: FaceIndexFile): Set<string> {
+  return new Set(index.excludedFaces || []);
 }
 
 /** Key identifying one (video, within-video group) pair. */
@@ -236,17 +245,19 @@ export function computeFaceStats(index: FaceIndexFile | null): FaceStats {
     return stats;
   }
   stats.totalPersons = (index.persons || []).length;
+  const excluded = excludedFaceIds(index);
   Object.keys(index.videos).forEach((hash) => {
     const entry = index.videos[hash];
     if (entry.status === 'error') {
       return;
     }
     stats.scannedVideos++;
-    if (entry.faces.length > 0) {
+    const liveFaces = entry.faces.filter((face) => !excluded.has(face.faceId));
+    if (liveFaces.length > 0) {
       stats.videosWithFaces++;
-      stats.totalFaces += entry.faces.length;
+      stats.totalFaces += liveFaces.length;
       const groups = new Set<number>();
-      entry.faces.forEach((face) => {
+      liveFaces.forEach((face) => {
         if (face.groupId >= 0) {
           groups.add(face.groupId);
         }

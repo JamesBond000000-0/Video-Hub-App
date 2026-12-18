@@ -715,6 +715,8 @@ pub fn update_additional_extensions(
     .ok_or_else(|| "Additional extensions must be a string".to_string())?
     .split(',')
     .map(|item| item.trim().to_string())
+    // An empty element would match every file without an extension.
+    .filter(|item| !item.is_empty())
     .collect();
   state.set_additional_extensions(extensions)
 }
@@ -1301,6 +1303,24 @@ pub fn open_media_file(sink: &Arc<dyn EventSink>, args: Vec<Value>) -> Result<()
   Ok(())
 }
 
+/// `open-media-file` in the Tauri shell: [`open_media_file`] guarded by
+/// the hub's media allowlist (known video/photo extensions plus the
+/// user's additional ones). The OS opener must never receive arbitrary
+/// files from a hub entry, such as a shortcut or script.
+pub fn open_media_file_checked(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let full_path = path_arg(&args, 0)?;
+  if !crate::media::is_openable_media_path(state, &full_path) {
+    eprintln!("Refusing to open non-media file: {}", full_path.display());
+    sink.emit("file-not-found", Vec::new());
+    return Ok(());
+  }
+  open_media_file(sink, args)
+}
+
 /// Replace a video's thumbnail with a user-dropped image
 /// (replace-thumbnail in main-ipc.ts): letterboxed to the hub's
 /// screenshot size via ffmpeg, then `thumbnail-replaced` is emitted.
@@ -1582,6 +1602,17 @@ mod tests {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
+  }
+
+  #[test]
+  fn additional_extensions_drop_blank_elements() {
+    let state = Arc::new(VhaState::new().expect("state"));
+    update_additional_extensions(&state, vec![Value::String(" mp4, ,mkv, ".into())])
+      .expect("update extensions");
+    assert_eq!(
+      state.additional_extensions().expect("extensions"),
+      vec!["mp4".to_string(), "mkv".to_string()]
+    );
   }
 
   #[test]

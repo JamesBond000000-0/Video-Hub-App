@@ -9,6 +9,7 @@ import { clusterizeIndex } from './cluster';
 import { FaceStore } from './face-store';
 import {
   FACE_MODEL_PACKS,
+  excludedFaceIds,
   selectGroupSamples,
   type FaceAttributeSampleRequest,
   type FaceAttributesJob,
@@ -136,6 +137,29 @@ export function getFaceStore(): FaceStore {
 
 export function getFaceIndexPayload(): FaceIndexPayload {
   return getFaceStore().payload();
+}
+
+/**
+ * Every face record belonging to one person, across videos, with its video
+ * hash attached (the detected-faces viewer fetches these on demand).
+ * Excluded faces stay listed and flagged so they can be restored.
+ */
+function collectPersonFaces(personId: string): (FaceRecord & { videoHash: string; excluded?: boolean })[] {
+  const index = getFaceStore().getIndex();
+  const excluded = excludedFaceIds(index);
+  const out: (FaceRecord & { videoHash: string; excluded?: boolean })[] = [];
+  Object.keys(index.videos).forEach((hash) => {
+    index.videos[hash].faces.forEach((face) => {
+      if (face.personId === personId) {
+        const record: FaceRecord & { videoHash: string; excluded?: boolean } = { ...face, videoHash: hash };
+        if (excluded.has(face.faceId)) {
+          record.excluded = true;
+        }
+        out.push(record);
+      }
+    });
+  });
+  return out;
 }
 
 export function notifyFaceIndexUpdated(): void {
@@ -469,6 +493,35 @@ export function registerFaceIpc(ipc: Electron.IpcMain): void {
 
   ipc.on('face-get-index', (event) => {
     event.sender.send('face-index-returning', getFaceIndexPayload());
+  });
+
+  ipc.on('face-get-person-faces', (event, personId: string) => {
+    event.sender.send('face-person-faces-returning', personId, collectPersonFaces(String(personId || '')));
+  });
+
+  ipc.on('face-set-face-excluded', (event, faceId: string, excluded: boolean) => {
+    const store = getFaceStore();
+    let personId = '';
+    Object.keys(store.getIndex().videos).some((hash) => {
+      const face = store.getIndex().videos[hash].faces.find((f) => f.faceId === faceId);
+      if (face) {
+        personId = face.personId || '';
+        return true;
+      }
+      return false;
+    });
+    try {
+      if (store.setFaceExcluded(String(faceId), !!excluded)) {
+        // Index first, person faces second: the index receipt clears the
+        // frontend's person-faces cache, so the refreshed list must land after it.
+        event.sender.send('face-index-returning', getFaceIndexPayload());
+        if (personId) {
+          event.sender.send('face-person-faces-returning', personId, collectPersonFaces(personId));
+        }
+      }
+    } catch (err) {
+      console.log('face exclusion failed:', err);
+    }
   });
 
   ipc.on('face-settings-updated', (event, faceSettings: FaceSettings) => {
