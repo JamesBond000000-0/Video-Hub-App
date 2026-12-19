@@ -1131,6 +1131,137 @@ pub fn face_set_person_representative(
   })
 }
 
+/// `face-batch-learn`: batch mode "learn from cast". Pins a usable
+/// representative on persons that have none, then reports how many
+/// matching references are readable. Runs on a worker thread under the
+/// face-work lock like the other store writers.
+pub fn face_batch_learn(state: &Arc<VhaState>, sink: &Arc<dyn EventSink>) -> Result<(), String> {
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let settings = state.face_settings()?;
+  let lock = state.face_work_lock();
+  let sink = sink.clone();
+  std::thread::spawn(move || {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = crate::face::hub_store(&hub.asset_folder, &settings);
+    match store.learn_cast_references() {
+      Ok((learned, repaired)) => {
+        sink.emit("face-index-returning", vec![store.payload()]);
+        sink.emit(
+          "face-batch-result",
+          vec![json!({ "mode": "learn", "learned": learned, "repaired": repaired })],
+        );
+      }
+      Err(error) => {
+        eprintln!("face batch learn failed: {error}");
+        sink.emit(
+          "face-batch-result",
+          vec![json!({ "mode": "learn", "error": error })],
+        );
+      }
+    }
+  });
+  Ok(())
+}
+
+/// `face-batch-assign`: batch mode "detect and add". Matches every
+/// unassigned group against the persons' reference embeddings and moves
+/// the groups whose best match clears the confidence threshold
+/// (args[0], optional, clamped) to that person. One re-cluster at the end.
+pub fn face_batch_assign(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  args: Vec<Value>,
+) -> Result<(), String> {
+  let threshold = crate::face_batch::normalize_match_threshold(
+    args
+      .get(0)
+      .and_then(Value::as_f64)
+      .unwrap_or(crate::face_batch::DEFAULT_MATCH_THRESHOLD),
+  );
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let settings = state.face_settings()?;
+  let lock = state.face_work_lock();
+  let sink = sink.clone();
+  std::thread::spawn(move || {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut store = crate::face::hub_store(&hub.asset_folder, &settings);
+    let planned = (|| -> Result<(usize, usize), String> {
+      let indices = crate::face_batch::matching_embedding_indices(store.index());
+      let embeddings = store.read_embeddings(&indices)?;
+      let assignments =
+        crate::face_batch::plan_assignments(store.index(), &embeddings, threshold);
+      let persons = assignments
+        .iter()
+        .map(|assignment| assignment.person_id.clone())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+      let pairs: Vec<(String, String)> = assignments
+        .into_iter()
+        .map(|assignment| (assignment.group_key, assignment.person_id))
+        .collect();
+      let applied = store.assign_groups(&pairs)?;
+      Ok((applied, persons))
+    })();
+    match planned {
+      Ok((assigned, persons)) => {
+        sink.emit("face-index-returning", vec![store.payload()]);
+        sink.emit(
+          "face-batch-result",
+          vec![json!({
+            "mode": "assign",
+            "assigned": assigned,
+            "persons": persons,
+            "threshold": threshold,
+          })],
+        );
+      }
+      Err(error) => {
+        eprintln!("face batch assign failed: {error}");
+        sink.emit(
+          "face-batch-result",
+          vec![json!({ "mode": "assign", "error": error })],
+        );
+      }
+    }
+  });
+  Ok(())
+}
+
+/// `face-batch-delete-unfaced-thumbnails`: batch mode "delete thumbnails
+/// without faces". Sweeps `<asset folder>/thumbnails/<hash>.jpg` for
+/// videos whose scan found no faces. The faces data is never touched.
+pub fn face_batch_delete_unfaced_thumbnails(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+  let Some(hub) = state.current_hub()? else {
+    return Ok(());
+  };
+  let settings = state.face_settings()?;
+  let lock = state.face_work_lock();
+  let sink = sink.clone();
+  std::thread::spawn(move || {
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let store = crate::face::hub_store(&hub.asset_folder, &settings);
+    let sweep =
+      crate::face_batch::delete_unfaced_thumbnails(&hub.asset_folder, store.index());
+    sink.emit(
+      "face-batch-result",
+      vec![json!({
+        "mode": "cleanup",
+        "targets": sweep.targets,
+        "deleted": sweep.deleted,
+        "failed": sweep.failed,
+      })],
+    );
+  });
+  Ok(())
+}
+
 /// Split a user/player argument string on whitespace, honoring
 /// single/double quotes (the frontend builds e.g. `--start-time=42`
 /// plus free-form user args). No shell is involved anywhere.
@@ -1945,6 +2076,58 @@ mod tests {
 
     assert!(kept.exists(), "a missing element list must not sweep the folder");
     assert!(recording.events.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn face_batch_cleanup_deletes_only_thumbnails_of_videos_without_faces() {
+    let dir = temp_dir("face-batch-cleanup");
+    let state = Arc::new(VhaState::new().expect("state"));
+    set_previous_hub(&state, dir.join("hub.vha2"), dir.join("vha-hub"));
+    let asset = dir.join("vha-hub");
+    let thumbs = asset.join("thumbnails");
+    let aligned = asset.join("faces").join("aligned");
+    fs::create_dir_all(&thumbs).unwrap();
+    fs::create_dir_all(&aligned).unwrap();
+    fs::write(thumbs.join("noFace.jpg"), b"thumb").unwrap();
+    fs::write(thumbs.join("withFace.jpg"), b"thumb").unwrap();
+    fs::write(aligned.join("noFace-0001.jpg"), b"face").unwrap();
+    let index = json!({
+      "version": 1, "modelId": "buffalo_l-r50", "clusterThreshold": 0.5,
+      "videos": {
+        "noFace": { "status": "none", "faces": [] },
+        "withFace": { "status": "done", "faces": [
+          { "faceId": "withFace-0001", "groupId": 0, "embeddingIdx": 0 }
+        ]}
+      },
+      "persons": []
+    });
+    fs::write(asset.join("faces").join("index.json"), index.to_string()).unwrap();
+
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    face_batch_delete_unfaced_thumbnails(&state, &sink).expect("start");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+      let done = recording
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(channel, _)| channel == "face-batch-result");
+      if done {
+        break;
+      }
+      assert!(std::time::Instant::now() < deadline, "no batch result event");
+      std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!thumbs.join("noFace.jpg").exists(), "no-face thumbnail swept");
+    assert!(thumbs.join("withFace.jpg").exists(), "thumbnail with faces kept");
+    assert!(
+      aligned.join("noFace-0001.jpg").exists(),
+      "faces data must never be deleted"
+    );
     let _ = fs::remove_dir_all(&dir);
   }
 

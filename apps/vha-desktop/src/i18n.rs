@@ -90,9 +90,23 @@ pub fn t(key: &str) -> String {
     lookup(catalogs(), &current, key)
 }
 
+/// Translated text for `key` with `{name}` placeholders replaced by
+/// the given values. Lets a translation put the value anywhere
+/// (`"1本あたり {n}"` vs `"{n} per video"`).
+pub fn t_args(key: &str, args: &[(&str, &str)]) -> String {
+    substitute(t(key), args)
+}
+
+fn substitute(mut text: String, args: &[(&str, &str)]) -> String {
+    for (name, value) in args {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Catalogs, Dict, lookup};
+    use super::{Catalogs, Dict, lookup, substitute};
 
     fn dict(pairs: &[(&str, &str)]) -> Dict {
         pairs
@@ -147,6 +161,16 @@ mod tests {
     }
 
     #[test]
+    fn substitute_replaces_named_placeholders() {
+        let text = "1本あたり {n} / {missing}".to_string();
+        assert_eq!(
+            substitute(text, &[("n", "5")]),
+            "1本あたり 5 / {missing}"
+        );
+        assert_eq!(substitute("{a}{a}".to_string(), &[("a", "x")]), "xx");
+    }
+
+    #[test]
     fn embedded_dictionaries_parse_and_cover_the_header_keys() {
         let embedded = Catalogs::embedded();
         let header_keys = [
@@ -160,6 +184,16 @@ mod tests {
             assert!(embedded.ja.contains_key(key), "ja.json is missing {key}");
             assert!(embedded.en.contains_key(key), "en.json is missing {key}");
         }
+    }
+
+    #[test]
+    fn embedded_dictionaries_have_the_same_keys() {
+        let embedded = Catalogs::embedded();
+        let mut ja: Vec<&str> = embedded.ja.keys().map(String::as_str).collect();
+        let mut en: Vec<&str> = embedded.en.keys().map(String::as_str).collect();
+        ja.sort_unstable();
+        en.sort_unstable();
+        assert_eq!(ja, en);
     }
 
     #[test]

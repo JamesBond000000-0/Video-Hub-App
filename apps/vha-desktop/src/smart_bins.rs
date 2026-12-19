@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{t, t_args};
+
 /// One numeric range filter: its two slider bounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -118,10 +120,12 @@ pub fn load_smart_bins(path: &Path) -> Result<SmartBinsFile, String> {
     if !path.exists() {
         return Ok(SmartBinsFile::default());
     }
-    let text = fs::read_to_string(path)
-        .map_err(|error| format!("smart_bins.json を読み込めませんでした: {error}"))?;
-    serde_json::from_str(&text)
-        .map_err(|error| format!("smart_bins.json を読み込めませんでした: {error}"))
+    let text = fs::read_to_string(path).map_err(|error| {
+        t_args("home.smartBins.readFailed", &[("error", &error.to_string())])
+    })?;
+    serde_json::from_str(&text).map_err(|error| {
+        t_args("home.smartBins.readFailed", &[("error", &error.to_string())])
+    })
 }
 
 /// A trimmed, non-empty name that does not collide with `existing`:
@@ -130,7 +134,7 @@ pub fn load_smart_bins(path: &Path) -> Result<SmartBinsFile, String> {
 pub fn unique_name(wanted: &str, existing: &[&str]) -> String {
     let trimmed = wanted.trim();
     let base = if trimmed.is_empty() {
-        "スマートBin"
+        &t("home.smartBins.defaultName")
     } else {
         trimmed
     };

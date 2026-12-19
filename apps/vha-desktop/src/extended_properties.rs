@@ -14,6 +14,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::i18n::t_args;
+
 use serde::{Deserialize, Serialize};
 
 /// Sidecar file name inside the hub asset folder.
@@ -77,9 +79,19 @@ pub(crate) fn load(asset_dir: &Path) -> Result<ExtendedPropertiesFile, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Ok(ExtendedPropertiesFile::default());
         }
-        Err(error) => return Err(format!("{FILE_NAME} を読み込めません: {error}")),
+        Err(error) => {
+            return Err(t_args(
+                "extendedProperties.readFailed",
+                &[("file", FILE_NAME), ("error", &error.to_string())],
+            ));
+        }
     };
-    serde_json::from_slice(&bytes).map_err(|error| format!("{FILE_NAME} を解析できません: {error}"))
+    serde_json::from_slice(&bytes).map_err(|error| {
+        t_args(
+            "extendedProperties.parseFailed",
+            &[("file", FILE_NAME), ("error", &error.to_string())],
+        )
+    })
 }
 
 /// Atomically save one hub's sidecar (shared JSON store).

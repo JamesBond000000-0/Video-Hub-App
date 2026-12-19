@@ -2,6 +2,7 @@
 
 use dioxus::prelude::*;
 
+use crate::i18n::{t, t_args};
 use crate::protocol::media_url;
 use crate::query::{DupMode, duplicate_groups};
 
@@ -41,7 +42,7 @@ pub(super) fn DuplicatesPanel(
     rsx! {
         button {
             class: "btn",
-            "aria-label": "重複",
+            "aria-label": t("home.duplicates.title"),
             style: if open_now { "font-weight: bold;" } else { "font-weight: normal;" },
             onclick: move |e: MouseEvent| {
                 if *panel_open.read() {
@@ -60,7 +61,7 @@ pub(super) fn DuplicatesPanel(
                     panel_open.set(true);
                 });
             },
-            "重複"
+            {t("home.duplicates.title")}
         }
         if open_now {
             {
@@ -84,12 +85,12 @@ pub(super) fn DuplicatesPanel(
                                 esc_close.set(false);
                             }
                         },
-                        div { class: "playlist-header", "重複" }
+                        div { class: "playlist-header", {t("home.duplicates.title")} }
                         div { style: "display: flex; gap: 12px; align-items: center; margin: 4px 8px 8px;",
                             for (mode_value, mode_label) in [
-                                (DupMode::Length, "長さ"),
-                                (DupMode::Size, "サイズ"),
-                                (DupMode::Hash, "ハッシュ"),
+                                (DupMode::Length, t("home.duplicates.modeLength")),
+                                (DupMode::Size, t("home.duplicates.modeSize")),
+                                (DupMode::Hash, t("home.duplicates.modeHash")),
                             ] {
                                 label { style: "font-size: 12px;",
                                     {
@@ -114,7 +115,7 @@ pub(super) fn DuplicatesPanel(
                             }
                         }
                         if groups.is_empty() {
-                            p { class: "playlist-empty", "重複はありません" }
+                            p { class: "playlist-empty", {t("home.duplicates.empty")} }
                         }
                         for group in groups {
                             {
@@ -140,7 +141,7 @@ pub(super) fn DuplicatesPanel(
                                     div {
                                         key: "dup-group-{group_key}",
                                         style: "border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--sp-2); margin-bottom: var(--sp-2);",
-                                        div { style: "font-size: 12px; font-weight: bold; margin-bottom: 4px;", "{count}件の重複" }
+                                        div { style: "font-size: 12px; font-weight: bold; margin-bottom: 4px;", {t_args("home.duplicates.groupCount", &[("count", &count.to_string())])} }
                                         for row in rows {
                                             {
                                                 let row_index = row.index;
@@ -180,13 +181,13 @@ pub(super) fn DuplicatesPanel(
                                                         others: merge_others.clone(),
                                                     });
                                                 },
-                                                "メタデータを統合"
+                                                {t("home.duplicates.merge")}
                                             }
                                             button {
                                                 class: "btn btn-danger",
                                                 disabled: others.is_empty(),
                                                 onclick: move |_| open_delete.set(Some(delete_targets.clone())),
-                                                "他を削除"
+                                                {t("home.duplicates.deleteOthers")}
                                             }
                                         }
                                     }

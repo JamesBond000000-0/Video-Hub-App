@@ -2,6 +2,8 @@
 
 use dioxus::prelude::*;
 
+use crate::i18n::t;
+
 use super::{add_filter_token, pop_last_filter_token};
 
 /// One tag-filter kind row (Phase 3 Slice 3, Task 4): the kind
@@ -14,9 +16,9 @@ use super::{add_filter_token, pop_last_filter_token};
 /// passed in (union/intersection/exclusion).
 #[component]
 pub(super) fn TagFilterRow(
-    label: &'static str,
+    label: String,
     input_id: &'static str,
-    placeholder: &'static str,
+    placeholder: String,
     clear_aria: &'static str,
     set: Signal<Vec<String>>,
     toggle_on: bool,
@@ -59,7 +61,7 @@ pub(super) fn TagFilterRow(
                                 class: "filter-chip",
                                 "{token_name}"
                                 button {
-                                    title: "フィルターを削除",
+                                    title: {t("home.filters.remove")},
                                     "aria-label": "{remove_aria}",
                                     class: "btn",
                                     onclick: move |_| {
@@ -75,11 +77,11 @@ pub(super) fn TagFilterRow(
                     let mut clear_set = set;
                     rsx! {
                         button {
-                            title: "このフィルターをすべてクリア",
+                            title: {t("home.filters.clearAll")},
                             "aria-label": "{clear_aria}",
                             class: "btn",
                             onclick: move |_| clear_set.set(Vec::new()),
-                            "クリア"
+                            {t("home.filters.clear")}
                         }
                     }
                 }
@@ -155,9 +157,9 @@ mod tests {
         );
         rsx! {
             TagFilterRow {
-                label: "tags",
+                label: "tags".to_string(),
                 input_id: "tag-filter",
-                placeholder: "filter tags",
+                placeholder: "filter tags".to_string(),
                 clear_aria: "clear tag filter",
                 set,
                 toggle_on,

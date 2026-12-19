@@ -31,6 +31,8 @@ use dioxus::prelude::*;
 use serde_json::{Value, json};
 use vha_core::state::VhaState;
 
+use crate::i18n::t;
+
 /// Screenshot/clip height options offered by the Angular wizard.
 pub const ALLOWED_HEIGHTS: [u64; 6] = [144, 216, 288, 360, 432, 504];
 
@@ -367,13 +369,13 @@ pub fn WizardView(
 
     rsx! {
         div { class: "screen-narrow",
-            h2 { "新しいハブを作成" }
+            h2 { {t("wizard.createHubTitle")} }
             // Step 1: hub name
-            p { "1. ハブ名" }
+            p { {t("wizard.stepHubName")} }
             input {
                 r#type: "text",
-                "aria-label": "ハブ名",
-                placeholder: "例: My Hub 2026",
+                "aria-label": t("wizard.hubName"),
+                placeholder: t("wizard.hubNamePlaceholder"),
                 value: "{opts.future_hub_name}",
                 class: "field",
                 oninput: move |e: FormEvent| {
@@ -381,9 +383,9 @@ pub fn WizardView(
                     wizard.write().future_hub_name = clean;
                 },
             }
-            p { class: "meta", "英数字とスペースが使えます" }
+            p { class: "meta", {t("wizard.hubNameHint")} }
             // Step 2: source folder
-            p { "2. ビデオの入ったフォルダ" }
+            p { {t("wizard.stepSourceFolder")} }
             div { class: "folder-row",
                 button {
                     disabled: name_empty,
@@ -403,12 +405,12 @@ pub fn WizardView(
                             }
                         });
                     },
-                    if source_empty { "フォルダを選択" } else { "フォルダを変更" }
+                    if source_empty { {t("wizard.selectFolder")} } else { {t("wizard.changeFolder")} }
                 }
                 span { "{source_path}" }
             }
             // Step 3: output folder
-            p { "3. ハブファイルの保存先フォルダ" }
+            p { {t("wizard.stepOutputFolder")} }
             div { class: "folder-row",
                 button {
                     disabled: name_empty || source_empty,
@@ -427,12 +429,12 @@ pub fn WizardView(
                             }
                         });
                     },
-                    if output_empty { "フォルダを選択" } else { "フォルダを変更" }
+                    if output_empty { {t("wizard.selectFolder")} } else { {t("wizard.changeFolder")} }
                 }
                 span { "{opts.selected_output_folder}" }
             }
             // Step 4: screenshot count + size
-            p { "4. スクリーンショット設定" }
+            p { {t("wizard.stepScreenshot")} }
             div {
                 label {
                     input {
@@ -442,11 +444,11 @@ pub fn WizardView(
                         disabled: !steps_ready,
                         onclick: move |_| wizard.write().is_fixed_number_of_screenshots = true,
                     }
-                    " 1本あたり "
+                    " " {t("wizard.perVideo")} " "
                 }
                 input {
                     r#type: "number",
-                    "aria-label": "スクリーンショット枚数 固定",
+                    "aria-label": t("wizard.screenshotCountFixed"),
                     min: "3",
                     max: "30",
                     value: "{opts.ss_constant}",
@@ -461,7 +463,7 @@ pub fn WizardView(
                         w.ss_constant = parse_clamped(&e.value(), 3, 30, w.ss_constant);
                     },
                 }
-                " 枚"
+                " " {t("wizard.shots")}
             }
             div {
                 label {
@@ -472,11 +474,11 @@ pub fn WizardView(
                         disabled: !steps_ready,
                         onclick: move |_| wizard.write().is_fixed_number_of_screenshots = false,
                     }
-                    " N分ごとに1枚: "
+                    " " {t("wizard.everyNMinutes")} " "
                 }
                 input {
                     r#type: "number",
-                    "aria-label": "スクリーンショット間隔 分",
+                    "aria-label": t("wizard.screenshotIntervalMinutes"),
                     min: "1",
                     max: "20",
                     value: "{opts.ss_variable}",
@@ -491,12 +493,12 @@ pub fn WizardView(
                         w.ss_variable = parse_clamped(&e.value(), 1, 20, w.ss_variable);
                     },
                 }
-                " 分ごと"
+                " " {t("wizard.everyMinutes")}
             }
             div { class: "wizard-row",
-                "サイズ: "
+                {t("wizard.size")} " "
                 select {
-                    "aria-label": "スクリーンショットサイズ",
+                    "aria-label": t("wizard.screenshotSize"),
                     disabled: !steps_ready,
                     onchange: move |e: FormEvent| {
                         if let Ok(n) = e.value().parse::<u64>() {
@@ -513,7 +515,7 @@ pub fn WizardView(
                 }
             }
             // Step 5: clips
-            p { "5. クリップ抽出" }
+            p { {t("wizard.stepClips")} }
             div {
                 label {
                     input {
@@ -525,13 +527,13 @@ pub fn WizardView(
                             w.extract_clips = !w.extract_clips;
                         },
                     }
-                    " クリップを抽出する"
+                    " " {t("wizard.extractClips")}
                 }
             }
             div { class: "wizard-row",
                 input {
                     r#type: "number",
-                    "aria-label": "クリップスニペット数",
+                    "aria-label": t("wizard.clipSnippetCount"),
                     min: "3",
                     max: "15",
                     value: "{opts.clip_snippets}",
@@ -546,10 +548,10 @@ pub fn WizardView(
                         w.clip_snippets = parse_clamped(&e.value(), 3, 15, w.clip_snippets);
                     },
                 }
-                " スニペット × "
+                " " {t("wizard.snippetsTimes")} " "
                 input {
                     r#type: "number",
-                    "aria-label": "スニペット長 秒",
+                    "aria-label": t("wizard.snippetLengthSeconds"),
                     min: "1",
                     max: "5",
                     value: "{opts.clip_snippet_length}",
@@ -564,9 +566,9 @@ pub fn WizardView(
                         w.clip_snippet_length = parse_clamped(&e.value(), 1, 5, w.clip_snippet_length);
                     },
                 }
-                " 秒、サイズ: "
+                " " {t("wizard.secondsSize")} " "
                 select {
-                    "aria-label": "クリップサイズ",
+                    "aria-label": t("wizard.clipSize"),
                     disabled: !opts.extract_clips,
                     onchange: move |e: FormEvent| {
                         if let Ok(n) = e.value().parse::<u64>() {
@@ -588,13 +590,13 @@ pub fn WizardView(
                     disabled: !create_enabled,
                     class: "btn btn-primary",
                     onclick: move |_| on_create.call(()),
-                    "ハブを作成"
+                    {t("wizard.createHub")}
                 }
                 if is_importing {
                     button {
                         class: "btn",
                         onclick: move |_| on_cancel.call(()),
-                        "取り込みをキャンセル"
+                        {t("wizard.cancelImport")}
                     }
                 }
             }

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::home::{GridItem, full_path_for};
+use crate::i18n::t_args;
 
 /// Arguments for one copy remux that stamps `metadata`: the input,
 /// all streams and the existing global metadata, then one override per
@@ -243,12 +244,18 @@ pub(crate) fn write_metadata_targets(targets: &[MetadataTarget]) -> WriteSummary
 
 /// Status line for a finished metadata write.
 pub(crate) fn metadata_write_note(written: usize, skipped: usize, failed: usize) -> String {
-    let mut note = format!("メタデータを書き込みました: {written} 件");
+    let mut note = t_args("home.metadata.writeNote", &[("written", &written.to_string())]);
     if skipped > 0 {
-        note.push_str(&format!("（{skipped} 件は同名ファイルがあるためスキップ）"));
+        note.push_str(&t_args(
+            "home.metadata.writeNoteSkipped",
+            &[("skipped", &skipped.to_string())],
+        ));
     }
     if failed > 0 {
-        note.push_str(&format!("（{failed} 件は失敗）"));
+        note.push_str(&t_args(
+            "home.metadata.writeNoteFailed",
+            &[("failed", &failed.to_string())],
+        ));
     }
     note
 }

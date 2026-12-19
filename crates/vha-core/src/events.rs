@@ -31,6 +31,8 @@ pub enum CoreEvent {
   FaceModelStatusReturning,
   /// `[payload]` slim face index payload.
   FaceIndexReturning,
+  /// `[summary]` one batch mode finished (learn / assign / cleanup).
+  FaceBatchResult,
   /// `[personId, faces[]]` detected faces of one person.
   FacePersonFacesReturning,
   /// `[progress]` face pack or speech model download progress.
@@ -86,6 +88,7 @@ impl CoreEvent {
       CoreEvent::SettingsReturning => "settings-returning",
       CoreEvent::FaceModelStatusReturning => "face-model-status-returning",
       CoreEvent::FaceIndexReturning => "face-index-returning",
+      CoreEvent::FaceBatchResult => "face-batch-result",
       CoreEvent::FacePersonFacesReturning => "face-person-faces-returning",
       CoreEvent::FaceDownloadProgress => "face-download-progress",
       CoreEvent::RenameFileResponse => "rename-file-response",
@@ -122,6 +125,7 @@ impl CoreEvent {
       "settings-returning" => Some(CoreEvent::SettingsReturning),
       "face-model-status-returning" => Some(CoreEvent::FaceModelStatusReturning),
       "face-index-returning" => Some(CoreEvent::FaceIndexReturning),
+      "face-batch-result" => Some(CoreEvent::FaceBatchResult),
       "face-person-faces-returning" => Some(CoreEvent::FacePersonFacesReturning),
       "face-download-progress" => Some(CoreEvent::FaceDownloadProgress),
       "rename-file-response" => Some(CoreEvent::RenameFileResponse),
@@ -152,7 +156,7 @@ mod tests {
 
   /// Every variant, written out in full so a new variant must be added
   /// here and round-trip through its wire name.
-  const ALL: [CoreEvent; 29] = [
+  const ALL: [CoreEvent; 30] = [
     CoreEvent::ShowMsgDialog,
     CoreEvent::ImportProgressUpdate,
     CoreEvent::OpenHubFileFromOs,
@@ -163,6 +167,7 @@ mod tests {
     CoreEvent::SettingsReturning,
     CoreEvent::FaceModelStatusReturning,
     CoreEvent::FaceIndexReturning,
+    CoreEvent::FaceBatchResult,
     CoreEvent::FacePersonFacesReturning,
     CoreEvent::FaceDownloadProgress,
     CoreEvent::RenameFileResponse,

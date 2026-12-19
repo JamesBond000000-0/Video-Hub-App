@@ -316,6 +316,137 @@ pub(crate) fn with_face_defaults(settings: &Value) -> Value {
     filled
 }
 
+/// The three batch modes of the persons screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchMode {
+    Learn,
+    Assign,
+    Cleanup,
+}
+
+impl BatchMode {
+    pub const ALL: [BatchMode; 3] = [BatchMode::Learn, BatchMode::Assign, BatchMode::Cleanup];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            BatchMode::Learn => "learn",
+            BatchMode::Assign => "assign",
+            BatchMode::Cleanup => "cleanup",
+        }
+    }
+
+    pub fn from_id(id: &str) -> BatchMode {
+        match id {
+            "assign" => BatchMode::Assign,
+            "cleanup" => BatchMode::Cleanup,
+            _ => BatchMode::Learn,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BatchMode::Learn => "キャストから学習",
+            BatchMode::Assign => "検出して追加",
+            BatchMode::Cleanup => "顔なしサムネイル削除",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            BatchMode::Learn => {
+                "名前付き人物の代表顔から照合用の埋め込みを準備します。代表顔がない人物には最良の顔を代表に設定します。"
+            }
+            BatchMode::Assign => {
+                "未割り当てグループを既存人物と照合し、しきい値以上をその人物へ自動で割り当てます。先に顔スキャンと学習を実行してください。"
+            }
+            BatchMode::Cleanup => {
+                "顔が検出されていない動画のサムネイルだけを削除します。顔データ（faces/）は削除しません。"
+            }
+        }
+    }
+}
+
+/// Saved confidence from appState (`faceMatchThreshold`), clamped to
+/// [0, 1].
+pub(crate) fn match_threshold_from_settings(settings: &Value) -> f64 {
+    crate::settings::app_state_f64(settings, "faceMatchThreshold")
+        .map(vha_core::face_batch::normalize_match_threshold)
+        .unwrap_or(vha_core::face_batch::DEFAULT_MATCH_THRESHOLD)
+}
+
+/// Human note for one `face-batch-result` summary ("" for Null).
+pub(crate) fn batch_note(result: &Value) -> String {
+    if result.is_null() {
+        return String::new();
+    }
+    if let Some(error) = result.get("error").and_then(Value::as_str) {
+        return format!("バッチ処理に失敗しました: {error}");
+    }
+    match result.get("mode").and_then(Value::as_str).unwrap_or_default() {
+        "learn" => format!(
+            "{}人分の参照を準備しました（代表顔を {} 人修復）。",
+            u64_field(result, "learned"),
+            u64_field(result, "repaired")
+        ),
+        "assign" => format!(
+            "{} グループを {} 人に割り当てました（しきい値 {:.2}）。",
+            u64_field(result, "assigned"),
+            u64_field(result, "persons"),
+            result.get("threshold").and_then(Value::as_f64).unwrap_or(0.0)
+        ),
+        "cleanup" => format!(
+            "顔のないサムネイルを {} 枚削除しました（対象 {} 件、失敗 {} 件）。",
+            u64_field(result, "deleted"),
+            u64_field(result, "targets"),
+            u64_field(result, "failed")
+        ),
+        _ => String::new(),
+    }
+}
+
+/// One "looks like" candidate chip for an unassigned group.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LookAlikeVm {
+    pub person_id: String,
+    pub display_name: String,
+    pub similarity: f64,
+}
+
+/// Candidates core attached to one unassigned group key
+/// (`payload.looksLike[key]`, best first), with display names resolved
+/// from the persons list. Malformed entries are skipped.
+pub(crate) fn looks_like_for_group(
+    payload: &Value,
+    group_key: &str,
+    persons: &[PersonVm],
+) -> Vec<LookAlikeVm> {
+    let Some(entries) = payload
+        .get("looksLike")
+        .and_then(|map| map.get(group_key))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let person_id = str_field(entry, "personId");
+        if person_id.is_empty() {
+            continue;
+        }
+        let display_name = persons
+            .iter()
+            .find(|person| person.person_id == person_id)
+            .map(|person| person.display_name.clone())
+            .unwrap_or_else(|| person_id.clone());
+        out.push(LookAlikeVm {
+            person_id,
+            display_name,
+            similarity: entry.get("similarity").and_then(Value::as_f64).unwrap_or(0.0),
+        });
+    }
+    out
+}
+
 /// `Arc<dyn EventSink>` prop wrapper: Dioxus component props must
 /// implement `PartialEq` (memoization compare), which the trait
 /// object does not. Equality is pointer identity — the same shared
@@ -592,6 +723,33 @@ fn set_face_excluded(
     );
 }
 
+/// `face-batch-learn(state, sink)`: prepare matching references.
+fn batch_learn(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+) -> Result<(), String> {
+    vha_core::handlers::face_batch_learn(state, sink)
+}
+
+/// `face-batch-assign(state, sink, [threshold])`: auto-assign matched
+/// unassigned groups.
+fn batch_assign(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    threshold: f64,
+) -> Result<(), String> {
+    vha_core::handlers::face_batch_assign(state, sink, vec![json!(threshold)])
+}
+
+/// `face-batch-delete-unfaced-thumbnails(state, sink)`: sweep hub
+/// thumbnails of videos without faces.
+fn batch_delete_unfaced_thumbnails(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+) -> Result<(), String> {
+    vha_core::handlers::face_batch_delete_unfaced_thumbnails(state, sink)
+}
+
 /// View model for one detected face in the viewer panel, from a
 /// `face-get-person-faces` record (`{faceId, videoHash, t, groupId,
 /// excluded?}`). The two representative flags are derived from the
@@ -702,6 +860,26 @@ const SCAN_PENDING_NOTE: &str = "スキャン中…";
 const SCAN_TIMEOUT_NOTE: &str =
     "スキャンの完了通知が届きませんでした。もう一度実行するか、アプリを再起動してください。";
 const SCAN_TIMEOUT_SECS: u64 = 600;
+
+/// Batch counterpart of the scan timeout note.
+const BATCH_TIMEOUT_NOTE: &str =
+    "バッチ処理の完了通知が届きませんでした。もう一度実行するか、アプリを再起動してください。";
+
+/// Failsafe for background passes: if no completion event arrives,
+/// release the pending state after the timeout with an explanatory note.
+fn release_pending_after_timeout(
+    mut pending: Signal<bool>,
+    mut note: Signal<String>,
+    timeout_note: &'static str,
+) {
+    spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(SCAN_TIMEOUT_SECS)).await;
+        if *pending.read() {
+            pending.set(false);
+            note.set(timeout_note.to_string());
+        }
+    });
+}
 
 /// Note after a scan settles with no persons: the most likely cause is
 /// missing model files, so point at the settings section.
@@ -818,6 +996,8 @@ pub fn PersonsView(
     /// `face-person-faces-returning`); NOT cleared on index
     /// receipt (spec amendment) — only on viewer (re)open.
     face_faces: Signal<Value>,
+    /// Last `face-batch-result` summary (learn / assign / cleanup).
+    face_batch_result: Signal<Value>,
     /// Bumped by app.rs on every `face-index-returning` (and hub
     /// open); drives the arm/selection resets above.
     face_index_version: Signal<u64>,
@@ -827,6 +1007,9 @@ pub fn PersonsView(
     sink: SharedSink,
     on_navigate_home: EventHandler<()>,
     on_apply_filter: EventHandler<String>,
+    /// Persist the batch matching confidence (appState
+    /// `faceMatchThreshold`).
+    on_face_match_threshold: EventHandler<f64>,
     /// Open the hub file picker (the same handler as the header's
     /// 「ハブを開く」 button); used by the no-hub empty state.
     on_open_hub: EventHandler<()>,
@@ -851,6 +1034,14 @@ pub fn PersonsView(
     // on unmount (hub switch / screen leave).
     let mut viewer_selection = use_signal(Vec::<String>::new);
     let last_seen_version = use_signal(|| *face_index_version.read());
+    // Batch panel: selected mode, the two-click confirm for the
+    // destructive cleanup, the pending flag (released by the next
+    // face-batch-result or the timeout), and its note.
+    let mut batch_mode = use_signal(|| BatchMode::Learn);
+    let mut batch_armed = use_signal(|| false);
+    let mut batch_pending = use_signal(|| false);
+    let mut batch_note_text = use_signal(String::new);
+    let last_batch_result = use_signal(|| face_batch_result.read().clone());
 
     // Payload-change reset: a new face_index bumps the version in
     // app.rs; clear both arms and the merge selection so a stale
@@ -879,6 +1070,24 @@ pub fn PersonsView(
                 let persons = persons_from_payload(&face_index_for_effect.read()).len();
                 scan_note_for_effect
                     .set(scan_settled_note(persons).unwrap_or_default().to_string());
+            }
+        }
+    });
+    // Batch result change: release the pending state, disarm the
+    // cleanup confirm, and show the summary note.
+    let mut last_batch_for_effect = last_batch_result;
+    let mut batch_pending_for_effect = batch_pending;
+    let mut batch_armed_for_effect = batch_armed;
+    let mut batch_note_for_effect = batch_note_text;
+    use_effect(move || {
+        let result = face_batch_result.read().clone();
+        if result != *last_batch_for_effect.read() {
+            last_batch_for_effect.set(result.clone());
+            batch_pending_for_effect.set(false);
+            batch_armed_for_effect.set(false);
+            let note = batch_note(&result);
+            if !note.is_empty() {
+                batch_note_for_effect.set(note);
             }
         }
     });
@@ -947,6 +1156,11 @@ pub fn PersonsView(
     let visible_now = *visible_count.read();
     let expanded_limit_now = *expanded_group_limit.read();
     let unassigned_limit_now = *unassigned_group_limit.read();
+    let batch_mode_now = *batch_mode.read();
+    let batch_armed_now = *batch_armed.read();
+    let batch_pending_now = *batch_pending.read();
+    let batch_note_now = batch_note_text.read().clone();
+    let match_threshold = match_threshold_from_settings(&settings);
 
     let visible_persons: Vec<PersonVm> =
         ordered_persons.iter().take(visible_now).cloned().collect();
@@ -1082,6 +1296,106 @@ pub fn PersonsView(
                     "モデル不一致: この顔インデックスは別のモデルで作成されています。スキャンと再クラスタリングは無効です。今スキャンすると顔データがリセットされます。"
                 }
             }
+            if hub_present {
+                div { class: "panel",
+                    div { class: "panel-title", "バッチ処理" }
+                    div { style: "display: flex; align-items: center; gap: 8px; flex-wrap: wrap;",
+                        select {
+                            class: "field",
+                            style: "width: auto;",
+                            "aria-label": "バッチ処理のモード",
+                            onchange: move |e: FormEvent| {
+                                batch_mode.set(BatchMode::from_id(&e.value()));
+                                batch_armed.set(false);
+                            },
+                            for mode in BatchMode::ALL {
+                                option {
+                                    value: "{mode.id()}",
+                                    selected: batch_mode_now == mode,
+                                    "{mode.label()}"
+                                }
+                            }
+                        }
+                        if batch_mode_now == BatchMode::Assign {
+                            label { style: "display: flex; align-items: center; gap: 4px;",
+                                "しきい値"
+                                input {
+                                    r#type: "number",
+                                    min: "0",
+                                    max: "1",
+                                    step: "0.05",
+                                    class: "field",
+                                    style: "width: 90px;",
+                                    value: "{match_threshold:.2}",
+                                    onchange: move |e: FormEvent| {
+                                        if let Ok(value) = e.value().parse::<f64>() {
+                                            on_face_match_threshold.call(
+                                                vha_core::face_batch::normalize_match_threshold(value),
+                                            );
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                        button {
+                            class: if batch_armed_now { "btn btn-danger is-armed" } else { "btn" },
+                            // Learn/assign write the face index, which a
+                            // mismatched index refuses; the cleanup only
+                            // reads it.
+                            disabled: batch_pending_now
+                                || (mismatch && batch_mode_now != BatchMode::Cleanup),
+                            onclick: {
+                                let s = state_arc.clone();
+                                let k = sink_arc.clone();
+                                move |_| {
+                                    if batch_pending_now {
+                                        return;
+                                    }
+                                    // Destructive cleanup needs the
+                                    // second click (the app's confirm
+                                    // pattern; no modal infra).
+                                    if batch_mode_now == BatchMode::Cleanup && !batch_armed_now {
+                                        batch_armed.set(true);
+                                        return;
+                                    }
+                                    batch_armed.set(false);
+                                    batch_pending.set(true);
+                                    batch_note_text.set(String::new());
+                                    let result = match batch_mode_now {
+                                        BatchMode::Learn => batch_learn(&s, &k),
+                                        BatchMode::Assign => batch_assign(&s, &k, match_threshold),
+                                        BatchMode::Cleanup => batch_delete_unfaced_thumbnails(&s, &k),
+                                    };
+                                    match result {
+                                        Ok(()) => release_pending_after_timeout(
+                                            batch_pending,
+                                            batch_note_text,
+                                            BATCH_TIMEOUT_NOTE,
+                                        ),
+                                        Err(error) => {
+                                            batch_pending.set(false);
+                                            batch_note_text.set(format!(
+                                                "バッチ処理を開始できませんでした: {error}"
+                                            ));
+                                        }
+                                    }
+                                }
+                            },
+                            if batch_pending_now {
+                                "実行中…"
+                            } else if batch_mode_now == BatchMode::Cleanup {
+                                if batch_armed_now { "削除を確定" } else { "削除…" }
+                            } else {
+                                "実行"
+                            }
+                        }
+                    }
+                    p { class: "meta", "{batch_mode_now.help()}" }
+                    if !batch_note_now.is_empty() {
+                        p { class: "meta", "{batch_note_now}" }
+                    }
+                }
+            }
             if merge_mode_now {
                 div { class: "merge-bar",
                     span { "統合する人物を2人以上選択してください。" }
@@ -1149,18 +1463,11 @@ pub fn PersonsView(
                                         // (worker died, index request
                                         // failed) means the pending
                                         // state would never clear.
-                                        let mut pending = scan_pending;
-                                        let mut note = scan_note;
-                                        spawn(async move {
-                                            tokio::time::sleep(std::time::Duration::from_secs(
-                                                SCAN_TIMEOUT_SECS,
-                                            ))
-                                            .await;
-                                            if *pending.read() {
-                                                pending.set(false);
-                                                note.set(SCAN_TIMEOUT_NOTE.to_string());
-                                            }
-                                        });
+                                        release_pending_after_timeout(
+                                            scan_pending,
+                                            scan_note,
+                                            SCAN_TIMEOUT_NOTE,
+                                        );
                                     }
                                     Err(error) => {
                                         scan_pending.set(false);
@@ -1644,6 +1951,7 @@ pub fn PersonsView(
                                 let overflow = group.times.len().saturating_sub(20);
                                 let group_hash = group.video_hash.clone();
                                 let faces_n = group.face_count;
+                                let look_alikes = looks_like_for_group(&payload, &key, &persons_all);
                                 rsx! {
                                     div {
                                         key: "unassigned-{key}",
@@ -1701,6 +2009,28 @@ pub fn PersonsView(
                                                 move |_| move_groups(&s, &k, std::slice::from_ref(&gkey), Some(&target))
                                             },
                                             "移動"
+                                        }
+                                        if !look_alikes.is_empty() {
+                                            span { class: "tray",
+                                                for candidate in look_alikes {
+                                                    {
+                                                        let s = state_arc.clone();
+                                                        let k = sink_arc.clone();
+                                                        let gkey = key.clone();
+                                                        let target = candidate.person_id.clone();
+                                                        let label = format!("{} みたい", candidate.display_name);
+                                                        let percent = (candidate.similarity * 100.0).round() as i64;
+                                                        rsx! {
+                                                            button {
+                                                                class: "btn",
+                                                                title: "類似度 {percent}%",
+                                                                onclick: move |_| move_groups(&s, &k, std::slice::from_ref(&gkey), Some(&target)),
+                                                                "{label}"
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2425,5 +2755,85 @@ mod tests {
             times: vec![3.0],
         };
         assert_eq!(group_key(&group), "hashA#2");
+    }
+
+    #[test]
+    fn batch_mode_round_trips_ids_and_has_labels() {
+        for mode in BatchMode::ALL {
+            assert_eq!(BatchMode::from_id(mode.id()), mode);
+            assert!(!mode.label().is_empty());
+            assert!(!mode.help().is_empty());
+        }
+        // Unknown ids fall back to the first mode.
+        assert_eq!(BatchMode::from_id(""), BatchMode::Learn);
+        assert_eq!(BatchMode::from_id("future"), BatchMode::Learn);
+    }
+
+    #[test]
+    fn match_threshold_reads_app_state_and_clamps() {
+        assert_eq!(
+            match_threshold_from_settings(&json!({})),
+            vha_core::face_batch::DEFAULT_MATCH_THRESHOLD
+        );
+        assert_eq!(
+            match_threshold_from_settings(&json!({ "appState": { "faceMatchThreshold": 0.7 } })),
+            0.7
+        );
+        assert_eq!(
+            match_threshold_from_settings(&json!({ "appState": { "faceMatchThreshold": 3.0 } })),
+            1.0
+        );
+        assert_eq!(
+            match_threshold_from_settings(&json!({ "appState": { "faceMatchThreshold": -1 } })),
+            0.0
+        );
+        assert_eq!(
+            match_threshold_from_settings(&json!({ "appState": { "faceMatchThreshold": "x" } })),
+            vha_core::face_batch::DEFAULT_MATCH_THRESHOLD
+        );
+    }
+
+    #[test]
+    fn batch_note_describes_each_mode_and_errors() {
+        assert_eq!(batch_note(&Value::Null), "");
+        let learn = batch_note(&json!({ "mode": "learn", "learned": 5, "repaired": 2 }));
+        assert!(learn.contains("5人"));
+        assert!(learn.contains("2 人"));
+        let assign =
+            batch_note(&json!({ "mode": "assign", "assigned": 4, "persons": 2, "threshold": 0.55 }));
+        assert!(assign.contains("4 グループ"));
+        assert!(assign.contains("0.55"));
+        let cleanup =
+            batch_note(&json!({ "mode": "cleanup", "deleted": 3, "targets": 5, "failed": 1 }));
+        assert!(cleanup.contains("3 枚"));
+        assert!(cleanup.contains("5 件"));
+        let error = batch_note(&json!({ "mode": "assign", "error": "no embeddings" }));
+        assert!(error.contains("no embeddings"));
+        assert_eq!(batch_note(&json!({ "mode": "other" })), "");
+    }
+
+    #[test]
+    fn looks_like_for_group_resolves_names_and_skips_junk() {
+        let persons = persons_from_payload(&sample_payload());
+        let payload = json!({
+            "looksLike": {
+                "hashB#1": [
+                    { "personId": "p000004", "similarity": 0.72 },
+                    { "personId": "p999999", "similarity": 0.55 },
+                    { "personId": "", "similarity": 0.9 },
+                    42,
+                    { "similarity": 0.4 }
+                ]
+            }
+        });
+        let candidates = looks_like_for_group(&payload, "hashB#1", &persons);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].person_id, "p000004");
+        assert_eq!(candidates[0].display_name, "Bob");
+        assert_eq!(candidates[0].similarity, 0.72);
+        // Unknown person: the id is the fallback label.
+        assert_eq!(candidates[1].display_name, "p999999");
+        assert!(looks_like_for_group(&payload, "hashZ#0", &persons).is_empty());
+        assert!(looks_like_for_group(&Value::Null, "hashB#1", &persons).is_empty());
     }
 }

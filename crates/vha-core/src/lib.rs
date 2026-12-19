@@ -4,6 +4,7 @@
 
 pub mod events;
 pub mod face;
+pub mod face_batch;
 pub mod face_cluster;
 pub mod face_infer;
 pub mod handlers;

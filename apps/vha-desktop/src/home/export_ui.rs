@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::export::nle::{edl_contents, final_cut_xml, mpv_edl, playlist_csv};
+use crate::i18n::{t, t_args};
 use crate::playlists::{PlaylistItem, resolve_durations};
 
 use super::playlists_panel::hub_asset_folder;
@@ -26,10 +27,22 @@ pub(crate) struct TranscriptionProgress {
 /// (`文字起こし 2/5: clip.mp4`).
 pub(crate) fn transcription_progress_text(progress: &TranscriptionProgress) -> String {
     let current = (progress.done + 1).min(progress.total.max(1));
+    let current = current.to_string();
+    let total = progress.total.to_string();
     if progress.file_name.is_empty() {
-        format!("文字起こし {current}/{}", progress.total)
+        t_args(
+            "home.transcription.progress",
+            &[("current", &current), ("total", &total)],
+        )
     } else {
-        format!("文字起こし {current}/{}: {}", progress.total, progress.file_name)
+        t_args(
+            "home.transcription.progressFile",
+            &[
+                ("current", &current),
+                ("total", &total),
+                ("file", &progress.file_name),
+            ],
+        )
     }
 }
 
@@ -359,11 +372,21 @@ pub(super) fn export_subtitles(
 pub(super) fn subtitle_export_note(format: SubtitleFormat, written: usize, skipped: usize) -> String {
     let label = format.label();
     if written == 0 {
-        format!("字幕 ({label}): 文字起こしのある動画がありませんでした")
+        t_args("home.subtitles.none", &[("format", label)])
     } else if skipped > 0 {
-        format!("字幕 ({label}) を書き出しました: {written} 件（{skipped} 件は文字起こしなし）")
+        t_args(
+            "home.subtitles.exportedSkipped",
+            &[
+                ("format", label),
+                ("written", &written.to_string()),
+                ("skipped", &skipped.to_string()),
+            ],
+        )
     } else {
-        format!("字幕 ({label}) を書き出しました: {written} 件")
+        t_args(
+            "home.subtitles.exported",
+            &[("format", label), ("written", &written.to_string())],
+        )
     }
 }
 
@@ -402,18 +425,18 @@ pub(super) fn start_subtitle_export(
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let note_text = match hub_asset_folder(&hub_path, &hub) {
-                None => "字幕: ハブのフォルダが特定できません".to_string(),
+                None => t("home.subtitles.noAssetFolder"),
                 Some(asset_folder) => {
                     if targets.is_empty() {
-                        "字幕: 対象がありません".to_string()
+                        t("home.subtitles.noTargets")
                     } else {
                         match export_subtitles(&root, &asset_folder, &targets, format) {
                             Ok((written, skipped)) => {
                                 subtitle_export_note(format, written, skipped)
                             }
-                            Err(error) => format!(
-                                "字幕 ({}) の書き出しに失敗しました: {error}",
-                                format.label()
+                            Err(error) => t_args(
+                                "home.subtitles.exportFailed",
+                                &[("format", format.label()), ("error", &error)],
                             ),
                         }
                     }
@@ -559,8 +582,8 @@ pub(super) fn export_playlist_file(
             resolve_durations(&mut items, &hub);
             let contents = format.contents(&name, &items);
             let note_text = match std::fs::write(&path, contents.as_bytes()) {
-                Ok(()) => format!("書き出しました: {}", path.display()),
-                Err(error) => format!("書き出しに失敗しました: {error}"),
+                Ok(()) => t_args("home.export.done", &[("path", &path.display().to_string())]),
+                Err(error) => t_args("home.export.failed", &[("error", &error.to_string())]),
             };
             let _ = tx.send(note_text);
         });

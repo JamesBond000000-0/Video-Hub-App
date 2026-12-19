@@ -4,6 +4,7 @@
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::i18n::{t, t_args};
 use crate::protocol::media_url;
 use crate::query::{FolderItem, format_folder_count};
 use crate::statistics::{format_file_size_mb, format_length_folder};
@@ -282,7 +283,7 @@ pub(super) fn FolderTile(
             // navigate exactly like the pointer click.
             tabindex: "0",
             role: "button",
-            "aria-label": "フォルダを開く: {folder_name_key}",
+            "aria-label": t_args("home.tiles.openFolder", &[("name", &folder_name_key)]),
             onkeydown: move |e: KeyboardEvent| {
                 let activate = matches!(e.key(), Key::Enter)
                     || matches!(&e.key(), Key::Character(text) if text == " ");
@@ -408,7 +409,7 @@ pub(super) fn UpTile(
             // navigate exactly like the pointer click.
             tabindex: "0",
             role: "button",
-            "aria-label": "上のフォルダへ戻る",
+            "aria-label": t("home.tiles.up"),
             onkeydown: move |e: KeyboardEvent| {
                 let activate = matches!(e.key(), Key::Enter)
                     || matches!(&e.key(), Key::Character(text) if text == " ");
@@ -461,7 +462,7 @@ pub(super) fn FolderFilesRow(
             // navigate exactly like the pointer click.
             tabindex: "0",
             role: "button",
-            "aria-label": "フォルダを開く: {folder_name_key}",
+            "aria-label": t_args("home.tiles.openFolder", &[("name", &folder_name_key)]),
             onkeydown: move |e: KeyboardEvent| {
                 let activate = matches!(e.key(), Key::Enter)
                     || matches!(&e.key(), Key::Character(text) if text == " ");
@@ -506,7 +507,7 @@ pub(super) fn UpFilesRow(
             // navigate exactly like the pointer click.
             tabindex: "0",
             role: "button",
-            "aria-label": "上のフォルダへ戻る",
+            "aria-label": t("home.tiles.up"),
             onkeydown: move |e: KeyboardEvent| {
                 let activate = matches!(e.key(), Key::Enter)
                     || matches!(&e.key(), Key::Character(text) if text == " ");

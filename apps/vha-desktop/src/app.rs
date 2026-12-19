@@ -27,6 +27,7 @@ use crate::close_state::{
     CloseSnapshot, ScanSaveOutcome, flush_pending_scan_save, record_hub_mutation,
     record_hub_opened, run_close_save, save_hub_object, save_settings_edit,
 };
+use crate::i18n::{t, t_args};
 use crate::sink::EventReceiverSlot;
 use crate::smart_bins::{
     FilterSnapshot, RangeEnabled, RangeSnapshot, SmartBinsFile, load_smart_bins,
@@ -314,6 +315,7 @@ fn handle_event(
     mut face_faces: Signal<Value>,
     mut face_faces_person: Signal<String>,
     mut face_download: Signal<Value>,
+    mut face_batch_result: Signal<Value>,
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
     mut semantic_progress: Signal<Option<crate::home::SemanticProgress>>,
@@ -483,6 +485,7 @@ fn handle_event(
             face_faces.set(Value::Null);
             face_faces_person.set(String::new());
             face_download.set(Value::Null);
+            face_batch_result.set(Value::Null);
             face_person_filter.set(String::new());
             // Tag filter/batch state is hub-scoped too: clear the
             // three filter sets, batch mode, and the batch selection
@@ -536,8 +539,9 @@ fn handle_event(
                         }
                         match result {
                             Ok(index) => index_signal.set(Arc::new(index)),
-                            Err(error) => status_signal.set(format!(
-                                "文字起こしインデックスを読み込めませんでした: {error}"
+                            Err(error) => status_signal.set(t_args(
+                                "app.transcriptIndexLoadFailed",
+                                &[("error", &error)],
                             )),
                         }
                     });
@@ -570,8 +574,9 @@ fn handle_event(
                         }
                         match result {
                             Ok(index) => index_signal.set(Arc::new(index)),
-                            Err(error) => status_signal.set(format!(
-                                "セマンティック検索インデックスを読み込めませんでした: {error}"
+                            Err(error) => status_signal.set(t_args(
+                                "app.semanticIndexLoadFailed",
+                                &[("error", &error)],
                             )),
                         }
                     });
@@ -600,7 +605,10 @@ fn handle_event(
                     extended_properties
                         .set(crate::extended_properties::ExtendedPropertiesFile::default());
                     extended_properties_load_failed.set(true);
-                    status_note.set(format!("拡張プロパティを読み込めませんでした: {error}"));
+                    status_note.set(t_args(
+                        "app.extendedPropsLoadFailed",
+                        &[("error", &error.to_string())],
+                    ));
                 }
                 None => {
                     extended_properties
@@ -717,8 +725,8 @@ fn handle_event(
         // preferred player) cannot be started.
         CoreEvent::FileNotFound => {
             error_dialog.set(Some(ErrorDialog {
-                title: "エラー".to_string(),
-                content: "ファイルが見つかりませんでした".to_string(),
+                title: t("common.error"),
+                content: t("app.fileNotFound"),
                 details: "The media file could not be found or opened.".to_string(),
             }));
         }
@@ -745,6 +753,12 @@ fn handle_event(
             // off this; see persons.rs PersonsView).
             let mut version = face_index_version.write();
             *version += 1;
+        }
+        // args: [summary]; one batch mode finished (learn / assign /
+        // cleanup). The Persons view shows the counts and clears its
+        // pending state.
+        CoreEvent::FaceBatchResult => {
+            face_batch_result.set(args.into_iter().next().unwrap_or(Value::Null));
         }
         // args: [status]
         CoreEvent::FaceModelStatusReturning => {
@@ -812,7 +826,7 @@ fn handle_event(
                 &crate::home::TranscriptionEvent::ItemDone,
             );
             if next.is_none() && progress.is_some() {
-                status_note.set("文字起こしが完了しました".to_string());
+                status_note.set(t("app.transcriptionDone"));
             }
             transcription_progress.set(next);
         }
@@ -826,7 +840,10 @@ fn handle_event(
             if hash.is_empty() {
                 status_note.set(message);
             } else {
-                status_note.set(format!("文字起こしに失敗しました ({hash}): {message}"));
+                status_note.set(t_args(
+                    "app.transcriptionFailed",
+                    &[("hash", &hash), ("message", &message)],
+                ));
             }
             let progress = transcription_progress.read().clone();
             transcription_progress.set(crate::home::transcription_event_applied(
@@ -868,7 +885,7 @@ fn handle_event(
                 &crate::home::SemanticEvent::ItemDone,
             );
             if next.is_none() && progress.is_some() {
-                status_note.set("セマンティック検索のインデックス作成が完了しました".to_string());
+                status_note.set(t("app.semanticDone"));
             }
             semantic_progress.set(next);
         }
@@ -882,7 +899,10 @@ fn handle_event(
             if hash.is_empty() {
                 status_note.set(message);
             } else {
-                status_note.set(format!("セマンティック検索に失敗しました ({hash}): {message}"));
+                status_note.set(t_args(
+                    "app.semanticFailed",
+                    &[("hash", &hash), ("message", &message)],
+                ));
             }
             let progress = semantic_progress.read().clone();
             semantic_progress.set(crate::home::semantic_event_applied(
@@ -995,8 +1015,8 @@ fn handle_event(
                         } else if let Err(error) = save_hub_object(snapshot, &updated)
                         {
                             error_dialog.set(Some(ErrorDialog {
-                                title: "エラー".to_string(),
-                                content: "ハブへの変更を保存できませんでした".to_string(),
+                                title: t("common.error"),
+                                content: t("app.saveHubFailed"),
                                 details: error.clone(),
                             }));
                             status_note.set(format!(
@@ -1066,8 +1086,8 @@ fn handle_event(
                                 flush_pending_scan_save(&snapshot_for_save, token)
                             {
                                 error_dialog_for_save.set(Some(ErrorDialog {
-                                    title: "エラー".to_string(),
-                                    content: "ハブへの変更を保存できませんでした".to_string(),
+                                    title: t("common.error"),
+                                    content: t("app.saveHubFailed"),
                                     details: error.clone(),
                                 }));
                                 status_note_for_save.set(format!(
@@ -1082,7 +1102,8 @@ fn handle_event(
                         // confirmation may already have set an
                         // actionable error note; the success event for
                         // a sibling item must not overwrite it.
-                        let keep_error = status_note.read().starts_with("削除できませんでした");
+                        let keep_error =
+                            status_note.read().starts_with(&t("home.delete.failedPrefix"));
                         if !keep_error {
                             status_note.set(format!("deleted: {file_name}"));
                         }
@@ -1283,14 +1304,17 @@ fn start_transcription_run(
         state, sink, engine, model_dir, language, paths,
     ) {
         Ok(()) => {
-            status.set("文字起こしを開始しました".to_string());
+            status.set(t("app.transcriptionStarted"));
             progress.set(Some(crate::home::TranscriptionProgress {
                 done: 0,
                 total,
                 file_name: String::new(),
             }));
         }
-        Err(error) => status.set(format!("文字起こしを開始できません: {error}")),
+        Err(error) => status.set(t_args(
+            "app.transcriptionStartFailed",
+            &[("error", &error)],
+        )),
     }
 }
 
@@ -1309,14 +1333,14 @@ fn start_semantic_run(
     let total = queue.len() as u64;
     match vha_core::semantic::start_semantic_index_job(state, sink, engine, asset_dir, queue) {
         Ok(()) => {
-            status.set("セマンティック検索のインデックス作成を開始しました".to_string());
+            status.set(t("app.semanticStarted"));
             progress.set(Some(crate::home::SemanticProgress {
                 done: 0,
                 total,
                 file_name: String::new(),
             }));
         }
-        Err(error) => status.set(format!("セマンティック検索を開始できません: {error}")),
+        Err(error) => status.set(t_args("app.semanticStartFailed", &[("error", &error)])),
     }
 }
 
@@ -1334,8 +1358,9 @@ fn start_semantic_engine_load(
     let model_dir = match vha_core::model_download::semantic_model_dir() {
         Ok(dir) => dir,
         Err(error) => {
-            status.set(format!(
-                "セマンティック検索: モデルフォルダを特定できません: {error}"
+            status.set(t_args(
+                "app.semanticModelDirUnknown",
+                &[("error", &error.to_string())],
             ));
             return false;
         }
@@ -1346,19 +1371,19 @@ fn start_semantic_engine_load(
         .filter(|name| !vha_core::model_download::model_file_ready(&model_dir.join(name)))
         .collect();
     if !missing.is_empty() {
-        status.set(format!(
-            "セマンティック検索: 埋め込みモデルが未ダウンロードです（{}）。設定画面からダウンロードしてください。",
-            missing.join("、")
+        status.set(t_args(
+            "app.semanticModelMissing",
+            &[("files", &missing.join("、"))],
         ));
         return false;
     }
     let (next_state, click) = crate::home::engine_click(*loading.read());
     if click == crate::home::EngineClick::AlreadyLoading {
-        status.set("セマンティック検索: モデルを読み込み中です…".to_string());
+        status.set(t("app.semanticLoadingModel"));
         return false;
     }
     loading.set(next_state);
-    status.set("セマンティック検索: モデルを読み込み中…".to_string());
+    status.set(t("app.semanticLoadingModelShort"));
     let provider_settings = settings.read().clone();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
@@ -1369,12 +1394,12 @@ fn start_semantic_engine_load(
         let loaded = match rx.await {
             Ok(Ok(engine)) => Some(engine),
             Ok(Err(error)) => {
-                status.set(format!("セマンティック検索: {error}"));
+                status.set(t_args("app.semanticError", &[("error", &error)]));
                 None
             }
             Err(_) => {
                 status.set(
-                    "セマンティック検索: モデルの読み込み結果を受け取れませんでした".to_string(),
+                    t("app.semanticLoadResultMissing"),
                 );
                 None
             }
@@ -1390,7 +1415,7 @@ fn start_semantic_engine_load(
         match cache.lock() {
             Ok(mut slot) => *slot = Some(engine.clone()),
             Err(_) => {
-                status.set("セマンティック検索: エンジン状態を利用できません".to_string());
+                status.set(t("app.semanticEngineUnavailable"));
                 loading.set(crate::home::engine_load_finished(
                     crate::home::EngineLoadState::Loading,
                     false,
@@ -1421,15 +1446,15 @@ async fn embed_semantic_query(
     std::thread::spawn(move || {
         let result = match engine.lock() {
             Ok(engine) => engine.embed_text(&embed_text, true),
-            Err(_) => Err("セマンティック検索エンジンの状態が不正です".to_string()),
+            Err(_) => Err(t("app.semanticEngineInvalid")),
         };
         let _ = tx.send(result);
     });
     match rx.await {
         Ok(Ok(vector)) => embedding.set(Some((text, Arc::new(vector)))),
-        Ok(Err(error)) => status.set(format!("セマンティック検索: {error}")),
+        Ok(Err(error)) => status.set(t_args("app.semanticError", &[("error", &error)])),
         Err(_) => {
-            status.set("セマンティック検索: 埋め込み結果を受け取れませんでした".to_string())
+            status.set(t("app.semanticEmbedMissing"))
         }
     }
 }
@@ -1565,7 +1590,7 @@ pub(crate) fn launch_media_path(
         .failed
         .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return Err("ファイルが見つかりませんでした".to_string());
+        return Err(t("app.fileNotFound"));
     }
     Ok(())
 }
@@ -1652,8 +1677,8 @@ fn open_hub_item(
         // snapshot with dirty=true, so the visible-but-unsaved
         // increment stays retryable at close (Task 7).
         error_dialog.set(Some(ErrorDialog {
-            title: "エラー".to_string(),
-            content: "ハブへの変更を保存できませんでした".to_string(),
+            title: t("common.error"),
+            content: t("app.saveHubFailed"),
             details: error.clone(),
         }));
         status_note.set(format!(
@@ -1666,9 +1691,9 @@ fn open_hub_item(
     // playback uses the same helper; only the args differ.
     let Some(full_path) = full_path else {
         error_dialog.set(Some(ErrorDialog {
-            title: "エラー".to_string(),
-            content: "再生できませんでした".to_string(),
-            details: "inputDirs にこのアイテムのソースが見つかりませんでした。".to_string(),
+            title: t("common.error"),
+            content: t("app.playFailed"),
+            details: t("app.itemSourceMissing"),
         }));
         return;
     };
@@ -1690,8 +1715,8 @@ fn open_hub_item(
     );
     if let Err(error) = launch_media_path(&settings_now, &full_path_string, &player_args) {
         error_dialog.set(Some(ErrorDialog {
-            title: "エラー".to_string(),
-            content: "ファイルが見つかりませんでした".to_string(),
+            title: t("common.error"),
+            content: t("app.fileNotFound"),
             details: error.clone(),
         }));
         status_note.set(format!("open failed: {error}"));
@@ -1703,7 +1728,7 @@ fn open_hub_item(
 /// first, else the OS config dir under `video-hub-app-2`.
 fn settings_directory() -> Result<std::path::PathBuf, String> {
     vha_core::state::resolved_settings_dir()
-        .ok_or_else(|| "設定ディレクトリを特定できませんでした".to_string())
+        .ok_or_else(|| t("app.settingsDirUnknown"))
 }
 
 /// `playlists.json` path beside `settings.json` (the same directory
@@ -1746,17 +1771,25 @@ pub(crate) fn play_playlist(
         .filter(|path| std::path::Path::new(path).exists())
         .collect();
     if paths.is_empty() {
-        return Err("再生できる動画がありません".to_string());
+        return Err(t("app.noPlayableVideos"));
     }
     let skipped = playlist.items.len() - paths.len();
     let config = playlists_config_path()?;
     let pls_path = config.with_file_name("playlist-play.pls");
     std::fs::write(&pls_path, crate::playlists::pls_contents(&paths))
-        .map_err(|error| format!("playlist-play.pls を書き込めませんでした: {error}"))?;
+        .map_err(|error| {
+            t_args(
+                "app.playlistWriteFailed",
+                &[("error", &error.to_string())],
+            )
+        })?;
     let template = video_player_args_template(settings);
     launch_media_path(settings, &pls_path.to_string_lossy(), &template)?;
     if skipped > 0 {
-        return Ok(Some(format!("{skipped}件をスキップしました")));
+        return Ok(Some(t_args(
+            "app.skipped",
+            &[("count", &skipped.to_string())],
+        )));
     }
     Ok(None)
 }
@@ -2010,6 +2043,9 @@ pub fn App() -> Element {
     let face_faces = use_signal(|| Value::Null);
     let face_faces_person = use_signal(String::new);
     let face_download = use_signal(|| Value::Null);
+    // Last batch-mode summary (learn / assign / cleanup); shown by the
+    // Persons view, cleared on hub open.
+    let face_batch_result = use_signal(|| Value::Null);
     // Bumped on every face-index-returning receipt (and hub open);
     // PersonsView keys its two-click-arm resets off this version.
     let face_index_version = use_signal(|| 0u64);
@@ -2179,6 +2215,7 @@ pub fn App() -> Element {
                         face_faces,
                         face_faces_person,
                         face_download,
+                        face_batch_result,
                         face_index_version,
                         transcription_progress,
                         semantic_progress,
@@ -2632,14 +2669,14 @@ pub fn App() -> Element {
     let mut status_for_transcribe = status_note;
     let on_transcribe = EventHandler::new(move |paths: Vec<(String, std::path::PathBuf)>| {
         if paths.is_empty() {
-            status_for_transcribe.set("文字起こし: 対象がありません".to_string());
+            status_for_transcribe.set(t("app.transcribeNoTargets"));
             return;
         }
         let cached = match engine_for_transcribe.lock() {
             Ok(cache) => cache.as_ref().cloned(),
             Err(_) => {
                 status_for_transcribe
-                    .set("文字起こし: エンジン状態を利用できません".to_string());
+                    .set(t("app.transcribeEngineUnavailable"));
                 return;
             }
         };
@@ -2653,18 +2690,17 @@ pub fn App() -> Element {
             };
         let (next_state, click) = crate::home::engine_click(engine_state);
         if click == crate::home::EngineClick::AlreadyLoading {
-            status_for_transcribe.set("文字起こし: モデルを読み込み中です…".to_string());
+            status_for_transcribe.set(t("app.transcribeLoadingModel"));
             return;
         }
         if progress_for_transcribe.read().is_some() {
             status_for_transcribe
-                .set("文字起こしは実行中です。完了するかキャンセルしてください。".to_string());
+                .set(t("app.transcribeRunning"));
             return;
         }
         if !crate::settings::transcription_enabled(&settings_for_transcribe.read()) {
             status_for_transcribe.set(
-                "文字起こしは設定で無効です。設定画面の「文字起こし」を有効にしてください。"
-                    .to_string(),
+                t("app.transcribeDisabled"),
             );
             return;
         }
@@ -2672,7 +2708,7 @@ pub fn App() -> Element {
             Ok(dir) => dir,
             Err(error) => {
                 status_for_transcribe
-                    .set(format!("文字起こし: モデルフォルダを特定できません: {error}"));
+                    .set(t_args("app.transcribeModelDirUnknown", &[("error", &error.to_string())]));
                 return;
             }
         };
@@ -2682,9 +2718,9 @@ pub fn App() -> Element {
             .filter(|name| !model_dir.join(name).is_file())
             .collect();
         if !missing.is_empty() {
-            status_for_transcribe.set(format!(
-                "文字起こし: 音声認識モデルが未ダウンロードです（{}）。設定画面からダウンロードしてください。",
-                missing.join("、")
+            status_for_transcribe.set(t_args(
+                "app.transcribeModelMissing",
+                &[("files", &missing.join("、"))],
             ));
             return;
         }
@@ -2694,7 +2730,7 @@ pub fn App() -> Element {
             // the queued job from the async completion. The loading state
             // turns a second click into a note instead of a parallel load.
             loading_for_transcribe.set(next_state);
-            status_for_transcribe.set("文字起こし: モデルを読み込み中…".to_string());
+            status_for_transcribe.set(t("app.transcribeLoadingModelShort"));
             let generation = vha_core::transcription::transcribe_cancel_flag(&state_for_transcribe);
             let (tx, rx) = tokio::sync::oneshot::channel();
             let model_dir_for_load = model_dir.clone();
@@ -2713,13 +2749,12 @@ pub fn App() -> Element {
                 let loaded = match result {
                     Ok(Ok(loaded)) => Some(loaded),
                     Ok(Err(error)) => {
-                        status_for_load.set(format!("文字起こし: {error}"));
+                        status_for_load.set(t_args("app.transcribeError", &[("error", &error)]));
                         None
                     }
                     Err(_) => {
                         status_for_load
-                            .set("文字起こし: モデルの読み込み結果を受け取れませんでした"
-                                .to_string());
+                            .set(t("app.transcribeLoadResultMissing"));
                         None
                     }
                 };
@@ -2738,7 +2773,7 @@ pub fn App() -> Element {
                     }
                     Err(_) => {
                         status_for_load
-                            .set("文字起こし: エンジン状態を利用できません".to_string());
+                            .set(t("app.transcribeEngineUnavailable"));
                         loading_for_transcribe.set(crate::home::engine_load_finished(
                             crate::home::EngineLoadState::Loading,
                             false,
@@ -2755,7 +2790,7 @@ pub fn App() -> Element {
                 // into the new hub.
                 if !state_for_load.background_work_is_current(generation) {
                     status_for_load
-                        .set("文字起こし: 読み込み中に対象が変わったため中止しました".to_string());
+                        .set(t("app.transcribeTargetChanged"));
                     return;
                 }
                 start_transcription_run(
@@ -2792,7 +2827,7 @@ pub fn App() -> Element {
     let on_transcribe_cancel = EventHandler::new(move |_: ()| {
         state_for_transcribe_cancel.cancel_background_work();
         progress_for_transcribe_cancel.set(None);
-        status_for_transcribe_cancel.set("文字起こしをキャンセルしました".to_string());
+        status_for_transcribe_cancel.set(t("app.transcribeCancelled"));
     });
 
     // Semantic index start (Home toolbar): target, enabled setting and the
@@ -2812,20 +2847,18 @@ pub fn App() -> Element {
     let on_semantic_index = EventHandler::new(move |queue: Vec<(String, std::path::PathBuf)>| {
         if queue.is_empty() {
             status_for_semantic.set(
-                "セマンティック検索: 対象がありません（サムネイル付きの動画が必要です）"
-                    .to_string(),
+                t("app.semanticNoTargets"),
             );
             return;
         }
         if progress_for_semantic.read().is_some() {
             status_for_semantic
-                .set("セマンティック検索は実行中です。完了するかキャンセルしてください。".to_string());
+                .set(t("app.semanticRunning"));
             return;
         }
         if !crate::settings::semantic_enabled(&settings_for_semantic.read()) {
             status_for_semantic.set(
-                "セマンティック検索は設定で無効です。設定画面の「セマンティック検索」を有効にしてください。"
-                    .to_string(),
+                t("app.semanticDisabled"),
             );
             return;
         }
@@ -2835,7 +2868,7 @@ pub fn App() -> Element {
         };
         let Some(asset_dir) = asset_dir else {
             status_for_semantic
-                .set("セマンティック検索: ハブの保存フォルダを特定できません".to_string());
+                .set(t("app.semanticHubFolderUnknown"));
             return;
         };
         let cached = engine_for_semantic
@@ -2871,8 +2904,7 @@ pub fn App() -> Element {
             move |engine| {
                 if !state_ready.background_work_is_current(generation) {
                     status_ready.set(
-                        "セマンティック検索: 読み込み中に対象が変わったため中止しました"
-                            .to_string(),
+                        t("app.semanticTargetChanged"),
                     );
                     return;
                 }
@@ -2952,7 +2984,7 @@ pub fn App() -> Element {
     let on_semantic_cancel = EventHandler::new(move |_: ()| {
         state_for_semantic_cancel.cancel_background_work();
         progress_for_semantic_cancel.set(None);
-        status_for_semantic_cancel.set("セマンティック検索をキャンセルしました".to_string());
+        status_for_semantic_cancel.set(t("app.semanticCancelled"));
     });
 
     // Tag mutation callback (Phase 3 Slice 3, Task 2): clone the hub
@@ -3003,8 +3035,8 @@ pub fn App() -> Element {
                 .set("tag: no hub path recorded; change not saved".to_string());
         } else if let Err(error) = save_hub_object(&snapshot_for_tag_mutate, &updated) {
             error_dialog_for_tag_mutate.set(Some(ErrorDialog {
-                title: "エラー".to_string(),
-                content: "ハブへの変更を保存できませんでした".to_string(),
+                title: t("common.error"),
+                content: t("app.saveHubFailed"),
                 details: error.clone(),
             }));
             status_for_tag_mutate.set(format!(
@@ -3172,11 +3204,14 @@ pub fn App() -> Element {
             MetaMutation::MergeDuplicates { keeper, others } => {
                 let summary = crate::duplicates::merge_metadata(&mut updated, keeper, &others);
                 status_for_meta_mutate.set(if summary.merged == 0 {
-                    "統合できる重複がありませんでした".to_string()
+                    t("app.noDuplicatesToMerge")
                 } else {
-                    format!(
-                        "重複を統合しました: {}件（タグ{}件を追加）",
-                        summary.merged, summary.tags_added
+                    t_args(
+                        "app.duplicatesMerged",
+                        &[
+                            ("merged", &summary.merged.to_string()),
+                            ("tags", &summary.tags_added.to_string()),
+                        ],
                     )
                 });
             }
@@ -3194,8 +3229,8 @@ pub fn App() -> Element {
                 .set("meta: no hub path recorded; change not saved".to_string());
         } else if let Err(error) = save_hub_object(&snapshot_for_meta_mutate, &updated) {
             error_dialog_for_meta_mutate.set(Some(ErrorDialog {
-                title: "エラー".to_string(),
-                content: "ハブへの変更を保存できませんでした".to_string(),
+                title: t("common.error"),
+                content: t("app.saveHubFailed"),
                 details: error.clone(),
             }));
             status_for_meta_mutate.set(format!(
@@ -3219,7 +3254,7 @@ pub fn App() -> Element {
         EventHandler::new(move |(hash, key, value): (String, String, Option<String>)| {
             if *extended_load_failed_for_set.read() {
                 status_for_extended
-                    .set("拡張プロパティ: 読み込みに失敗しているため保存できません".to_string());
+                    .set(t("app.extendedPropsLoadFailedSave"));
                 return;
             }
             let hub_now = hub_for_extended.read().clone().unwrap_or(Value::Null);
@@ -3227,7 +3262,7 @@ pub fn App() -> Element {
                 crate::home::hub_asset_folder(&hub_path_for_extended.read(), &hub_now)
             else {
                 status_for_extended
-                    .set("拡張プロパティ: ハブのフォルダが特定できません".to_string());
+                    .set(t("app.extendedPropsHubFolderUnknown"));
                 return;
             };
             let mut file = extended_for_set.read().clone();
@@ -3246,8 +3281,9 @@ pub fn App() -> Element {
             }
             match crate::extended_properties::save(&asset_folder, &file) {
                 Ok(()) => extended_for_set.set(file),
-                Err(error) => status_for_extended.set(format!(
-                    "拡張プロパティを保存できませんでした: {error}"
+                Err(error) => status_for_extended.set(t_args(
+                    "app.extendedPropsSaveFailed",
+                    &[("error", &error.to_string())],
                 )),
             }
         });
@@ -3397,8 +3433,9 @@ pub fn App() -> Element {
                 }
             }
             Err(error) => {
-                status_for_bin_apply.set(format!(
-                    "スマートBin: settings toggles not saved (filters applied in memory): {error}"
+                status_for_bin_apply.set(t_args(
+                    "app.smartBinToggleSaveFailed",
+                    &[("error", &error.to_string())],
                 ));
             }
         }
@@ -3419,6 +3456,27 @@ pub fn App() -> Element {
     let on_apply_filter = EventHandler::new(move |person_id: String| {
         face_person_filter_for_apply.set(person_id);
         screen.set(Screen::Home);
+    });
+
+    // Persist the batch matching confidence into appState
+    // (settings.json) through the guarded settings write; a failed save
+    // keeps the old value and is a status note.
+    let snapshot_for_threshold = snapshot.clone();
+    let state_for_threshold = state.clone();
+    let on_face_match_threshold = EventHandler::new(move |value: f64| {
+        let mut settings = settings;
+        match save_settings_edit(
+            &snapshot_for_threshold,
+            &state_for_threshold.settings_file(),
+            |s| crate::settings::set_app_state_f64(s, "faceMatchThreshold", value),
+        ) {
+            Ok(merged) => {
+                if *settings.read() != merged {
+                    settings.set(merged);
+                }
+            }
+            Err(error) => status_note.set(format!("しきい値を保存できませんでした: {error}")),
+        }
     });
 
     // Open-hub handler shared by the header button and the no-hub
@@ -4249,7 +4307,7 @@ pub fn App() -> Element {
                         button {
                             class: "btn",
                             onclick: move |_| on_cancel.call(()),
-                            "取り込みをキャンセル"
+                            {t("app.importCancel")}
                         }
                     }
                 }
@@ -4260,7 +4318,7 @@ pub fn App() -> Element {
                     button {
                         class: "btn",
                         onclick: move |_| on_transcribe_cancel.call(()),
-                        "文字起こしをキャンセル"
+                        {t("app.transcriptionCancel")}
                     }
                 }
             }
@@ -4270,7 +4328,7 @@ pub fn App() -> Element {
                     button {
                         class: "btn",
                         onclick: move |_| on_semantic_cancel.call(()),
-                        "セマンティック検索をキャンセル"
+                        {t("app.semanticCancel")}
                     }
                 }
             }
@@ -4282,7 +4340,7 @@ pub fn App() -> Element {
                     p { "{err.details}" }
                     button {
                         onclick: move |_| error_dialog.set(None),
-                        "閉じる"
+                        {t("app.close")}
                     }
                 }
             }
@@ -4453,6 +4511,7 @@ pub fn App() -> Element {
                             face_person_filter,
                             face_faces_person,
                             face_faces,
+                            face_batch_result,
                             face_index_version,
                             hub_object: hub_now.clone(),
                             settings: settings_now.clone(),
@@ -4460,6 +4519,7 @@ pub fn App() -> Element {
                             sink: crate::persons::SharedSink(sink.clone()),
                             on_navigate_home,
                             on_apply_filter,
+                            on_face_match_threshold,
                             on_open_hub,
                         }
                     },

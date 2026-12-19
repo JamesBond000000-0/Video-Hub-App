@@ -142,18 +142,31 @@ fn face_f64(face: &Value, key: &str) -> f64 {
   face.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-/// One item per (video, within-video group), from collectGroupItems.
-/// Fails when a stored embedding cannot be read (missing/truncated
-/// embeddings.bin) so clustering never runs on fabricated vectors.
-pub fn collect_group_items<F: Fn(i64) -> Result<Vec<f32>, String>>(
-  index: &Value,
-  read: &F,
-) -> Result<Vec<GlobalGroupItem>, String> {
-  // Faces the user marked as false detections never enter clustering.
+/// One stored (video, within-video group) unit before its representative
+/// embedding is read. Shared by global clustering and the batch matching
+/// (face_batch) so both use the same representative rules.
+pub struct StoredGroup {
+  pub key: String,
+  pub video_hash: String,
+  pub group_id: i64,
+  pub rep_face_id: String,
+  pub rep_embedding_idx: i64,
+  pub rep_quality: f64,
+  pub weight: usize,
+  pub face_ids: Vec<String>,
+  /// Owning person (first member carrying a personId), "" while
+  /// unassigned.
+  pub person_id: String,
+}
+
+/// Every stored group with at least one live face, in video/group
+/// first-appearance order. Faces the user marked as false detections
+/// never enter, and errored videos are skipped.
+pub fn collect_stored_groups(index: &Value) -> Vec<StoredGroup> {
   let excluded = crate::face::excluded_face_ids(index);
   let mut items = Vec::new();
   let Some(videos) = index.get("videos").and_then(Value::as_object) else {
-    return Ok(items);
+    return items;
   };
   for (hash, entry) in videos {
     if entry.get("status").and_then(Value::as_str) == Some("error") {
@@ -196,19 +209,53 @@ pub fn collect_group_items<F: Fn(i64) -> Result<Vec<f32>, String>>(
           }
         }
       }
-      items.push(GlobalGroupItem {
+      items.push(StoredGroup {
         key: format!("{hash}#{group_id}"),
         video_hash: hash.clone(),
         group_id,
         rep_face_id: face_str(rep, "faceId"),
-        rep_embedding: read(face_i64(rep, "embeddingIdx"))?,
+        // -1 when the record carries no index: readers must never fall
+        // back to face #0's vector (clustering fails loudly instead).
+        rep_embedding_idx: rep
+          .get("embeddingIdx")
+          .and_then(Value::as_i64)
+          .unwrap_or(-1),
         rep_quality: face_f64(rep, "quality"),
         weight: members.len(),
         face_ids: members.iter().map(|m| face_str(m, "faceId")).collect(),
+        person_id: members
+          .iter()
+          .find_map(|m| m.get("personId").and_then(Value::as_str))
+          .unwrap_or_default()
+          .to_string(),
       });
     }
   }
-  Ok(items)
+  items
+}
+
+/// One item per (video, within-video group), from collectGroupItems.
+/// Fails when a stored embedding cannot be read (missing/truncated
+/// embeddings.bin) so clustering never runs on fabricated vectors.
+pub fn collect_group_items<F: Fn(i64) -> Result<Vec<f32>, String>>(
+  index: &Value,
+  read: &F,
+) -> Result<Vec<GlobalGroupItem>, String> {
+  collect_stored_groups(index)
+    .into_iter()
+    .map(|group| {
+      Ok(GlobalGroupItem {
+        key: group.key,
+        video_hash: group.video_hash,
+        group_id: group.group_id,
+        rep_face_id: group.rep_face_id,
+        rep_embedding: read(group.rep_embedding_idx)?,
+        rep_quality: group.rep_quality,
+        weight: group.weight,
+        face_ids: group.face_ids,
+      })
+    })
+    .collect()
 }
 
 pub struct GlobalCluster {

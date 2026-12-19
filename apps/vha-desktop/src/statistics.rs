@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::i18n::{t, t_args};
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HubStats {
     pub file_count: u64,
@@ -206,8 +208,8 @@ fn non_negative_int(value: &Value) -> Option<u64> {
 /// General-table row for the thumbnail-cleanup notice: `Some(count)`
 /// renders the number of generated media files core deleted,
 /// `None` renders no row at all (absent notice, not zero).
-fn screenshots_deleted_row(count: Option<u64>) -> Option<(&'static str, String)> {
-    count.map(|count| ("削除されたスクリーンショット", count.to_string()))
+fn screenshots_deleted_row(count: Option<u64>) -> Option<(String, String)> {
+    count.map(|count| (t("statistics.screenshotsDeleted"), count.to_string()))
 }
 
 /// Screenshot settings for display, from `hub.screenshotSettings`
@@ -250,10 +252,11 @@ fn js_num(value: f64) -> String {
 /// Thumbnails value cell: `"1本あたり {n}"` when fixed, else
 /// `"{n} 分ごとに1枚"` (statistics template, Japanese fragments).
 fn thumbs_value(settings: &ScreenshotSettingsView) -> String {
+    let n = js_num(settings.n_per_video);
     if settings.fixed {
-        format!("1本あたり {}", js_num(settings.n_per_video))
+        t_args("statistics.thumbsFixed", &[("n", &n)])
     } else {
-        format!("{} 分ごとに1枚", js_num(settings.n_per_video))
+        t_args("statistics.thumbsInterval", &[("n", &n)])
     }
 }
 
@@ -261,9 +264,12 @@ fn thumbs_value(settings: &ScreenshotSettingsView) -> String {
 /// are extracted, else `"抽出しない"`.
 fn clips_value(settings: &ScreenshotSettingsView) -> String {
     if settings.clip_snippets > 0.0 {
-        format!("1本あたり {}", js_num(settings.clip_snippets))
+        t_args(
+            "statistics.clipsPerVideo",
+            &[("n", &js_num(settings.clip_snippets))],
+        )
     } else {
-        "抽出しない".to_string()
+        t("statistics.noExtraction")
     }
 }
 
@@ -296,7 +302,7 @@ pub fn StatisticsView(
         return rsx! {
             div {
                 style: "text-align: center;",
-                p { "(ハブが開かれていません)" }
+                p { {t("statistics.noHubOpen")} }
             }
         };
     };
@@ -312,10 +318,10 @@ pub fn StatisticsView(
     let settings_view = screenshot_settings_view(hub);
     let source_folders = crate::settings::input_dir_rows(hub);
 
-    let general_rows: Vec<(&str, String)> = {
+    let general_rows: Vec<(String, String)> = {
         let mut rows = vec![
-            ("フォルダ数", folders.to_string()),
-            ("ファイル数", stats.file_count.to_string()),
+            (t("statistics.folderCount"), folders.to_string()),
+            (t("statistics.fileCount"), stats.file_count.to_string()),
         ];
         // Thumbnail-cleanup notice from core: Some only until the
         // user has seen it or the hub changes (the App owns that
@@ -325,65 +331,74 @@ pub fn StatisticsView(
         }
         rows
     };
-    let mut extraction_rows: Vec<(&str, String)> = vec![
+    let mut extraction_rows: Vec<(String, String)> = vec![
         (
-            "プレビュー画像のサイズ",
+            t("statistics.previewImageSize"),
             format!("{}px", js_num(settings_view.height)),
         ),
-        ("サムネイルの数", thumbs_value(&settings_view)),
+        (t("statistics.thumbnailCount"), thumbs_value(&settings_view)),
     ];
     if settings_view.clip_snippets > 0.0 {
         extraction_rows.push((
-            "動画プレビューのサイズ",
+            t("statistics.clipSize"),
             format!("{}px", js_num(settings_view.clip_height)),
         ));
     }
-    extraction_rows.push(("動画プレビューの数", clips_value(&settings_view)));
+    extraction_rows.push((t("statistics.clipCount"), clips_value(&settings_view)));
     if settings_view.clip_snippets > 0.0 {
         extraction_rows.push((
-            "1つの動画プレビューの長さ",
-            format!("{} 秒", js_num(settings_view.clip_snippet_length)),
+            t("statistics.clipLength"),
+            t_args(
+                "statistics.seconds",
+                &[("n", &js_num(settings_view.clip_snippet_length))],
+            ),
         ));
     }
 
     // Empty hub: every length/size cell is `-` (recorded deviation
     // from Angular's NaN/0 artifacts); otherwise folder-format
     // lengths and Windows-MB sizes — totals/averages included.
-    let (length_rows, size_rows): (Vec<(&str, String)>, Vec<(&str, String)>) =
+    let (length_rows, size_rows): (Vec<(String, String)>, Vec<(String, String)>) =
         if stats.file_count == 0 {
             (
                 vec![
-                    ("最短", "-".to_string()),
-                    ("最長", "-".to_string()),
-                    ("合計", "-".to_string()),
-                    ("平均", "-".to_string()),
+                    (t("statistics.shortest"), "-".to_string()),
+                    (t("statistics.longest"), "-".to_string()),
+                    (t("statistics.total"), "-".to_string()),
+                    (t("statistics.average"), "-".to_string()),
                 ],
                 vec![
-                    ("最小", "-".to_string()),
-                    ("最大", "-".to_string()),
-                    ("合計", "-".to_string()),
-                    ("平均", "-".to_string()),
+                    (t("statistics.minimum"), "-".to_string()),
+                    (t("statistics.maximum"), "-".to_string()),
+                    (t("statistics.total"), "-".to_string()),
+                    (t("statistics.average"), "-".to_string()),
                 ],
             )
         } else {
             (
                 vec![
                     (
-                        "最短",
+                        t("statistics.shortest"),
                         format_length_folder(stats.duration_min.unwrap_or(0.0)),
                     ),
                     (
-                        "最長",
+                        t("statistics.longest"),
                         format_length_folder(stats.duration_max.unwrap_or(0.0)),
                     ),
-                    ("合計", format_length_folder(stats.duration_total)),
-                    ("平均", format_length_folder(stats.duration_avg)),
+                    (t("statistics.total"), format_length_folder(stats.duration_total)),
+                    (t("statistics.average"), format_length_folder(stats.duration_avg)),
                 ],
                 vec![
-                    ("最小", format_file_size_mb(stats.size_min.unwrap_or(0))),
-                    ("最大", format_file_size_mb(stats.size_max.unwrap_or(0))),
-                    ("合計", format_file_size_mb(stats.size_total)),
-                    ("平均", format_file_size_mb(stats.size_avg)),
+                    (
+                        t("statistics.minimum"),
+                        format_file_size_mb(stats.size_min.unwrap_or(0)),
+                    ),
+                    (
+                        t("statistics.maximum"),
+                        format_file_size_mb(stats.size_max.unwrap_or(0)),
+                    ),
+                    (t("statistics.total"), format_file_size_mb(stats.size_total)),
+                    (t("statistics.average"), format_file_size_mb(stats.size_avg)),
                 ],
             )
         };
@@ -393,26 +408,26 @@ pub fn StatisticsView(
             h2 { "{hub_name}" }
             p { class: "meta", "{path_now}" }
             div { class: "section",
-                h3 { "動画フォルダの場所:" }
+                h3 { {t("statistics.videoFolderLocations")} }
                 for (_index, path, watch) in source_folders {
                     div {
                         span { "{path}" }
                         if watch {
-                            span { " (監視中)" }
+                            span { {format!(" {}", t("statistics.watching"))} }
                         }
                     }
                 }
             }
             div { class: "stat-grid",
                 table { class: "stat-table",
-                    tr { td { colspan: "2", class: "stat-heading", strong { "一般" } } }
+                    tr { td { colspan: "2", class: "stat-heading", strong { {t("statistics.general")} } } }
                     for (label, value) in general_rows {
                         tr {
                             td { "{label}" }
                             td { "{value}" }
                         }
                     }
-                    tr { td { colspan: "2", class: "stat-heading", strong { "抽出設定" } } }
+                    tr { td { colspan: "2", class: "stat-heading", strong { {t("statistics.extraction")} } } }
                     for (label, value) in extraction_rows {
                         tr {
                             td { "{label}" }
@@ -421,14 +436,14 @@ pub fn StatisticsView(
                     }
                 }
                 table { class: "stat-table",
-                    tr { td { colspan: "2", class: "stat-heading", strong { "動画の長さ" } } }
+                    tr { td { colspan: "2", class: "stat-heading", strong { {t("statistics.videoLength")} } } }
                     for (label, value) in length_rows {
                         tr {
                             td { "{label}" }
                             td { "{value}" }
                         }
                     }
-                    tr { td { colspan: "2", class: "stat-heading", strong { "ファイルサイズ" } } }
+                    tr { td { colspan: "2", class: "stat-heading", strong { {t("statistics.fileSize")} } } }
                     for (label, value) in size_rows {
                         tr {
                             td { "{label}" }
@@ -708,11 +723,11 @@ mod tests {
         assert_eq!(screenshots_deleted_row(None), None);
         assert_eq!(
             screenshots_deleted_row(Some(0)),
-            Some(("削除されたスクリーンショット", "0".to_string()))
+            Some(("削除されたスクリーンショット".to_string(), "0".to_string()))
         );
         assert_eq!(
             screenshots_deleted_row(Some(42)),
-            Some(("削除されたスクリーンショット", "42".to_string()))
+            Some(("削除されたスクリーンショット".to_string(), "42".to_string()))
         );
     }
 }

@@ -87,6 +87,7 @@ use vha_core::state::VhaState;
 
 use crate::app::ErrorDialog;
 use crate::close_state::{CloseSnapshot, save_hub_object, save_settings_edit, set_input_dir_watch};
+use crate::i18n::{t, t_args};
 use crate::wizard::{
     WizardOptions, clamp_clip_snippet_length, clamp_clip_snippets, clamp_ss_constant,
     clamp_ss_variable, snap_height,
@@ -163,25 +164,38 @@ pub fn app_state_bool(settings: &Value, key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
+/// Set one `appState` number field, preserving sibling keys.
+pub fn set_app_state_f64(settings: &mut Value, key: &str, value: f64) {
+    let app_state = child_object_mut(settings, "appState");
+    app_state.insert(key.to_string(), json!(value));
+}
+
+/// Read one `appState` number field (None when absent/non-number).
+pub fn app_state_f64(settings: &Value, key: &str) -> Option<f64> {
+    settings
+        .pointer(&format!("/appState/{key}"))
+        .and_then(Value::as_f64)
+}
+
 /// Languages the speech model supports (from its processor config),
-/// with display names, in dropdown order. "auto" lets the model detect
-/// the spoken language itself.
+/// with display-name i18n keys, in dropdown order. "auto" lets the
+/// model detect the spoken language itself.
 pub const TRANSCRIPTION_LANGUAGES: [(&str, &str); 15] = [
-    ("auto", "自動検出"),
-    ("ar", "アラビア語"),
-    ("de", "ドイツ語"),
-    ("el", "ギリシャ語"),
-    ("en", "英語"),
-    ("es", "スペイン語"),
-    ("fr", "フランス語"),
-    ("it", "イタリア語"),
-    ("ja", "日本語"),
-    ("ko", "韓国語"),
-    ("nl", "オランダ語"),
-    ("pl", "ポーランド語"),
-    ("pt", "ポルトガル語"),
-    ("vi", "ベトナム語"),
-    ("zh", "中国語"),
+    ("auto", "settings.languageName.auto"),
+    ("ar", "settings.languageName.ar"),
+    ("de", "settings.languageName.de"),
+    ("el", "settings.languageName.el"),
+    ("en", "settings.languageName.en"),
+    ("es", "settings.languageName.es"),
+    ("fr", "settings.languageName.fr"),
+    ("it", "settings.languageName.it"),
+    ("ja", "settings.languageName.ja"),
+    ("ko", "settings.languageName.ko"),
+    ("nl", "settings.languageName.nl"),
+    ("pl", "settings.languageName.pl"),
+    ("pt", "settings.languageName.pt"),
+    ("vi", "settings.languageName.vi"),
+    ("zh", "settings.languageName.zh"),
 ];
 
 /// Transcription enable flag (`appState.transcriptionEnabled`,
@@ -304,7 +318,7 @@ pub(crate) fn get_tag_toggle(settings: &Value, key: &str, default: bool) -> bool
         .unwrap_or(default)
 }
 
-/// Phase 3 Slice 7 query/sort toggle specs: `(key, label,
+/// Phase 3 Slice 7 query/sort toggle specs: `(key, label i18n key,
 /// Angular default)` for every `buttonSettings` key the slice
 /// adds UI for, defaults copied from
 /// `src/app/common/settings-buttons.ts` (`toggled` fields):
@@ -322,49 +336,49 @@ pub(crate) fn get_tag_toggle(settings: &Value, key: &str, default: bool) -> bool
 /// `FolderSize`, `Fps`, `LastPlayed`, `Playlist`, `Star`, `Tags`,
 /// `TimesPlayed`, `Year`) F.
 pub(crate) const QUERY_TOGGLE_SPECS: [(&str, &str, bool); 39] = [
-    ("folderUnion", "フォルダ検索(OR)", false),
-    ("folderIntersection", "フォルダ検索(AND)", true),
-    ("folderExclusion", "フォルダを除外", false),
-    ("fileUnion", "ファイル検索(OR)", false),
-    ("fileIntersection", "ファイル検索(AND)", true),
-    ("exclude", "ファイルを除外", false),
-    ("videoNotes", "メモ検索", false),
-    ("magic", "Magic検索", true),
-    ("regex", "正規表現検索", false),
-    ("fuzzy", "あいまい検索", true),
-    ("startsWith", "前方一致検索", false),
-    ("durationFilter", "長さフィルター", false),
-    ("sizeFilter", "サイズフィルター", false),
-    ("timesPlayedFilter", "再生回数フィルター", false),
-    ("yearFilter", "年フィルター", false),
-    ("resolutionFilter", "解像度フィルター", false),
-    ("starFilter", "スターフィルター", false),
-    ("hideOffline", "オフラインを非表示", false),
-    ("showOnlyFavorites", "お気に入りのみ表示", false),
-    ("showOnlyPlaylist", "再生リストのみ表示", false),
-    ("duplicateLength", "長さが近い重複を表示", false),
-    ("duplicateSize", "サイズが近い重複を表示", false),
-    ("duplicateHash", "ハッシュ重複を表示", false),
-    ("sortOrder", "並び替えメニューを表示", true),
-    ("sortOptionAlphabetical", "並び替えオプション: 名前順", true),
-    ("sortOptionAlphabetical2", "並び替えオプション: 名前順2 (自然順)", false),
-    ("sortOptionAspectRatio", "並び替えオプション: アスペクト比", false),
-    ("sortOptionCreated", "並び替えオプション: 作成日", false),
-    ("sortOptionFolderSize", "並び替えオプション: フォルダ内件数", false),
-    ("sortOptionFps", "並び替えオプション: FPS", false),
-    ("sortOptionLastPlayed", "並び替えオプション: 最終再生", false),
-    ("sortOptionModified", "並び替えオプション: 更新日", true),
-    ("sortOptionPlaylist", "並び替えオプション: プレイリスト", false),
-    ("sortOptionSize", "並び替えオプション: サイズ", true),
-    ("sortOptionStar", "並び替えオプション: スター", false),
-    ("sortOptionTags", "並び替えオプション: タグ数", false),
-    ("sortOptionTime", "並び替えオプション: 長さ", true),
-    ("sortOptionTimesPlayed", "並び替えオプション: 再生回数", false),
-    ("sortOptionYear", "並び替えオプション: 年", false),
+    ("folderUnion", "settings.query.folderUnion", false),
+    ("folderIntersection", "settings.query.folderIntersection", true),
+    ("folderExclusion", "settings.query.folderExclusion", false),
+    ("fileUnion", "settings.query.fileUnion", false),
+    ("fileIntersection", "settings.query.fileIntersection", true),
+    ("exclude", "settings.query.exclude", false),
+    ("videoNotes", "settings.query.videoNotes", false),
+    ("magic", "settings.query.magic", true),
+    ("regex", "settings.query.regex", false),
+    ("fuzzy", "settings.query.fuzzy", true),
+    ("startsWith", "settings.query.startsWith", false),
+    ("durationFilter", "settings.query.durationFilter", false),
+    ("sizeFilter", "settings.query.sizeFilter", false),
+    ("timesPlayedFilter", "settings.query.timesPlayedFilter", false),
+    ("yearFilter", "settings.query.yearFilter", false),
+    ("resolutionFilter", "settings.query.resolutionFilter", false),
+    ("starFilter", "settings.query.starFilter", false),
+    ("hideOffline", "settings.query.hideOffline", false),
+    ("showOnlyFavorites", "settings.query.showOnlyFavorites", false),
+    ("showOnlyPlaylist", "settings.query.showOnlyPlaylist", false),
+    ("duplicateLength", "settings.query.duplicateLength", false),
+    ("duplicateSize", "settings.query.duplicateSize", false),
+    ("duplicateHash", "settings.query.duplicateHash", false),
+    ("sortOrder", "settings.query.sortOrder", true),
+    ("sortOptionAlphabetical", "settings.query.sortOptionAlphabetical", true),
+    ("sortOptionAlphabetical2", "settings.query.sortOptionAlphabetical2", false),
+    ("sortOptionAspectRatio", "settings.query.sortOptionAspectRatio", false),
+    ("sortOptionCreated", "settings.query.sortOptionCreated", false),
+    ("sortOptionFolderSize", "settings.query.sortOptionFolderSize", false),
+    ("sortOptionFps", "settings.query.sortOptionFps", false),
+    ("sortOptionLastPlayed", "settings.query.sortOptionLastPlayed", false),
+    ("sortOptionModified", "settings.query.sortOptionModified", true),
+    ("sortOptionPlaylist", "settings.query.sortOptionPlaylist", false),
+    ("sortOptionSize", "settings.query.sortOptionSize", true),
+    ("sortOptionStar", "settings.query.sortOptionStar", false),
+    ("sortOptionTags", "settings.query.sortOptionTags", false),
+    ("sortOptionTime", "settings.query.sortOptionTime", true),
+    ("sortOptionTimesPlayed", "settings.query.sortOptionTimesPlayed", false),
+    ("sortOptionYear", "settings.query.sortOptionYear", false),
 ];
 
 /// Phase 3 Slice 9 metadata-visibility toggle specs: `(key,
-/// label, Angular default)` for the seven `metaShow*` keys plus
+/// label i18n key, Angular default)` for the seven `metaShow*` keys plus
 /// `showVideoNotes`, defaults copied from
 /// `src/app/common/settings-buttons.ts` (`toggled` fields:
 /// duration/size/resolution/timesPlayed/year true, bitrate/fps
@@ -374,18 +388,18 @@ pub(crate) const QUERY_TOGGLE_SPECS: [(&str, &str, bool); 39] = [
 /// verbatim. The App reads the same keys/defaults from the
 /// settings Signal each render (Task 2) — these rows only write.
 pub(crate) const META_TOGGLE_SPECS: [(&str, &str, bool); 8] = [
-    ("metaShowDuration", "長さを表示", true),
-    ("metaShowSize", "サイズを表示", true),
-    ("metaShowResolution", "解像度を表示", true),
-    ("metaShowBitrate", "ビットレートを表示", false),
-    ("metaShowFps", "FPSを表示", false),
-    ("metaShowTimesPlayed", "再生回数を表示", true),
-    ("metaShowYear", "年を表示", true),
-    ("showVideoNotes", "動画のメモを表示", false),
+    ("metaShowDuration", "settings.meta.metaShowDuration", true),
+    ("metaShowSize", "settings.meta.metaShowSize", true),
+    ("metaShowResolution", "settings.meta.metaShowResolution", true),
+    ("metaShowBitrate", "settings.meta.metaShowBitrate", false),
+    ("metaShowFps", "settings.meta.metaShowFps", false),
+    ("metaShowTimesPlayed", "settings.meta.metaShowTimesPlayed", true),
+    ("metaShowYear", "settings.meta.metaShowYear", true),
+    ("showVideoNotes", "settings.meta.showVideoNotes", false),
 ];
 
-/// Phase 3 Slice 12 seek/preview toggle specs: `(key, label,
-/// Angular default)` for `openAtTimestamp` (default false) and
+/// Phase 3 Slice 12 seek/preview toggle specs: `(key, label i18n
+/// key, Angular default)` for `openAtTimestamp` (default false) and
 /// `hoverScrub` (default true), defaults and labels copied from
 /// `src/app/common/settings-buttons.ts` (`toggled` fields;
 /// `BUTTONS.openAtTimestampHint` / `BUTTONS.hoverScrubHint` in
@@ -394,8 +408,8 @@ pub(crate) const META_TOGGLE_SPECS: [(&str, &str, bool); 8] = [
 /// `open_hub_item`, `hoverScrub` threaded to HomeView) — these
 /// rows only write.
 pub(crate) const SEEK_TOGGLE_SPECS: [(&str, &str, bool); 2] = [
-    ("openAtTimestamp", "クリックした位置から動画を再生する", false),
-    ("hoverScrub", "マウスを重ねたときにプレビュー", true),
+    ("openAtTimestamp", "settings.seek.openAtTimestamp", false),
+    ("hoverScrub", "settings.seek.hoverScrub", true),
 ];
 
 /// Set one tag-related `buttonSettings.<key>.toggled` flag,
@@ -416,38 +430,39 @@ pub(crate) fn set_tag_toggle_value(settings: &mut Value, key: &str, on: bool) {
         .insert("toggled".to_string(), Value::Bool(on));
 }
 
-/// Japanese label for one shortcut action (`i18n/ja.json`
-/// `SHORTCUTS` strings — every display-order action plus `quit`
-/// has one, so no English fallback is needed). Unknown actions
-/// (never passed by the editor) fall back to a generic label.
-pub(crate) fn shortcut_action_label(action: &str) -> &'static str {
-    match action {
-        "showThumbnails" => "サムネイル表示",
-        "showFilmstrip" => "フィルム表示",
-        "showFullView" => "全表示",
-        "showDetails" => "詳細表示",
-        "showDetails2" => "詳細表示（2列）",
-        "showFiles" => "テキスト表示",
-        "showClips" => "動画プレビュー表示",
-        "focusOnFile" => "ファイル検索",
-        "focusOnMagic" => "Magic検索",
-        "fuzzySearch" => "あいまい検索",
-        "makeSmaller" => "サムネイルを縮小",
-        "makeLarger" => "サムネイルを拡大",
-        "shuffleGalleryNow" => "表示結果をシャッフル",
-        "toggleSettings" => "環境設定を表示",
-        "hideSidebar" => "サイドバーを隠す",
-        "clearAllFilters" => "すべてのフィルターをクリアする",
-        "showTagTray" => "タグトレイを表示",
-        "showAutoTags" => "自動タグを表示",
-        "showMoreInfo" => "ファイル名／解像度／長さを表示",
-        "compactView" => "コンパクト表示",
-        "toggleMinimalMode" => "キオスク／最小モード（すべてのパネルを非表示）",
-        "darkMode" => "ダークモード／ライトモード",
-        "startWizard" => "ウィザードを表示",
-        "quit" => "アプリケーションを終了",
-        _ => "ショートカット",
-    }
+/// Translated label for one shortcut action (`settings.shortcut.*`
+/// keys — every display-order action plus `quit` has one, so no
+/// English fallback is needed). Unknown actions (never passed by the
+/// editor) fall back to a generic label.
+pub(crate) fn shortcut_action_label(action: &str) -> String {
+    let key = match action {
+        "showThumbnails" => "settings.shortcut.showThumbnails",
+        "showFilmstrip" => "settings.shortcut.showFilmstrip",
+        "showFullView" => "settings.shortcut.showFullView",
+        "showDetails" => "settings.shortcut.showDetails",
+        "showDetails2" => "settings.shortcut.showDetails2",
+        "showFiles" => "settings.shortcut.showFiles",
+        "showClips" => "settings.shortcut.showClips",
+        "focusOnFile" => "settings.shortcut.focusOnFile",
+        "focusOnMagic" => "settings.shortcut.focusOnMagic",
+        "fuzzySearch" => "settings.shortcut.fuzzySearch",
+        "makeSmaller" => "settings.shortcut.makeSmaller",
+        "makeLarger" => "settings.shortcut.makeLarger",
+        "shuffleGalleryNow" => "settings.shortcut.shuffleGalleryNow",
+        "toggleSettings" => "settings.shortcut.toggleSettings",
+        "hideSidebar" => "settings.shortcut.hideSidebar",
+        "clearAllFilters" => "settings.shortcut.clearAllFilters",
+        "showTagTray" => "settings.shortcut.showTagTray",
+        "showAutoTags" => "settings.shortcut.showAutoTags",
+        "showMoreInfo" => "settings.shortcut.showMoreInfo",
+        "compactView" => "settings.shortcut.compactView",
+        "toggleMinimalMode" => "settings.shortcut.toggleMinimalMode",
+        "darkMode" => "settings.shortcut.darkMode",
+        "startWizard" => "settings.shortcut.startWizard",
+        "quit" => "settings.shortcut.quit",
+        _ => "settings.shortcut.other",
+    };
+    t(key)
 }
 
 /// The key currently bound to `action` in an effective shortcuts
@@ -597,11 +612,11 @@ pub fn normalize_face_pack(pack: &str) -> &str {
 
 /// Approximate pack download size shown on the download button
 /// (Angular `downloadSizeLabel`).
-pub fn face_download_size_label(pack: &str) -> &'static str {
+pub fn face_download_size_label(pack: &str) -> String {
     match normalize_face_pack(pack) {
-        "light" => "~15 MB",
-        "lvface" => "~77 MB + 検出器",
-        _ => "~289 MB",
+        "light" => "~15 MB".to_string(),
+        "lvface" => t("settings.face.lvfaceDownloadSize"),
+        _ => "~289 MB".to_string(),
     }
 }
 
@@ -888,8 +903,8 @@ fn report_save_failure(
     error: &str,
 ) {
     error_dialog.set(Some(ErrorDialog {
-        title: "エラー".to_string(),
-        content: "設定を保存できませんでした".to_string(),
+        title: t("common.error"),
+        content: t("settings.saveFailed"),
         details: error.to_string(),
     }));
     status_note.set(format!("{context} save failed: {error}"));
@@ -1882,17 +1897,17 @@ pub fn SettingsView(
 
     rsx! {
         div { class: "screen",
-            h2 { "設定" }
+            h2 { {t("settings.title")} }
             if load_failed {
                 div { class: "error-box",
-                    p { "設定の読み込みに失敗したため、この画面から保存できません。" }
+                    p { {t("settings.loadFailed")} }
                     p { "{load_error}" }
-                    p { "元の settings.json は上書きされません。設定ファイルを修復してからアプリを再起動してください。" }
+                    p { {t("settings.originalNotOverwritten")} }
                 }
             }
             // Language (persisted only; translations land in Phase 3)
             div { class: "section",
-                label { "言語: " }
+                label { {t("settings.language")} " " }
                 select {
                     "aria-label": "language",
                     disabled: load_failed,
@@ -1935,12 +1950,12 @@ pub fn SettingsView(
                         }
                     },
                 }
-                " ダークモード"
+                " " {t("settings.darkMode")}
             }
             // Wizard-default screenshot fields (same source the wizard seeds from)
-            h3 { "新規ハブのデフォルト (撮影設定)" }
+            h3 { {t("settings.wizardDefaults")} }
             div { class: "section",
-                "スクリーンショットサイズ: "
+                {t("settings.screenshotSize")} " "
                 select {
                     "aria-label": "screenshot size",
                     disabled: load_failed,
@@ -1979,7 +1994,7 @@ pub fn SettingsView(
                             );
                         },
                     }
-                    " 1本あたり "
+                    " " {t("settings.perVideo")} " "
                 }
                 input {
                     r#type: "number",
@@ -1999,7 +2014,7 @@ pub fn SettingsView(
                         );
                     },
                 }
-                " 枚"
+                " " {t("settings.shots")}
             }
             div { class: "section",
                 label {
@@ -2017,7 +2032,7 @@ pub fn SettingsView(
                             );
                         },
                     }
-                    " N分ごとに1枚: "
+                    " " {t("settings.everyNMinutes")} " "
                 }
                 input {
                     r#type: "number",
@@ -2037,7 +2052,7 @@ pub fn SettingsView(
                         );
                     },
                 }
-                " 分ごと"
+                " " {t("settings.everyMinutes")}
             }
             label { class: "toggle-row",
                 input {
@@ -2055,7 +2070,7 @@ pub fn SettingsView(
                         );
                     },
                 }
-                " クリップを抽出する"
+                " " {t("settings.extractClips")}
             }
             div { class: "section",
                 input {
@@ -2076,7 +2091,7 @@ pub fn SettingsView(
                         );
                     },
                 }
-                " スニペット × "
+                " " {t("settings.snippetsTimes")} " "
                 input {
                     r#type: "number",
                     "aria-label": "clipSnippetLength",
@@ -2095,7 +2110,7 @@ pub fn SettingsView(
                         );
                     },
                 }
-                " 秒、サイズ: "
+                " " {t("settings.secondsSize")} " "
                 select {
                     "aria-label": "clip height",
                     disabled: load_failed || !wizard_now.extract_clips,
@@ -2119,9 +2134,9 @@ pub fn SettingsView(
                 }
             }
             // Preferred player (appState strings)
-            h3 { "動画プレーヤー" }
+            h3 { {t("settings.videoPlayer")} }
             div { class: "section",
-                label { "優先プレーヤー: " }
+                label { {t("settings.preferredPlayer")} " " }
                 input {
                     r#type: "text",
                     "aria-label": "preferredVideoPlayer",
@@ -2140,7 +2155,7 @@ pub fn SettingsView(
                 }
             }
             div { class: "section",
-                label { "プレーヤー引数: " }
+                label { {t("settings.playerArgs")} " " }
                 input {
                     r#type: "text",
                     "aria-label": "videoPlayerArgs",
@@ -2159,12 +2174,12 @@ pub fn SettingsView(
                 }
             }
             // Additional extensions (sic: on-disk key misspelled in Angular)
-            h3 { "追加の拡張子" }
+            h3 { {t("settings.additionalExtensions")} }
             div { class: "section toolbar-row",
                 input {
                     r#type: "text",
                     "aria-label": "addtionalExtensions",
-                    placeholder: "mp4,mkv (カンマ区切り、英数字のみ)",
+                    placeholder: t("settings.extensionsPlaceholder"),
                     value: "{extensions_draft.read()}",
                     disabled: load_failed,
                     class: "field field--md",
@@ -2177,9 +2192,9 @@ pub fn SettingsView(
                         let value = extensions_draft.read().clone();
                         if !validate_additional_extensions(&value) {
                             error_dialog.set(Some(ErrorDialog {
-                                title: "エラー".to_string(),
-                                content: "拡張子が不正です".to_string(),
-                                details: "カンマ区切りで、英数字のみを使えます。".to_string(),
+                                title: t("common.error"),
+                                content: t("settings.invalidExtensions"),
+                                details: t("settings.invalidExtensionsDetails"),
                             }));
                             status_note.set(
                                 "additional extensions invalid: [A-Za-z0-9,] expected".to_string(),
@@ -2203,21 +2218,21 @@ pub fn SettingsView(
                             |s| set_app_state_str(s, "addtionalExtensions", &value),
                         );
                     },
-                    "拡張子を適用"
+                    {t("settings.applyExtensions")}
                 }
             }
             // Path resolution (Slice B): special folders are persistent
             // settings.json entries (`[name]` -> folder); path mappings
             // are session-only (never saved) and edited through the
             // process store the playback launch paths read.
-            h3 { "パスの解決" }
+            h3 { {t("settings.pathResolution")} }
             div { class: "section",
-                h4 { "特殊フォルダ" }
+                h4 { {t("settings.specialFolders")} }
                 p { class: "meta",
-                    "パスの先頭の [名前] をフォルダに置き換えます（例: [movies]\\a.mp4）。settings.json に保存されます。"
+                    {t("settings.specialFoldersHint")}
                 }
                 if special_folders_now.is_empty() {
-                    p { "登録された特殊フォルダはありません。" }
+                    p { {t("settings.noSpecialFolders")} }
                 }
                 for (index, folder) in special_folders_now.iter().cloned().enumerate() {
                     {
@@ -2260,7 +2275,7 @@ pub fn SettingsView(
                                             );
                                         });
                                     },
-                                    "フォルダを変更"
+                                    {t("settings.changeFolder")}
                                 }
                                 button {
                                     class: "btn",
@@ -2277,7 +2292,7 @@ pub fn SettingsView(
                                             |s| crate::path_resolve::set_special_folders(s, &next),
                                         );
                                     },
-                                    "削除"
+                                    {t("common.delete")}
                                 }
                             }
                         }
@@ -2287,7 +2302,7 @@ pub fn SettingsView(
                     input {
                         r#type: "text",
                         "aria-label": "special folder name",
-                        placeholder: "名前 (例: movies)",
+                        placeholder: t("settings.specialFolderNamePlaceholder"),
                         value: "{special_name_draft.read()}",
                         disabled: load_failed,
                         class: "field field--sm",
@@ -2297,7 +2312,7 @@ pub fn SettingsView(
                         class: "btn",
                         disabled: load_failed,
                         onclick: move |_| pick_folder_into(special_path_draft, folder_dialog_open),
-                        "フォルダを選択"
+                        {t("settings.selectFolder")}
                     }
                     span { "{special_path_draft.read()}" }
                     button {
@@ -2329,17 +2344,17 @@ pub fn SettingsView(
                                 special_path_draft.set(String::new());
                             }
                         },
-                        "追加"
+                        {t("common.add")}
                     }
                 }
             }
             div { class: "section",
-                h4 { "パスマッピング（このセッションのみ）" }
+                h4 { {t("settings.pathMappings")} }
                 p { class: "meta",
-                    "元のフォルダを別のフォルダへ読み替えます。保存されないため、アプリを終了すると消えます。"
+                    {t("settings.pathMappingsHint")}
                 }
                 if mappings_visible.is_empty() {
-                    p { "登録されたマッピングはありません。" }
+                    p { {t("settings.noMappings")} }
                 }
                 for (index, mapping) in mappings_visible.iter().cloned().enumerate() {
                     {
@@ -2354,7 +2369,7 @@ pub fn SettingsView(
                                         next.remove(index);
                                         commit_session_mappings(session_mappings, next);
                                     },
-                                    "削除"
+                                    {t("common.delete")}
                                 }
                             }
                         }
@@ -2364,13 +2379,13 @@ pub fn SettingsView(
                     button {
                         class: "btn",
                         onclick: move |_| pick_folder_into(mapping_from_draft, folder_dialog_open),
-                        "元フォルダを選択"
+                        {t("settings.selectFromFolder")}
                     }
                     span { "{mapping_from_draft.read()}" }
                     button {
                         class: "btn",
                         onclick: move |_| pick_folder_into(mapping_to_draft, folder_dialog_open),
-                        "先フォルダを選択"
+                        {t("settings.selectToFolder")}
                     }
                     span { "{mapping_to_draft.read()}" }
                     button {
@@ -2389,15 +2404,15 @@ pub fn SettingsView(
                             mapping_from_draft.set(String::new());
                             mapping_to_draft.set(String::new());
                         },
-                        "追加"
+                        {t("common.add")}
                     }
                 }
             }
             // Read-only hub display + watch toggles (Tier B)
-            h3 { "現在のハブ (読み取り専用表示)" }
+            h3 { {t("settings.currentHub")} }
             p { "screenshotSettings: {screenshot_settings_text}" }
             if dirs.is_empty() {
-                p { "inputDirs: (ハブが開かれていません)" }
+                p { "inputDirs: " {t("settings.noHubOpen")} }
             } else {
                 for (index, path, watch) in dirs {
                     {
@@ -2410,7 +2425,7 @@ pub fn SettingsView(
                         rsx! {
                             div { class: "section",
                                 span { "{index}: {path} " }
-                                span { if watch_now { "(監視中)" } else { "(監視なし)" } }
+                                span { if watch_now { {t("common.watching")} } else { {t("settings.notWatching")} } }
                                 button {
                                     class: "btn",
                                     onclick: move |_| {
@@ -2455,7 +2470,7 @@ pub fn SettingsView(
                                             }
                                         }
                                     },
-                                    if watch_now { "監視を停止" } else { "監視を開始" }
+                                    if watch_now { {t("settings.stopWatching")} } else { {t("settings.startWatching")} }
                                 }
                             }
                         }
@@ -2470,11 +2485,11 @@ pub fn SettingsView(
             // `settings_load_failed` disables ONLY the
             // showPersonsSidebar checkbox here (it writes
             // settings.json; the face section writes the hub file).
-            h3 { "顔認識" }
+            h3 { {t("settings.faceRecognition")} }
             if face_visible {
                 div { class: "section",
                     if !hub_present {
-                        p { "ハブが開かれていません: 顔認識の設定はハブを開くまで変更できません（ハブごとに保存されます）。" }
+                        p { {t("settings.faceNoHub")} }
                     }
                     label { class: "toggle-row",
                         input {
@@ -2493,7 +2508,7 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " 顔認識を有効にする"
+                        " " {t("settings.faceEnable")}
                     }
                     label { class: "toggle-row",
                         input {
@@ -2512,10 +2527,10 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " 新しい動画の顔を自動でスキャンする"
+                        " " {t("settings.faceAutoScan")}
                     }
                     div { class: "section",
-                        label { "モデルパック: " }
+                        label { {t("settings.faceModelPack")} " " }
                         select {
                             "aria-label": "face model pack",
                             disabled: face_inputs_disabled,
@@ -2536,7 +2551,7 @@ pub fn SettingsView(
                         }
                     }
                     div { class: "section",
-                        label { "実行プロバイダ: " }
+                        label { {t("settings.faceProvider")} " " }
                         select {
                             "aria-label": "face provider",
                             disabled: face_inputs_disabled,
@@ -2573,10 +2588,10 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " 年齢・性別を推定する（任意）"
+                        " " {t("settings.faceAttributes")}
                     }
                     div { class: "section",
-                        label { "クラスタリングしきい値: " }
+                        label { {t("settings.faceThreshold")} " " }
                         input {
                             r#type: "number",
                             "aria-label": "face clusterThreshold",
@@ -2614,15 +2629,15 @@ pub fn SettingsView(
                                 }
                             },
                         }
-                        " サイドバーに人物を表示"
+                        " " {t("settings.showPersonsSidebar")}
                     }
                     if status_known {
                         div { class: "section",
                             div {
                                 if model_ready {
-                                    "モデルファイルが見つかりました:"
+                                    {t("settings.modelFilesFound")}
                                 } else {
-                                    "モデルファイルが見つかりません。このフォルダに配置してください:"
+                                    {t("settings.modelFilesMissing")}
                                 }
                             }
                             div { style: "word-break: break-all;", "{models_dir}" }
@@ -2637,9 +2652,9 @@ pub fn SettingsView(
                             if provider_info.is_some() {
                                 div {
                                     if provider_effective.is_empty() {
-                                        div { "使用中のプロバイダ: まだ未実行（要求: {provider_requested}）。次のスキャン開始時に決定されます。" }
+                                        div { {t_args("settings.providerNotRun", &[("provider", &provider_requested)])} }
                                     } else {
-                                        div { "使用中のプロバイダ: {provider_effective}（要求: {provider_requested}）" }
+                                        div { {t_args("settings.providerInUse", &[("effective", &provider_effective), ("requested", &provider_requested)])} }
                                     }
                                     for (attempt_provider, attempt_error) in failed_provider_attempts {
                                         {
@@ -2649,9 +2664,9 @@ pub fn SettingsView(
                                         }
                                     }
                                     if provider_cuda_present {
-                                        div { "CUDA プロバイダライブラリ: 配置済み ✓" }
+                                        div { {t("settings.cudaLibsPresent")} }
                                     } else {
-                                        div { "CUDA プロバイダライブラリ: 未配置。onnxruntime_providers_cuda と onnxruntime_providers_shared をこのフォルダに置いてください:" }
+                                        div { {t("settings.cudaLibsMissing")} }
                                         if !provider_ort_bin_dir.is_empty() {
                                             div { style: "word-break: break-all;", "{provider_ort_bin_dir}" }
                                         }
@@ -2664,7 +2679,7 @@ pub fn SettingsView(
                                         div { class: "toolbar-row",
                                             if download_stage == "extracting" {
                                                 progress {}
-                                                span { " 展開中…" }
+                                                span { " " {t("settings.extracting")} }
                                             } else if download_total > 0 {
                                                 progress { value: "{download_percent}", max: "100" }
                                                 span { " {download_text}" }
@@ -2679,14 +2694,14 @@ pub fn SettingsView(
                                                         &state_download_cancel.0,
                                                     );
                                                 },
-                                                "キャンセル"
+                                                {t("common.cancel")}
                                             }
                                         }
                                     } else if download_terminal {
                                         if download_stage == "done" {
-                                            p { "ダウンロード完了。" }
+                                            p { {t("common.downloadDone")} }
                                         } else if download_stage == "cancelled" {
-                                            p { "ダウンロードをキャンセルしました。" }
+                                            p { {t("common.downloadCancelled")} }
                                         } else {
                                             p { "✗ {download_message}" }
                                         }
@@ -2718,30 +2733,30 @@ pub fn SettingsView(
                                                     ));
                                                 }
                                             },
-                                            "モデルをダウンロード（{download_size_label}）"
+                                            {t_args("settings.downloadModel", &[("size", &download_size_label)])}
                                         }
                                     }
-                                    p { "選択中のパックを上のフォルダにダウンロードします。" }
+                                    p { {t("settings.downloadHint")} }
                                 }
                             }
                         }
                     }
                     if face_mismatch {
                         div { class: "text-danger",
-                            "既存の顔データは別のモデルパックで作成されています。次回スキャン時に再構築されます。不一致の間は「今すぐ顔をスキャン」と「再分類を実行」は無効です。"
+                            {t("settings.faceMismatch")}
                         }
                     }
                     if let Some((scanned_videos, total_faces, total_persons)) = face_stats_now {
                         div { class: "meta",
-                            "スキャン済み動画: {scanned_videos} · 検出した顔: {total_faces} · 人物: {total_persons}"
+                            {t_args("settings.faceStats", &[("videos", &scanned_videos.to_string()), ("faces", &total_faces.to_string()), ("persons", &total_persons.to_string())])}
                         }
                     }
                     if face_attributes && status_known {
                         div { class: "meta",
                             if genderage_present {
-                                "genderage.onnx が見つかりました: 属性推定を利用できます。"
+                                {t("settings.genderagePresent")}
                             } else {
-                                "genderage.onnx が見つかりません: quality パックのモデルフォルダに配置してください（buffalo_l にのみ含まれます）。属性推定は利用できません。"
+                                {t("settings.genderageMissing")}
                             }
                         }
                     }
@@ -2759,7 +2774,7 @@ pub fn SettingsView(
                                     );
                                 }
                             },
-                            "今すぐ顔をスキャン"
+                            {t("settings.scanFacesNow")}
                         }
                         button {
                             disabled: recluster_disabled,
@@ -2774,7 +2789,7 @@ pub fn SettingsView(
                                     );
                                 }
                             },
-                            "再分類を実行"
+                            {t("settings.recluster")}
                         }
                     }
                 }
@@ -2785,7 +2800,7 @@ pub fn SettingsView(
             // reports through the same progress channel under pack
             // "asr". The language choice is passed to the core worker
             // when a transcription run starts.
-            h3 { "文字起こし" }
+            h3 { {t("settings.transcription")} }
             div { class: "section",
                 label { class: "toggle-row",
                     input {
@@ -2806,10 +2821,10 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " 文字起こしを有効にする"
+                    " " {t("settings.transcriptionEnable")}
                 }
                 div { class: "section",
-                    label { "言語: " }
+                    label { {t("settings.transcriptionLanguage")} " " }
                     select {
                         "aria-label": "transcription language",
                         disabled: load_failed,
@@ -2829,20 +2844,20 @@ pub fn SettingsView(
                             option {
                                 value: "{code}",
                                 selected: transcription_language_now == code,
-                                "{label} ({code})"
+                                {t(label)} " ({code})"
                             }
                         }
                     }
                 }
                 p { class: "meta",
-                    "選択した言語は文字起こし実行時に使われます（auto は自動検出、未対応の言語は自動検出にフォールバック）。"
+                    {t("settings.transcriptionLanguageHint")}
                 }
                 div { class: "section",
                     if let Some(dir) = asr_model_dir_now.clone() {
-                        div { "モデルの保存先: " }
+                        div { {t("settings.modelDir")} " " }
                         div { style: "word-break: break-all;", "{dir.display()}" }
                     } else {
-                        div { "モデルの保存先を特定できません。" }
+                        div { {t("settings.modelDirUnknown")} }
                     }
                     for (file_name, present) in asr_files_now.clone() {
                         {
@@ -2853,7 +2868,7 @@ pub fn SettingsView(
                         }
                     }
                     if asr_ready_now {
-                        p { "モデルファイルはすべて配置済みです。" }
+                        p { {t("settings.modelFilesReady")} }
                     }
                     if asr_in_progress {
                         div { class: "toolbar-row",
@@ -2869,14 +2884,14 @@ pub fn SettingsView(
                                 onclick: move |_| {
                                     state_asr_cancel.0.cancel_model_download();
                                 },
-                                "キャンセル"
+                                {t("common.cancel")}
                             }
                         }
                     } else if asr_terminal {
                         if asr_stage == "done" {
-                            p { "ダウンロード完了。" }
+                            p { {t("common.downloadDone")} }
                         } else if asr_stage == "cancelled" {
-                            p { "ダウンロードをキャンセルしました。" }
+                            p { {t("common.downloadCancelled")} }
                         } else if !asr_message.is_empty() {
                             p { class: "text-danger", "✗ {asr_message}" }
                         }
@@ -2890,13 +2905,12 @@ pub fn SettingsView(
                                 let sink = sink_asr_download.clone();
                                 if state.0.model_download_in_progress() {
                                     status_note.set(
-                                        "他のモデルのダウンロード中です。完了してから再試行してください。"
-                                            .to_string(),
+                                        t("settings.otherDownloadInProgress"),
                                     );
                                     return;
                                 }
                                 status_note.set(
-                                    "音声認識モデルをダウンロードしています…".to_string(),
+                                    t("settings.downloadingAsr"),
                                 );
                                 std::thread::spawn(move || {
                                     if let Err(error) =
@@ -2906,7 +2920,7 @@ pub fn SettingsView(
                                     }
                                 });
                             },
-                            "モデルをダウンロード（約 870 MB）"
+                            {t("settings.downloadAsr")}
                         }
                     }
                 }
@@ -2916,7 +2930,7 @@ pub fn SettingsView(
             // model-download slot and progress channel as the other
             // packs, under pack "semantic"). The execution provider is
             // shared with the face settings section.
-            h3 { "セマンティック検索" }
+            h3 { {t("settings.semanticSearch")} }
             div { class: "section",
                 label { class: "toggle-row",
                     input {
@@ -2937,17 +2951,17 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " セマンティック検索を有効にする"
+                    " " {t("settings.semanticEnable")}
                 }
                 p { class: "meta",
-                    "有効にすると Home のフィルタ行にセマンティック検索が表示されます。実行プロバイダは顔認識の設定（自動/CPU/CUDA/DirectML/CoreML）を共有します。"
+                    {t("settings.semanticHint")}
                 }
                 div { class: "section",
                     if let Some(dir) = semantic_model_dir_now.clone() {
-                        div { "モデルの保存先: " }
+                        div { {t("settings.modelDir")} " " }
                         div { style: "word-break: break-all;", "{dir.display()}" }
                     } else {
-                        div { "モデルの保存先を特定できません。" }
+                        div { {t("settings.modelDirUnknown")} }
                     }
                     for (file_name, present) in semantic_files_now.clone() {
                         {
@@ -2958,7 +2972,7 @@ pub fn SettingsView(
                         }
                     }
                     if semantic_ready_now {
-                        p { "モデルファイルはすべて配置済みです。" }
+                        p { {t("settings.modelFilesReady")} }
                     }
                     if semantic_in_progress {
                         div { class: "toolbar-row",
@@ -2974,14 +2988,14 @@ pub fn SettingsView(
                                 onclick: move |_| {
                                     state_semantic_cancel.0.cancel_model_download();
                                 },
-                                "キャンセル"
+                                {t("common.cancel")}
                             }
                         }
                     } else if semantic_terminal {
                         if semantic_stage == "done" {
-                            p { "ダウンロード完了。" }
+                            p { {t("common.downloadDone")} }
                         } else if semantic_stage == "cancelled" {
-                            p { "ダウンロードをキャンセルしました。" }
+                            p { {t("common.downloadCancelled")} }
                         } else if !semantic_message.is_empty() {
                             p { class: "text-danger", "✗ {semantic_message}" }
                         }
@@ -2995,13 +3009,12 @@ pub fn SettingsView(
                                 let sink = sink_semantic_download.clone();
                                 if state.0.model_download_in_progress() {
                                     status_note.set(
-                                        "他のモデルのダウンロード中です。完了してから再試行してください。"
-                                            .to_string(),
+                                        t("settings.otherDownloadInProgress"),
                                     );
                                     return;
                                 }
                                 status_note.set(
-                                    "セマンティック検索モデルをダウンロードしています…".to_string(),
+                                    t("settings.downloadingSemantic"),
                                 );
                                 std::thread::spawn(move || {
                                     if let Err(error) =
@@ -3011,7 +3024,7 @@ pub fn SettingsView(
                                     }
                                 });
                             },
-                            "モデルをダウンロード（約 1.8 GB）"
+                            {t("settings.downloadSemantic")}
                         }
                     }
                 }
@@ -3022,7 +3035,7 @@ pub fn SettingsView(
             // it writes the hub file, not settings.json, so a
             // failed startup load does not gate it. Toggling does
             // not rescan — it applies from the next import.
-            h3 { "写真 (Photos)" }
+            h3 { {t("settings.photos")} }
             div { class: "section",
                 if !hub_present {
                     p { "No hub open: photo settings cannot be changed until a hub is opened (they are stored per hub)." }
@@ -3043,7 +3056,7 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " 写真を取り込む"
+                    " " {t("settings.photosEnable")}
                 }
                 p { "Note: applies from the next import; enabling this does not rescan the current hub." }
             }
@@ -3057,7 +3070,7 @@ pub fn SettingsView(
             // and filter sources. The three filter toggles also
             // govern the typed-input rows on Home and clear their
             // App set Signal when turned off.
-            h3 { "タグ" }
+            h3 { {t("settings.tags")} }
             div { class: "section",
                 label { class: "toggle-row",
                     input {
@@ -3076,7 +3089,7 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " 手動タグを表示"
+                    " " {t("settings.tagsManual")}
                 }
                 label { class: "toggle-row",
                     input {
@@ -3095,7 +3108,7 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " 自動タグを表示 (ファイル名)"
+                    " " {t("settings.tagsAutoFile")}
                 }
                 label { class: "toggle-row",
                     input {
@@ -3114,7 +3127,7 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " 自動フォルダタグを表示"
+                    " " {t("settings.tagsAutoFolder")}
                 }
                 label { class: "toggle-row",
                     input {
@@ -3133,7 +3146,7 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " タグ検索(OR) — いずれか一致"
+                    " " {t("settings.tagsUnion")}
                 }
                 label { class: "toggle-row",
                     input {
@@ -3152,7 +3165,7 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " タグ検索(AND) — すべて一致"
+                    " " {t("settings.tagsIntersection")}
                 }
                 label { class: "toggle-row",
                     input {
@@ -3171,7 +3184,7 @@ pub fn SettingsView(
                             }
                         },
                     }
-                    " 除外するタグ"
+                    " " {t("settings.tagsExclusion")}
                 }
             }
             // Query/sort toggles (Phase 3 Slice 7, Task 3): one
@@ -3179,7 +3192,7 @@ pub fn SettingsView(
             // `commit_query_toggle` (toggle-off clears the mapped
             // token set / search string on success only). Disabled
             // while the startup load failed, like the tag toggles.
-            h3 { "フィルターと並び替え" }
+            h3 { {t("settings.filtersAndSort")} }
             div { class: "section",
                 for (key, label, checked_now, clear) in query_toggle_rows {
                     {
@@ -3204,7 +3217,7 @@ pub fn SettingsView(
                                         );
                                     },
                                 }
-                                " {label}"
+                                " " {t(label)}
                             }
                         }
                     }
@@ -3233,7 +3246,7 @@ pub fn SettingsView(
                         }
                     },
                 }
-                " フォルダにランダムなプレビュー画像を表示"
+                " " {t("settings.randomizeFolderScreenshots")}
             }
             // Metadata visibility toggles (Phase 3 Slice 9,
             // Task 3): one row per `META_TOGGLE_SPECS` entry,
@@ -3270,7 +3283,7 @@ pub fn SettingsView(
                                         );
                                     },
                                 }
-                                " {label}"
+                                " " {t(label)}
                             }
                         }
                     }
@@ -3286,7 +3299,7 @@ pub fn SettingsView(
             // success-gated Signal mirror, no set to clear
             // on toggle-off). Disabled while the startup load
             // failed, like every other settings.json control.
-            h3 { "プレビューと再生" }
+            h3 { {t("settings.previewAndPlayback")} }
             div { class: "section",
                 for (key, label, checked_now) in seek_toggle_rows {
                     {
@@ -3311,7 +3324,7 @@ pub fn SettingsView(
                                         );
                                     },
                                 }
-                                " {label}"
+                                " " {t(label)}
                             }
                         }
                     }
@@ -3335,9 +3348,9 @@ pub fn SettingsView(
             // P3/P4). Disabled entirely while the startup load
             // failed (chips disabled; the dispatcher also refuses
             // to commit in that state).
-            h3 { "キーボードショートカット" }
+            h3 { {t("settings.shortcuts")} }
             div { class: "section",
-                p { "Ctrl キーを押しながら以下のキーを押すと:" }
+                p { {t("settings.shortcutPrefix")} }
                 for (action, bound_key) in shortcut_rows_now {
                     {
                         let action_static: &'static str = action;
@@ -3383,8 +3396,8 @@ pub fn SettingsView(
                     }
                     " - {quit_label}"
                 }
-                p { "ショートカットを変更するには、変更したい項目をクリックし、割り当てるキーを押してください。" }
-                p { "ショートカットを削除するには、ショートカットをクリックして、現在設定されているのと同じキーを押してください。" }
+                p { {t("settings.shortcutEditHint")} }
+                p { {t("settings.shortcutRemoveHint")} }
             }
             // Deferred blocks (keys preserved untouched, see module docs):
             // remote server, resetSettings,
@@ -3456,6 +3469,23 @@ mod tests {
         assert_eq!(edited["wizardOptions"]["ssVariable"], json!(5));
         assert!(is_dark_mode(&edited));
         assert_eq!(language(&edited), "fr");
+    }
+
+    #[test]
+    fn app_state_f64_round_trips_and_preserves_siblings() {
+        let mut settings = json!({ "appState": { "language": "ja" } });
+        set_app_state_f64(&mut settings, "faceMatchThreshold", 0.65);
+        assert_eq!(settings["appState"]["faceMatchThreshold"], json!(0.65));
+        assert_eq!(settings["appState"]["language"], json!("ja"));
+        assert_eq!(app_state_f64(&settings, "faceMatchThreshold"), Some(0.65));
+        // Missing / non-number values read as None.
+        assert_eq!(app_state_f64(&settings, "missing"), None);
+        settings["appState"]["bad"] = json!("0.5");
+        assert_eq!(app_state_f64(&settings, "bad"), None);
+        // A non-object appState is replaced by a fresh object.
+        let mut broken = json!({ "appState": 7 });
+        set_app_state_f64(&mut broken, "faceMatchThreshold", 0.4);
+        assert_eq!(broken["appState"]["faceMatchThreshold"], json!(0.4));
     }
 
     #[test]
