@@ -12,6 +12,7 @@ pub mod media;
 pub mod media_resolver;
 pub mod model_download;
 pub mod photo;
+pub mod semantic;
 pub mod settings;
 pub mod sleep;
 pub mod state;

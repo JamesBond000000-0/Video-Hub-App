@@ -220,6 +220,16 @@ pub fn set_transcription_language(settings: &mut Value, language: &str) {
     set_app_state_str(settings, "transcriptionLanguage", code);
 }
 
+/// Semantic search enable flag (`appState.semanticSearchEnabled`,
+/// default false like the other model-backed features).
+pub fn semantic_enabled(settings: &Value) -> bool {
+    app_state_bool(settings, "semanticSearchEnabled", false)
+}
+
+pub fn set_semantic_enabled(settings: &mut Value, enabled: bool) {
+    set_app_state_bool(settings, "semanticSearchEnabled", enabled);
+}
+
 /// Selected language code; falls back to "en" (the Angular default)
 /// when unset or not a string.
 pub fn language(settings: &Value) -> String {
@@ -698,6 +708,12 @@ pub fn asr_files_ready(present: &[bool]) -> bool {
 /// model download (pack "asr") rather than a face pack.
 pub fn is_asr_download(payload: &Value) -> bool {
     payload.get("pack").and_then(Value::as_str) == Some("asr")
+}
+
+/// Whether one `face-download-progress` payload belongs to the semantic
+/// embedding model (pack "semantic") instead of a face pack.
+pub fn is_semantic_download(payload: &Value) -> bool {
+    payload.get("pack").and_then(Value::as_str) == Some("semantic")
 }
 
 /// Hub-pointer upkeep (Angular home.component.ts:779-783): record
@@ -1274,6 +1290,9 @@ pub fn SettingsView(
     /// Last speech-model download payload, routed from the same
     /// `face-download-progress` channel (pack "asr").
     asr_download: Signal<Value>,
+    /// Last semantic embedding model download payload (pack
+    /// "semantic", same channel).
+    semantic_download: Signal<Value>,
     /// Last slim `face-index-returning` payload (App-owned): the
     /// model-mismatch note and the stats line read it RAW.
     face_index: Signal<Value>,
@@ -1708,7 +1727,7 @@ pub fn SettingsView(
                 .map(|(name, _)| {
                     (
                         name.to_string(),
-                        vha_core::model_download::asr_file_ready(&dir.join(name)),
+                        vha_core::model_download::model_file_ready(&dir.join(name)),
                     )
                 })
                 .collect()
@@ -1729,6 +1748,41 @@ pub fn SettingsView(
     let asr_percent = face_download_percent(asr_received, asr_total);
     let asr_text = face_download_progress_text(asr_received, asr_total);
     let asr_message = asr_download_now
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    // --- Semantic search settings section state ---
+    // Enabled flag lives in settings.json; the embedding model files are
+    // checked on disk each render; download progress arrives through the
+    // App-owned `semantic_download` Signal (pack "semantic" events).
+    let semantic_enabled_now = semantic_enabled(&settings_now);
+    let semantic_model_dir_now = vha_core::model_download::semantic_model_dir().ok();
+    let semantic_files_now: Vec<(String, bool)> = semantic_model_dir_now
+        .as_ref()
+        .map(|dir| {
+            vha_core::model_download::semantic_model_files()
+                .iter()
+                .map(|(name, _)| {
+                    (
+                        name.to_string(),
+                        vha_core::model_download::model_file_ready(&dir.join(name)),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let semantic_ready_now = !semantic_files_now.is_empty()
+        && semantic_files_now.iter().all(|(_, present)| *present);
+    let semantic_download_now = semantic_download.read().clone();
+    let semantic_stage = face_download_stage(&semantic_download_now).to_string();
+    let semantic_in_progress = face_download_is_in_progress(&semantic_stage);
+    let semantic_terminal = face_download_is_terminal(&semantic_stage);
+    let semantic_received = download_u64(&semantic_download_now, "received");
+    let semantic_total = download_u64(&semantic_download_now, "total");
+    let semantic_percent = face_download_percent(semantic_received, semantic_total);
+    let semantic_text = face_download_progress_text(semantic_received, semantic_total);
+    let semantic_message = semantic_download_now
         .get("message")
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -1818,6 +1872,9 @@ pub fn SettingsView(
     let state_asr_download = state.clone();
     let sink_asr_download = sink.clone();
     let state_asr_cancel = state.clone();
+    let state_semantic_download = state.clone();
+    let sink_semantic_download = sink.clone();
+    let state_semantic_cancel = state.clone();
     let state_scan_now = state.clone();
     let sink_scan_now = sink.clone();
     let state_recluster_btn = state.clone();
@@ -2850,6 +2907,111 @@ pub fn SettingsView(
                                 });
                             },
                             "モデルをダウンロード（約 870 MB）"
+                        }
+                    }
+                }
+            }
+            // Semantic search: enable flag in settings.json, the
+            // embedding model's on-disk status and download (same
+            // model-download slot and progress channel as the other
+            // packs, under pack "semantic"). The execution provider is
+            // shared with the face settings section.
+            h3 { "セマンティック検索" }
+            div { class: "section",
+                label { class: "toggle-row",
+                    input {
+                        r#type: "checkbox",
+                        "aria-label": "semantic search enabled",
+                        checked: semantic_enabled_now,
+                        disabled: load_failed,
+                        onclick: {
+                            let next = !semantic_enabled_now;
+                            let snap = snapshot.clone();
+                            let state = state.clone();
+                            move |_| {
+                                commit_edit(
+                                    &snap, &state, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    |s| set_semantic_enabled(s, next),
+                                );
+                            }
+                        },
+                    }
+                    " セマンティック検索を有効にする"
+                }
+                p { class: "meta",
+                    "有効にすると Home のフィルタ行にセマンティック検索が表示されます。実行プロバイダは顔認識の設定（自動/CPU/CUDA/DirectML/CoreML）を共有します。"
+                }
+                div { class: "section",
+                    if let Some(dir) = semantic_model_dir_now.clone() {
+                        div { "モデルの保存先: " }
+                        div { style: "word-break: break-all;", "{dir.display()}" }
+                    } else {
+                        div { "モデルの保存先を特定できません。" }
+                    }
+                    for (file_name, present) in semantic_files_now.clone() {
+                        {
+                            let mark = if present { "✓" } else { "✗" };
+                            rsx! {
+                                div { "{mark} {file_name}" }
+                            }
+                        }
+                    }
+                    if semantic_ready_now {
+                        p { "モデルファイルはすべて配置済みです。" }
+                    }
+                    if semantic_in_progress {
+                        div { class: "toolbar-row",
+                            if semantic_total > 0 {
+                                progress { value: "{semantic_percent}", max: "100" }
+                                span { " {semantic_text}" }
+                            } else {
+                                progress {}
+                                span { " {semantic_text}" }
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    state_semantic_cancel.0.cancel_model_download();
+                                },
+                                "キャンセル"
+                            }
+                        }
+                    } else if semantic_terminal {
+                        if semantic_stage == "done" {
+                            p { "ダウンロード完了。" }
+                        } else if semantic_stage == "cancelled" {
+                            p { "ダウンロードをキャンセルしました。" }
+                        } else if !semantic_message.is_empty() {
+                            p { class: "text-danger", "✗ {semantic_message}" }
+                        }
+                    }
+                    if !semantic_ready_now && !semantic_in_progress {
+                        button {
+                            class: "btn",
+                            disabled: load_failed,
+                            onclick: move |_| {
+                                let state = state_semantic_download.clone();
+                                let sink = sink_semantic_download.clone();
+                                if state.0.model_download_in_progress() {
+                                    status_note.set(
+                                        "他のモデルのダウンロード中です。完了してから再試行してください。"
+                                            .to_string(),
+                                    );
+                                    return;
+                                }
+                                status_note.set(
+                                    "セマンティック検索モデルをダウンロードしています…".to_string(),
+                                );
+                                std::thread::spawn(move || {
+                                    if let Err(error) =
+                                        vha_core::model_download::download_semantic_model(&state.0, &sink)
+                                    {
+                                        eprintln!("semantic model download failed: {error}");
+                                    }
+                                });
+                            },
+                            "モデルをダウンロード（約 1.8 GB）"
                         }
                     }
                 }
@@ -4053,5 +4215,35 @@ mod tests {
         assert!(!is_asr_download(&json!({ "pack": "quality", "stage": "downloading" })));
         assert!(!is_asr_download(&json!({})));
         assert!(!is_asr_download(&Value::Null));
+    }
+
+    #[test]
+    fn semantic_settings_default_off_and_round_trip() {
+        let empty = json!({});
+        assert!(!semantic_enabled(&empty));
+        assert!(!semantic_enabled(&json!({ "appState": { "semanticSearchEnabled": "yes" } })));
+
+        // Round trip through appState, preserving sibling keys.
+        let mut settings = json!({
+            "appState": { "hubName": "demo" },
+            "other": 1
+        });
+        set_semantic_enabled(&mut settings, true);
+        assert!(semantic_enabled(&settings));
+        assert_eq!(settings["appState"]["hubName"], json!("demo"));
+        assert_eq!(settings["other"], json!(1));
+        set_semantic_enabled(&mut settings, false);
+        assert!(!semantic_enabled(&settings));
+    }
+
+    #[test]
+    fn semantic_download_routing_reads_the_pack() {
+        assert!(is_semantic_download(
+            &json!({ "pack": "semantic", "stage": "downloading" })
+        ));
+        assert!(!is_semantic_download(&json!({ "pack": "asr", "stage": "downloading" })));
+        assert!(!is_semantic_download(&json!({ "pack": "quality" })));
+        assert!(!is_semantic_download(&json!({})));
+        assert!(!is_semantic_download(&Value::Null));
     }
 }
