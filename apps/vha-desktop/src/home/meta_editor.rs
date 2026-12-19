@@ -2,6 +2,7 @@
 
 use dioxus::prelude::*;
 
+use crate::i18n::{t, t_args};
 use crate::tags::{TagChip, TagMutation, TagSort, TagSource, tag_text_color};
 
 use super::tiles::show_duration_row;
@@ -124,7 +125,7 @@ pub(super) fn MetaEditor(
         compact,
     );
     let selected_stars_text = if item.stars >= 5.5 {
-        "\u{2665} (\u{304a}\u{6c17}\u{306b}\u{5165}\u{308a})".to_string()
+        format!("\u{2665} ({})", t("home.meta.favorite"))
     } else {
         item.stars.to_string()
     };
@@ -201,8 +202,8 @@ pub(super) fn MetaEditor(
                             } else {
                                 format!("rename-pane-{rename_index}")
                             },
-                            "aria-label": "名前を変更",
-                            title: "Enter: ファイル名を変更 / Esc・フォーカス外し: キャンセル",
+                            "aria-label": t("common.rename"),
+                            title: t("home.meta.renameHint"),
                             r#type: "text",
                             value: "{rename_display}",
                             onclick: move |e: MouseEvent| e.stop_propagation(),
@@ -261,25 +262,25 @@ pub(super) fn MetaEditor(
                     }
                 }
             }
-            p { style: "{meta_p_cap_style}", strong { "ファイル名: " } "{item.file_name}" }
-            p { style: "{meta_p_cap_style}", strong { "パス: " } "{path_text}" }
+            p { style: "{meta_p_cap_style}", strong { {t("home.meta.fileName")} } "{item.file_name}" }
+            p { style: "{meta_p_cap_style}", strong { {t("home.meta.path")} } "{path_text}" }
             if meta_show_duration_on && show_duration_row(&item) {
-                p { style: "{meta_p_style}", strong { "長さ: " } "{format_duration(item.duration)} ({item.duration:.1} 秒)" }
+                p { style: "{meta_p_style}", strong { {t("home.meta.duration")} } "{format_duration(item.duration)} " {t_args("home.meta.secondsInParens", &[("n", &format!("{:.1}", item.duration))])} }
             }
             if meta_show_size_on {
-                p { style: "{meta_p_style}", strong { "サイズ: " } "{format_file_size(item.file_size)}" }
+                p { style: "{meta_p_style}", strong { {t("home.meta.size")} } "{format_file_size(item.file_size)}" }
             }
             if meta_show_resolution_on {
-                p { style: "{meta_p_style}", strong { "解像度: " } "{item.width}×{item.height}" }
+                p { style: "{meta_p_style}", strong { {t("home.meta.resolution")} } "{item.width}×{item.height}" }
             }
             if meta_show_bitrate_on {
-                p { style: "{meta_p_style}", strong { "ビットレート: " } "{bitrate_label(item.bitrate)}" }
+                p { style: "{meta_p_style}", strong { {t("home.meta.bitrate")} } "{bitrate_label(item.bitrate)}" }
             }
             if meta_show_fps_on && item.fps != 0.0 {
-                p { style: "{meta_p_style}", strong { "FPS: " } "{item.fps} fps" }
+                p { style: "{meta_p_style}", strong { {t("home.meta.fps")} } "{item.fps} fps" }
             }
             if meta_show_times_played_on && item.times_played > 0 {
-                p { style: "{meta_p_style}", strong { "再生回数: " } "{item.times_played}" }
+                p { style: "{meta_p_style}", strong { {t("home.meta.timesPlayed")} } "{item.times_played}" }
             }
             if meta_show_year_on {
                 {
@@ -303,10 +304,10 @@ pub(super) fn MetaEditor(
                     let mut year_blur_wip = year_wip;
                     let year_blur_meta = on_meta_mutate;
                     rsx! {
-                        p { style: "{meta_p_style}", strong { "年: " }
+                        p { style: "{meta_p_style}", strong { {t("home.meta.year")} }
                             input {
                                 key: "year-{year_index}",
-                                "aria-label": "年",
+                                "aria-label": t("home.meta.yearAria"),
                                 r#type: "text",
                                 placeholder: "YYYY",
                                 value: "{year_display}",
@@ -369,7 +370,7 @@ pub(super) fn MetaEditor(
                 let stars_text = selected_stars_text.clone();
                 rsx! {
                     div { style: "display: flex; align-items: center; gap: 2px; margin: 4px 0;",
-                        strong { "スター: " }
+                        strong { {t("home.meta.stars")} }
                         for (button_value, threshold) in [(1.5, 1.0), (2.5, 2.0), (3.5, 3.0), (4.5, 4.0), (5.5, 5.0)] {
                             {
                                 let lit = star_button_lit(stars_current, threshold);
@@ -385,7 +386,7 @@ pub(super) fn MetaEditor(
                                     button {
                                         key: "star-{click_value}",
                                         title: "{click_value}",
-                                        "aria-label": "スター {click_value}",
+                                        "aria-label": t_args("home.meta.starAria", &[("value", &click_value.to_string())]),
                                         class: "icon-btn {star_class}",
                                         onclick: move |e: MouseEvent| {
                                             e.stop_propagation();
@@ -411,14 +412,14 @@ pub(super) fn MetaEditor(
                 div {
                     class: "tray",
                     style: "margin-top: 4px;",
-                    strong { "タグ: " }
+                    strong { {t("home.meta.tags")} }
                     for chip in chips {
                         {
                             let is_manual = chip.source == TagSource::Manual;
                             let chip_title = if is_manual {
-                                "クリック: フィルターに追加 / Shift+クリック: 除外に追加 / 右クリック・色ボタン: 色を変更"
+                                t("home.meta.chipTitleManual")
                             } else {
-                                "クリック: フィルターに追加 / Shift+クリック: 除外に追加"
+                                t("home.meta.chipTitleAuto")
                             };
                             let removable = chip.removable;
                             let chip_bg = chip.color.clone();
@@ -500,7 +501,7 @@ pub(super) fn MetaEditor(
                                     "{chip_name}"
                                     if removable {
                                         button {
-                                            title: "タグを削除",
+                                            title: t("home.meta.removeTag"),
                                             class: "btn btn-ghost",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
@@ -514,7 +515,7 @@ pub(super) fn MetaEditor(
                                     }
                                     if is_manual {
                                         button {
-                                            title: "タグ色を変更",
+                                            title: t("home.meta.changeTagColor"),
                                             class: "btn btn-ghost",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
@@ -526,7 +527,7 @@ pub(super) fn MetaEditor(
                                                     palette_picker.set(Some(palette_name.clone()));
                                                 }
                                             },
-                                            "色"
+                                            {t("home.meta.color")}
                                         }
                                     }
                                 }
@@ -558,7 +559,7 @@ pub(super) fn MetaEditor(
                                 style: "display: flex; gap: 6px; align-items: center;",
                                 input {
                                     r#type: "text",
-                                    placeholder: "タグを追加",
+                                    placeholder: t("home.meta.addTagPlaceholder"),
                                     value: "{input_value}",
                                     // Fix wave 2 (final review): clicks
                                     // into the tag input must not reach
@@ -621,8 +622,8 @@ pub(super) fn MetaEditor(
                         div { style: "margin-top: 6px;",
                             textarea {
                                 key: "notes-{notes_index}",
-                                "aria-label": "メモ",
-                                placeholder: "メモ",
+                                "aria-label": t("home.meta.notes"),
+                                placeholder: t("home.meta.notes"),
                                 value: "{notes_display}",
                                 // Fix wave 2: same containment as the
                                 // tag input — no wrapper select/batch
@@ -668,9 +669,9 @@ pub(super) fn MetaEditor(
                     // App routes it to the photo viewer
                     // (no timesPlayed increment, no player).
                     if item.is_photo {
-                        "写真を表示"
+                        {t("home.meta.viewPhoto")}
                     } else {
-                        "再生 / 開く"
+                        {t("home.meta.playOpen")}
                     }
                 }
                 button {
@@ -690,7 +691,7 @@ pub(super) fn MetaEditor(
                         }
                     },
                     style: "margin-top: 6px; padding: 6px 12px; font-size: 12px;",
-                    "サムネイルを置き換える"
+                    {t("home.meta.replaceThumbnail")}
                 }
             }
         }
@@ -719,9 +720,9 @@ pub(super) fn ExtendedPropertiesEditor(
     let add_hash = hash.clone();
     rsx! {
         div { style: "margin-top: 8px;",
-            strong { "拡張プロパティ" }
+            strong { {t("home.meta.extendedProperties")} }
             if properties.is_empty() {
-                p { class: "meta", style: "margin: 2px 0;", "まだありません。" }
+                p { class: "meta", style: "margin: 2px 0;", {t("home.meta.noProperties")} }
             }
             for (key, value) in properties {
                 {
@@ -740,7 +741,7 @@ pub(super) fn ExtendedPropertiesEditor(
                             }
                             button {
                                 class: "btn btn-ghost",
-                                title: "このプロパティを削除",
+                                title: t("home.meta.removeProperty"),
                                 "aria-label": "remove {row_key}",
                                 // Same containment as the meta controls:
                                 // clicks never reach a surrounding handler.
@@ -757,8 +758,8 @@ pub(super) fn ExtendedPropertiesEditor(
             div { style: "display: flex; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap;",
                 input {
                     r#type: "text",
-                    placeholder: "キー",
-                    "aria-label": "拡張プロパティのキー",
+                    placeholder: t("home.meta.keyPlaceholder"),
+                    "aria-label": t("home.meta.keyAria"),
                     value: "{key_now}",
                     list: "extended-property-keys",
                     oninput: move |e: FormEvent| key_draft.set(e.value()),
@@ -772,8 +773,8 @@ pub(super) fn ExtendedPropertiesEditor(
                 }
                 input {
                     r#type: "text",
-                    placeholder: "値",
-                    "aria-label": "拡張プロパティの値",
+                    placeholder: t("home.meta.valuePlaceholder"),
+                    "aria-label": t("home.meta.valueAria"),
                     value: "{value_now}",
                     oninput: move |e: FormEvent| value_draft.set(e.value()),
                     class: "field",
@@ -792,7 +793,7 @@ pub(super) fn ExtendedPropertiesEditor(
                         key_draft.set(String::new());
                         value_draft.set(String::new());
                     },
-                    "追加"
+                    {t("common.add")}
                 }
             }
         }

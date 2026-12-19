@@ -3,6 +3,7 @@
 
 use dioxus::prelude::*;
 
+use crate::i18n::{t, t_args};
 use crate::smart_bins::{
     FilterSnapshot, SmartBin, SmartBinsFile, new_bin_id, save_smart_bins,
     unique_name as bin_unique_name,
@@ -22,7 +23,7 @@ fn persist_smart_bins(
 ) {
     smart_bins.set(file.clone());
     if load_failed {
-        error_note.set("smart_bins.json を読み込めなかったため保存できません".to_string());
+        error_note.set(t("home.smartBins.loadFailed"));
         return;
     }
     let result = match crate::app::smart_bins_config_path() {
@@ -126,7 +127,7 @@ pub(super) fn SmartBinsPanel(
     let note_display = if !note_now.is_empty() {
         note_now
     } else if load_failed_now {
-        "smart_bins.json を読み込めなかったため保存できません".to_string()
+        t("home.smartBins.loadFailed")
     } else {
         String::new()
     };
@@ -134,7 +135,7 @@ pub(super) fn SmartBinsPanel(
     rsx! {
         button {
             class: "btn",
-            "aria-label": "スマートBin",
+            "aria-label": t("home.smartBins.title"),
             onclick: move |e: MouseEvent| {
                 if *panel_open.read() {
                     panel_open.set(false);
@@ -154,7 +155,7 @@ pub(super) fn SmartBinsPanel(
                     panel_open.set(true);
                 });
             },
-            "スマートBin"
+            {t("home.smartBins.title")}
         }
         if open_now {
             {
@@ -183,9 +184,9 @@ pub(super) fn SmartBinsPanel(
                                 esc_close.set(false);
                             }
                         },
-                        div { class: "playlist-header", "スマートBin" }
+                        div { class: "playlist-header", {t("home.smartBins.title")} }
                         if file.bins.is_empty() {
-                            p { class: "playlist-empty", "まだスマートBinがありません" }
+                            p { class: "playlist-empty", {t("home.smartBins.empty")} }
                         }
                         for index in order {
                             {
@@ -209,7 +210,7 @@ pub(super) fn SmartBinsPanel(
                         div { class: "playlist-create",
                             button {
                                 class: "btn",
-                                "aria-label": "現在のフィルタを保存",
+                                "aria-label": t("home.smartBins.saveCurrentAria"),
                                 onclick: move |_| {
                                     // Ask the App for the live filter state, then
                                     // append a uniquely named bin and persist.
@@ -234,7 +235,7 @@ pub(super) fn SmartBinsPanel(
                                         &mut save_note,
                                     );
                                 },
-                                "＋ 現在のフィルタを保存"
+                                {t("home.smartBins.saveCurrent")}
                             }
                         }
                     }
@@ -292,15 +293,15 @@ fn SmartBinRow(
     let confirm_bins = smart_bins;
     let confirm_note = error_note;
     let confirm_id = id.clone();
-    let confirm_text = format!("スマートBin『{name}』を削除しますか？");
+    let confirm_text = t_args("home.smartBins.deleteConfirm", &[("name", &name)]);
 
     rsx! {
         div {
             class: if pinned { "playlist-row is-pinned" } else { "playlist-row" },
             button {
                 class: "btn btn-icon playlist-pin",
-                title: if pinned { "ピン留めを解除" } else { "ピン留め" },
-                "aria-label": if pinned { "ピン留めを解除" } else { "ピン留め" },
+                title: if pinned { t("common.unpin") } else { t("common.pin") },
+                "aria-label": if pinned { t("common.unpin") } else { t("common.pin") },
                 onclick: move |_| {
                     apply_smart_bins_change(
                         |file| {
@@ -321,7 +322,7 @@ fn SmartBinRow(
                 input {
                     class: "field",
                     style: "flex: 1; min-width: 0;",
-                    "aria-label": "スマートBin名",
+                    "aria-label": t("home.smartBins.nameAria"),
                     value: "{draft_now}",
                     autofocus: true,
                     oninput: move |e: FormEvent| draft.set(e.value()),
@@ -349,8 +350,8 @@ fn SmartBinRow(
                 }
                 button {
                     class: "btn btn-icon",
-                    title: "決定",
-                    "aria-label": "決定",
+                    title: t("common.confirm"),
+                    "aria-label": t("common.confirm"),
                     onclick: move |_| {
                         let wanted = draft.read().clone();
                         commit_smart_bin_rename(
@@ -368,7 +369,7 @@ fn SmartBinRow(
                 button {
                     class: "btn playlist-name",
                     style: "justify-content: flex-start; text-align: left;",
-                    title: "フィルタを適用",
+                    title: t("home.smartBins.applyFilter"),
                     onclick: move |_| {
                         apply.call(apply_filter.clone());
                         close_on_apply.set(false);
@@ -377,8 +378,8 @@ fn SmartBinRow(
                 }
                 button {
                     class: "btn btn-icon",
-                    title: "名前を変更",
-                    "aria-label": "名前を変更",
+                    title: t("common.rename"),
+                    "aria-label": t("common.rename"),
                     onclick: move |_| {
                         draft.set(name.clone());
                         renaming.set(true);
@@ -387,8 +388,8 @@ fn SmartBinRow(
                 }
                 button {
                     class: "btn btn-icon btn-danger",
-                    title: "削除",
-                    "aria-label": "削除",
+                    title: t("common.delete"),
+                    "aria-label": t("common.delete"),
                     onclick: move |_| open_confirm.set(true),
                     "🗑"
                 }
@@ -402,7 +403,7 @@ fn SmartBinRow(
                     class: "popover",
                     role: "dialog",
                     "aria-modal": "true",
-                    "aria-label": "スマートBinを削除",
+                    "aria-label": t("home.smartBins.deleteTitle"),
                     tabindex: "0",
                     autofocus: true,
                     style: "width: min(460px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
@@ -413,14 +414,14 @@ fn SmartBinRow(
                             esc_confirm.set(false);
                         }
                     },
-                    h2 { style: "margin-top: 0;", "スマートBinを削除" }
+                    h2 { style: "margin-top: 0;", {t("home.smartBins.deleteTitle")} }
                     p { "{confirm_text}" }
                     div {
                         style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
                         button {
                             class: "btn",
                             onclick: move |_| cancel_button.set(false),
-                            "キャンセル"
+                            {t("common.cancel")}
                         }
                         button {
                             class: "btn btn-danger",
@@ -433,7 +434,7 @@ fn SmartBinRow(
                                 );
                                 close_confirm.set(false);
                             },
-                            "削除"
+                            {t("common.delete")}
                         }
                     }
                 }

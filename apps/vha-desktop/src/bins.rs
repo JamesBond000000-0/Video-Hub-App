@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::t_args;
 use crate::playlists::PlaylistItem;
 
 /// One named bin of a tree. `parent_id` points at another bin's `id`
@@ -57,9 +58,9 @@ pub fn load_bins(path: &Path) -> Result<BinsFile, String> {
         return Ok(BinsFile::default());
     }
     let text = fs::read_to_string(path)
-        .map_err(|error| format!("bins.json を読み込めませんでした: {error}"))?;
+        .map_err(|error| t_args("home.bins.readFailed", &[("error", &error.to_string())]))?;
     serde_json::from_str(&text)
-        .map_err(|error| format!("bins.json を読み込めませんでした: {error}"))
+        .map_err(|error| t_args("home.bins.readFailed", &[("error", &error.to_string())]))
 }
 
 /// Save `bins.json` atomically: serialize, write `<name>.tmp`, copy the

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::i18n::{t, t_args};
+
 /// One video/photo in a playlist. Everything needed to render and play
 /// the row is captured at add time (`path`, `title`, `kind`, `hash`,
 /// `hub_path`, `partial_path`, `file_name`): no foreign hub file is
@@ -87,10 +89,12 @@ pub fn load_playlists(path: &Path) -> Result<PlaylistsFile, String> {
     if !path.exists() {
         return Ok(PlaylistsFile::default());
     }
-    let text = fs::read_to_string(path)
-        .map_err(|error| format!("playlists.json を読み込めませんでした: {error}"))?;
-    serde_json::from_str(&text)
-        .map_err(|error| format!("playlists.json を読み込めませんでした: {error}"))
+    let text = fs::read_to_string(path).map_err(|error| {
+        t_args("home.playlists.readFailed", &[("error", &error.to_string())])
+    })?;
+    serde_json::from_str(&text).map_err(|error| {
+        t_args("home.playlists.readFailed", &[("error", &error.to_string())])
+    })
 }
 
 /// Append `item` to the playlist `playlist_id` unless an item with the
@@ -179,15 +183,21 @@ pub fn resolve_durations(items: &mut [PlaylistItem], hub: &Value) {
 /// "already there". Returns the destination path.
 pub fn copy_thumbnail(source: &Path, dest_dir: &Path, hash: &str) -> Result<PathBuf, String> {
     if !source.is_file() {
-        return Err(format!("サムネイルが見つかりません: {}", source.display()));
+        return Err(t_args(
+            "home.playlists.thumbnailMissing",
+            &[("path", &source.display().to_string())],
+        ));
     }
     let dest = dest_dir.join(format!("{hash}.jpg"));
     if dest.exists() {
         return Ok(dest);
     }
-    fs::create_dir_all(dest_dir)
-        .map_err(|error| format!("サムネイルを保存できませんでした: {error}"))?;
-    fs::copy(source, &dest).map_err(|error| format!("サムネイルを保存できませんでした: {error}"))?;
+    fs::create_dir_all(dest_dir).map_err(|error| {
+        t_args("home.playlists.thumbnailSaveFailed", &[("error", &error.to_string())])
+    })?;
+    fs::copy(source, &dest).map_err(|error| {
+        t_args("home.playlists.thumbnailSaveFailed", &[("error", &error.to_string())])
+    })?;
     Ok(dest)
 }
 
@@ -249,7 +259,7 @@ pub fn sorted_indices(playlists: &[Playlist]) -> Vec<usize> {
 pub fn unique_name(wanted: &str, existing: &[&str]) -> String {
     let trimmed = wanted.trim();
     let base = if trimmed.is_empty() {
-        "プレイリスト"
+        &t("home.playlists.defaultName")
     } else {
         trimmed
     };

@@ -38,6 +38,7 @@ use crate::contact_sheet::{
 };
 use crate::export::csv::{input_dir_paths, metadata_csv};
 use crate::export::nfo::{nfo_export_note, write_nfo_files};
+use crate::i18n::{t, t_args};
 use crate::metadata_write::{
     metadata_targets, metadata_write_note, output_dir_is_source_dir, write_metadata_targets,
 };
@@ -155,7 +156,7 @@ fn submit_tag_input(
             return;
         }
     } else if displayed_manual_tags.iter().any(|existing| existing == tag) {
-        tag_note.set(Some((displayed_index, "既に存在します".to_string())));
+        tag_note.set(Some((displayed_index, t("home.meta.tagExists"))));
         return;
     }
     let indices = if batch_on {
@@ -496,19 +497,13 @@ pub(crate) fn bitrate_label(bitrate: f64) -> String {
 /// used verbatim). Unknown keys fall back to the raw key text.
 pub(crate) fn rename_error_message(key: &str) -> String {
     match key {
-        "RIGHTCLICK.errorFileNameExists" => {
-            "同じ名前のファイルが既に存在します。".to_string()
-        }
-        "RIGHTCLICK.errorFileNotFound" => "元のファイルが見つかりません。".to_string(),
+        "RIGHTCLICK.errorFileNameExists" => t("home.rename.errorExists"),
+        "RIGHTCLICK.errorFileNotFound" => t("home.rename.errorNotFound"),
         // Core emits one generic key for every remaining fs error, so
         // the copy names the two causes a user can actually act on
-        // instead of a bare 「エラーが発生しました」 (UI review HIGH:
-        // an error that names no way to recover).
-        "RIGHTCLICK.errorSomeError" => {
-            "名前を変更できませんでした。使用できない文字（\\ / : * ? \" < > |）が含まれていないか、\
-             同じ名前のファイルが無いか確認してください。"
-                .to_string()
-        }
+        // instead of a bare generic failure (UI review HIGH: an
+        // error that names no way to recover).
+        "RIGHTCLICK.errorSomeError" => t("home.rename.errorSome"),
         other => other.to_string(),
     }
 }
@@ -1701,11 +1696,11 @@ pub fn HomeView(
     let Some(hub_object) = hub_object else {
         return rsx! {
             div { class: "toolbar-row",
-                p { "ハブが開かれていません。「ハブを開く」から .vha2 ハブを開いてください。" }
+                p { {t("home.noHubOpen")} }
                 button {
                     class: "btn",
                     onclick: move |_| on_open_hub.call(()),
-                    "ハブを開く"
+                    {t("home.openHub")}
                 }
                 PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: Value::Null }
             }
@@ -2052,7 +2047,7 @@ pub fn HomeView(
     let selected_path_text = selected_full_path
         .as_ref()
         .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "(inputDirs にソースが見つかりません)".to_string());
+        .unwrap_or_else(|| t("home.inputSourceMissing"));
     // Details-pane transcript viewer: the selected video's sidecar is
     // read on each render; reading `transcript_version` subscribes the
     // view so a finished transcription reloads it. Photos never carry
@@ -2066,7 +2061,7 @@ pub fn HomeView(
                 Some(asset_folder) => {
                     vha_core::transcript::load_transcript(&asset_folder, &item.hash)
                 }
-                None => Err("ハブのフォルダが特定できません".to_string()),
+                None => Err(t("home.hubFolderUnknown")),
             }
         });
     // Toolbar filter label (clear affordance below): the filtered
@@ -2248,72 +2243,72 @@ pub fn HomeView(
     // persisted/current mode has no entry (gated off or hash), it
     // is appended so the select never misreports the active sort.
     let sort_mode_now = *filters.sort_mode.read();
-    let mut sort_entries: Vec<(SortMode, &'static str)> =
-        vec![(SortMode::Default, "デフォルト")];
+    let mut sort_entries: Vec<(SortMode, String)> =
+        vec![(SortMode::Default, t("home.sort.default"))];
     if filters.sort_opt_alphabetical {
-        sort_entries.push((SortMode::AlphabetAsc, "名前順 ▲"));
-        sort_entries.push((SortMode::AlphabetDesc, "名前順 ▼"));
+        sort_entries.push((SortMode::AlphabetAsc, t("home.sort.nameAsc")));
+        sort_entries.push((SortMode::AlphabetDesc, t("home.sort.nameDesc")));
     }
     if filters.sort_opt_alphabetical2 {
-        sort_entries.push((SortMode::AlphabetAsc2, "名前順2 ▲"));
-        sort_entries.push((SortMode::AlphabetDesc2, "名前順2 ▼"));
+        sort_entries.push((SortMode::AlphabetAsc2, t("home.sort.name2Asc")));
+        sort_entries.push((SortMode::AlphabetDesc2, t("home.sort.name2Desc")));
     }
     if filters.sort_opt_time {
-        sort_entries.push((SortMode::TimeAsc, "長さ ▲"));
-        sort_entries.push((SortMode::TimeDesc, "長さ ▼"));
+        sort_entries.push((SortMode::TimeAsc, t("home.sort.lengthAsc")));
+        sort_entries.push((SortMode::TimeDesc, t("home.sort.lengthDesc")));
     }
     if filters.sort_opt_size {
-        sort_entries.push((SortMode::SizeAsc, "サイズ ▲"));
-        sort_entries.push((SortMode::SizeDesc, "サイズ ▼"));
+        sort_entries.push((SortMode::SizeAsc, t("home.sort.sizeAsc")));
+        sort_entries.push((SortMode::SizeDesc, t("home.sort.sizeDesc")));
     }
     if filters.sort_opt_last_played {
-        sort_entries.push((SortMode::LastPlayedAsc, "最終再生 ▲"));
-        sort_entries.push((SortMode::LastPlayedDesc, "最終再生 ▼"));
+        sort_entries.push((SortMode::LastPlayedAsc, t("home.sort.lastPlayedAsc")));
+        sort_entries.push((SortMode::LastPlayedDesc, t("home.sort.lastPlayedDesc")));
     }
     if filters.sort_opt_times_played {
-        sort_entries.push((SortMode::TimesPlayedAsc, "再生回数 ▲"));
-        sort_entries.push((SortMode::TimesPlayedDesc, "再生回数 ▼"));
+        sort_entries.push((SortMode::TimesPlayedAsc, t("home.sort.timesPlayedAsc")));
+        sort_entries.push((SortMode::TimesPlayedDesc, t("home.sort.timesPlayedDesc")));
     }
     if filters.sort_opt_star {
-        sort_entries.push((SortMode::StarAsc, "スター ▲"));
-        sort_entries.push((SortMode::StarDesc, "スター ▼"));
+        sort_entries.push((SortMode::StarAsc, t("home.sort.starAsc")));
+        sort_entries.push((SortMode::StarDesc, t("home.sort.starDesc")));
     }
     if filters.sort_opt_year {
-        sort_entries.push((SortMode::YearAsc, "年 ▲"));
-        sort_entries.push((SortMode::YearDesc, "年 ▼"));
+        sort_entries.push((SortMode::YearAsc, t("home.sort.yearAsc")));
+        sort_entries.push((SortMode::YearDesc, t("home.sort.yearDesc")));
     }
     if filters.sort_opt_modified {
-        sort_entries.push((SortMode::ModifiedAsc, "更新日 ▲"));
-        sort_entries.push((SortMode::ModifiedDesc, "更新日 ▼"));
+        sort_entries.push((SortMode::ModifiedAsc, t("home.sort.modifiedAsc")));
+        sort_entries.push((SortMode::ModifiedDesc, t("home.sort.modifiedDesc")));
     }
     if filters.sort_opt_created {
-        sort_entries.push((SortMode::CreatedAsc, "作成日 ▲"));
-        sort_entries.push((SortMode::CreatedDesc, "作成日 ▼"));
+        sort_entries.push((SortMode::CreatedAsc, t("home.sort.createdAsc")));
+        sort_entries.push((SortMode::CreatedDesc, t("home.sort.createdDesc")));
     }
     if filters.sort_opt_tags {
-        sort_entries.push((SortMode::TagsAsc, "タグ数 ▲"));
-        sort_entries.push((SortMode::TagsDesc, "タグ数 ▼"));
+        sort_entries.push((SortMode::TagsAsc, t("home.sort.tagsAsc")));
+        sort_entries.push((SortMode::TagsDesc, t("home.sort.tagsDesc")));
     }
     if filters.sort_opt_aspect_ratio {
-        sort_entries.push((SortMode::AspectAsc, "アスペクト比 ▲"));
-        sort_entries.push((SortMode::AspectDesc, "アスペクト比 ▼"));
+        sort_entries.push((SortMode::AspectAsc, t("home.sort.aspectAsc")));
+        sort_entries.push((SortMode::AspectDesc, t("home.sort.aspectDesc")));
     }
     if filters.sort_opt_folder_size {
-        sort_entries.push((SortMode::FolderSizeAsc, "動画数 ▲"));
-        sort_entries.push((SortMode::FolderSizeDesc, "動画数 ▼"));
+        sort_entries.push((SortMode::FolderSizeAsc, t("home.sort.folderCountAsc")));
+        sort_entries.push((SortMode::FolderSizeDesc, t("home.sort.folderCountDesc")));
     }
     if filters.sort_opt_fps {
-        sort_entries.push((SortMode::FpsAsc, "FPS ▲"));
-        sort_entries.push((SortMode::FpsDesc, "FPS ▼"));
+        sort_entries.push((SortMode::FpsAsc, t("home.sort.fpsAsc")));
+        sort_entries.push((SortMode::FpsDesc, t("home.sort.fpsDesc")));
     }
     if filters.sort_opt_playlist {
-        sort_entries.push((SortMode::PlaylistAsc, "プレイリスト ▲"));
-        sort_entries.push((SortMode::PlaylistDesc, "プレイリスト ▼"));
+        sort_entries.push((SortMode::PlaylistAsc, t("home.sort.playlistAsc")));
+        sort_entries.push((SortMode::PlaylistDesc, t("home.sort.playlistDesc")));
     }
-    sort_entries.push((SortMode::Similarity, "類似度順"));
-    sort_entries.push((SortMode::Random, "ランダム"));
+    sort_entries.push((SortMode::Similarity, t("home.sort.similarity")));
+    sort_entries.push((SortMode::Random, t("home.sort.random")));
     if !sort_entries.iter().any(|(mode, _)| *mode == sort_mode_now) {
-        sort_entries.push((sort_mode_now, sort_mode_now.to_setting()));
+        sort_entries.push((sort_mode_now, sort_mode_now.to_setting().to_string()));
     }
     // Panel handler copies (search-variant inputs bind their
     // App-owned Signals; the sort select sets `sort_mode` — the
@@ -2362,7 +2357,7 @@ pub fn HomeView(
     // per ruling (d): 0 everywhere except timesPlayed (-1).
     let range_specs: Vec<(
         &'static str,
-        &'static str,
+        String,
         bool,
         RangeState,
         f64,
@@ -2370,7 +2365,7 @@ pub fn HomeView(
     )> = vec![
         (
             "duration",
-            "長さ",
+            t("home.range.duration"),
             filters.duration_filter_on,
             *filters.duration_range.read(),
             0.0,
@@ -2378,7 +2373,7 @@ pub fn HomeView(
         ),
         (
             "size",
-            "サイズ",
+            t("home.range.size"),
             filters.size_filter_on,
             *filters.size_range.read(),
             0.0,
@@ -2386,7 +2381,7 @@ pub fn HomeView(
         ),
         (
             "timesPlayed",
-            "再生回数",
+            t("home.range.timesPlayed"),
             filters.times_played_filter_on,
             *filters.times_played_range.read(),
             -1.0,
@@ -2394,7 +2389,7 @@ pub fn HomeView(
         ),
         (
             "year",
-            "年",
+            t("home.range.year"),
             filters.year_filter_on,
             *filters.year_range.read(),
             0.0,
@@ -2402,7 +2397,7 @@ pub fn HomeView(
         ),
         (
             "resolution",
-            "解像度",
+            t("home.range.resolution"),
             filters.resolution_filter_on,
             *filters.resolution_range.read(),
             0.0,
@@ -2410,7 +2405,7 @@ pub fn HomeView(
         ),
         (
             "star",
-            "スター",
+            t("home.range.star"),
             filters.star_filter_on,
             *filters.star_range.read(),
             0.0,
@@ -2639,7 +2634,7 @@ pub fn HomeView(
                 style: if display.hide_ribbon_on { "display:none;" } else { "display:flex; margin-bottom: 8px;" },
                 input {
                     r#type: "text",
-                    placeholder: "検索 (名前・ファイル名・パス)",
+                    placeholder: t("home.searchPlaceholder"),
                     value: "{query_now}",
                     oninput: move |e: FormEvent| query.set(e.value()),
                     class: "field search-input",
@@ -2650,10 +2645,10 @@ pub fn HomeView(
                     // gate (the sidebar may be hidden while a filter
                     // set elsewhere is still narrowing the grid).
                     button {
-                        title: "人物フィルターをクリア",
+                        title: t("home.personFilterClear"),
                         onclick: move |_| person_filter.set(String::new()),
                         class: "btn",
-                        "人物フィルターをクリア: {person_filter_label} ✕"
+                        {t_args("home.personFilterClearLabel", &[("name", &person_filter_label)])}
                     }
                 }
                 // Filtered count (pre-sort; Angular countPipe).
@@ -2669,31 +2664,31 @@ pub fn HomeView(
                     onclick: move |_| view_mode.set(ViewMode::Thumbnail),
                     class: "btn",
                     style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "font-weight: normal;" },
-                    "サムネイル"
+                    {t("home.view.thumbnail")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Filmstrip),
                     class: "btn",
                     style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "font-weight: normal;" },
-                    "フィルムストリップ"
+                    {t("home.view.filmstrip")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Clips),
                     class: "btn",
                     style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "font-weight: normal;" },
-                    "クリップ"
+                    {t("home.view.clips")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Files),
                     class: "btn",
                     style: if mode == ViewMode::Files { "font-weight: bold;" } else { "font-weight: normal;" },
-                    "テキスト表示"
+                    {t("home.view.files")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Full),
                     class: "btn",
                     style: if mode == ViewMode::Full { "font-weight: bold;" } else { "font-weight: normal;" },
-                    "全画面"
+                    {t("home.view.full")}
                 }
                 // Details/Details2 toolbar buttons (Slice 11,
                 // Task 2): labels match the settings shortcut
@@ -2704,17 +2699,17 @@ pub fn HomeView(
                     onclick: move |_| view_mode.set(ViewMode::Details),
                     class: "btn",
                     style: if mode == ViewMode::Details { "font-weight: bold;" } else { "font-weight: normal;" },
-                    "詳細表示"
+                    {t("home.view.details")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details2),
                     class: "btn",
                     style: if mode == ViewMode::Details2 { "font-weight: bold;" } else { "font-weight: normal;" },
-                    "詳細表示（2列）"
+                    {t("home.view.details2")}
                 }
                 button {
                     "aria-label": "batchModeButton",
-                    title: "バッチモード: ONの間はグリッドクリックで選択し、チップ/入力が選択中のアイテムに適用されます",
+                    title: t("home.batch.title"),
                     class: "btn",
                     style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
@@ -2724,11 +2719,11 @@ pub fn HomeView(
                             batch_selection_button.set(std::collections::HashSet::new());
                         }
                     },
-                    "バッチモード"
+                    {t("home.batch.label")}
                 }
                 button {
                     "aria-label": "showFolders",
-                    title: "フォルダ表示の切り替え (サムネイル・テキスト・クリップ表示でのみ適用)",
+                    title: t("home.folders.title"),
                     class: "btn",
                     style: if show_folders_button_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
@@ -2744,7 +2739,7 @@ pub fn HomeView(
                         ));
                         first_row_button.set(0);
                     },
-                    "フォルダ"
+                    {t("home.folders.label")}
                 }
                 PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: playlist_panel_hub }
                 SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
@@ -2752,7 +2747,7 @@ pub fn HomeView(
                 DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
                 button {
                     class: "btn",
-                    title: "ハブのメタデータを CSV に書き出し",
+                    title: t("home.csv.title"),
                     onclick: move |_| {
                         if *export_dialog_open.read() {
                             return;
@@ -2780,12 +2775,14 @@ pub fn HomeView(
                                     .unwrap_or_default();
                                 let csv = metadata_csv(&images, &input_dir_paths(&hub), &extended);
                                 let note_text = match std::fs::write(&path, csv.as_bytes()) {
-                                    Ok(()) => {
-                                        format!("CSV を書き出しました: {}", path.display())
-                                    }
-                                    Err(error) => {
-                                        format!("CSV の書き出しに失敗しました: {error}")
-                                    }
+                                    Ok(()) => t_args(
+                                        "home.csv.exported",
+                                        &[("path", &path.display().to_string())],
+                                    ),
+                                    Err(error) => t_args(
+                                        "home.csv.failed",
+                                        &[("error", &error.to_string())],
+                                    ),
                                 };
                                 let _ = tx.send(note_text);
                             });
@@ -2794,11 +2791,11 @@ pub fn HomeView(
                             }
                         });
                     },
-                    "CSV書き出し"
+                    {t("home.csv.button")}
                 }
                 button {
                     class: "btn",
-                    title: "各画像の NFO をフォルダに書き出し",
+                    title: t("home.nfo.title"),
                     onclick: move |_| {
                         if *export_dialog_open.read() {
                             return;
@@ -2824,7 +2821,7 @@ pub fn HomeView(
                                         nfo_export_note(written, skipped)
                                     }
                                     Err(error) => {
-                                        format!("NFO の書き出しに失敗しました: {error}")
+                                        t_args("home.nfo.failed", &[("error", &error.to_string())])
                                     }
                                 };
                                 let _ = tx.send(note_text);
@@ -2834,11 +2831,11 @@ pub fn HomeView(
                             }
                         });
                     },
-                    "NFO書き出し"
+                    {t("home.nfo.button")}
                 }
                 button {
                     class: "btn",
-                    title: "選択中（無ければ表示中）の動画にメタデータを書き込み、選んだフォルダに保存",
+                    title: t("home.metadata.title"),
                     onclick: move |_| {
                         if *export_dialog_open.read() {
                             return;
@@ -2860,12 +2857,12 @@ pub fn HomeView(
                                 let targets =
                                     metadata_targets(&root, &hub, &items_now, &display, &selected);
                                 let note_text = if targets.is_empty() {
-                                    "メタデータ: 対象がありません".to_string()
+                                    t("home.metadata.noTargets")
                                 } else if targets
                                     .iter()
                                     .any(|target| output_dir_is_source_dir(&target.input, &root))
                                 {
-                                    "メタデータ: 元ファイルと同じフォルダは選べません".to_string()
+                                    t("home.metadata.sameFolder")
                                 } else {
                                     let summary = write_metadata_targets(&targets);
                                     metadata_write_note(
@@ -2881,11 +2878,11 @@ pub fn HomeView(
                             }
                         });
                     },
-                    "メタデータ書き込み"
+                    {t("home.metadata.button")}
                 }
                 button {
                     class: "btn",
-                    title: "表示中のアイテムからコンタクトシート (PNG) を書き出し",
+                    title: t("home.contactSheet.title"),
                     onclick: move |_| {
                         if *export_dialog_open.read() {
                             return;
@@ -2906,7 +2903,7 @@ pub fn HomeView(
                             open.set(false);
                             let Some(handle) = picked else { return };
                             let Some(asset_folder) = hub_asset_folder(&hub_path_now, &hub) else {
-                                note.set("コンタクトシート: ハブのフォルダが特定できません".to_string());
+                                note.set(t("home.contactSheet.noAssetFolder"));
                                 return;
                             };
                             let sources =
@@ -2921,7 +2918,7 @@ pub fn HomeView(
                                 }
                             }
                             if tiles.is_empty() {
-                                note.set("コンタクトシート: 対象がありません".to_string());
+                                note.set(t("home.contactSheet.noTargets"));
                                 return;
                             }
                             let skipped = sources.len() - tiles.len();
@@ -2933,34 +2930,44 @@ pub fn HomeView(
                                 SHEET_GAP,
                             );
                             let limit_note = if truncated {
-                                format!("（先頭 {CONTACT_SHEET_MAX_TILES} 件のみ）")
+                                t_args(
+                                    "home.contactSheet.truncated",
+                                    &[("limit", &CONTACT_SHEET_MAX_TILES.to_string())],
+                                )
                             } else {
                                 String::new()
                             };
                             match save_sheet(handle.path(), &sheet) {
                                 Ok(()) => note.set(if skipped > 0 {
-                                    format!(
-                                        "コンタクトシートを書き出しました: {} 件（{} 件はサムネイルなし）{limit_note}",
-                                        tiles.len(),
-                                        skipped
+                                    t_args(
+                                        "home.contactSheet.exportedSkipped",
+                                        &[
+                                            ("written", &tiles.len().to_string()),
+                                            ("skipped", &skipped.to_string()),
+                                            ("limit", &limit_note),
+                                        ],
                                     )
                                 } else {
-                                    format!(
-                                        "コンタクトシートを書き出しました: {} 件{limit_note}",
-                                        tiles.len()
+                                    t_args(
+                                        "home.contactSheet.exported",
+                                        &[
+                                            ("written", &tiles.len().to_string()),
+                                            ("limit", &limit_note),
+                                        ],
                                     )
                                 }),
-                                Err(error) => note.set(format!(
-                                    "コンタクトシートの書き出しに失敗しました: {error}"
+                                Err(error) => note.set(t_args(
+                                    "home.contactSheet.failed",
+                                    &[("error", &error.to_string())],
                                 )),
                             }
                         });
                     },
-                    "コンタクトシート"
+                    {t("home.contactSheet.button")}
                 }
                 button {
                     class: "btn",
-                    title: "選択中（無ければ表示中）の動画の字幕 (SRT) をフォルダに書き出し",
+                    title: t("home.subtitles.srtTitle"),
                     onclick: move |_| {
                         start_subtitle_export(
                             SubtitleFormat::Srt,
@@ -2973,11 +2980,11 @@ pub fn HomeView(
                             subtitle_status_srt,
                         );
                     },
-                    "字幕 (SRT)"
+                    {t("home.subtitles.srt")}
                 }
                 button {
                     class: "btn",
-                    title: "選択中（無ければ表示中）の動画の字幕 (VTT) をフォルダに書き出し",
+                    title: t("home.subtitles.vttTitle"),
                     onclick: move |_| {
                         start_subtitle_export(
                             SubtitleFormat::Vtt,
@@ -2990,20 +2997,20 @@ pub fn HomeView(
                             subtitle_status_vtt,
                         );
                     },
-                    "字幕 (VTT)"
+                    {t("home.subtitles.vtt")}
                 }
                 button {
                     class: "btn",
-                    title: "表示中の動画を文字起こし（選択中があれば選択中のみ）",
+                    title: t("home.transcribe.title"),
                     onclick: {
                         let queue = transcription_targets.clone();
                         move |_| on_transcribe.call(queue.clone())
                     },
-                    "文字起こし"
+                    {t("home.transcribe.button")}
                 }
                 button {
                     class: "btn",
-                    title: "ハブ内の動画の意味埋め込みインデックスを作成",
+                    title: t("home.semantic.title"),
                     onclick: {
                         let queue_items = semantic_items.clone();
                         let queue_hub = semantic_hub.clone();
@@ -3015,7 +3022,7 @@ pub fn HomeView(
                             on_semantic_index.call(queue);
                         }
                     },
-                    "セマンティック"
+                    {t("home.semantic.button")}
                 }
             }
             if !union_now.is_empty()
@@ -3029,9 +3036,9 @@ pub fn HomeView(
                 div { class: "toolbar",
                     TagFilterRow {
                         key: "tagUnion",
-                        label: "タグ検索(OR)",
+                        label: t("home.filters.tagUnion"),
                         input_id: "tagUnion",
-                        placeholder: "いずれかのタグを入力してEnter",
+                        placeholder: t("home.filters.tagUnionPlaceholder"),
                         clear_aria: "clear tagUnion",
                         set: filters.tag_union,
                         toggle_on: filters.union_on,
@@ -3039,9 +3046,9 @@ pub fn HomeView(
                     }
                     TagFilterRow {
                         key: "tagIntersection",
-                        label: "タグ検索(AND)",
+                        label: t("home.filters.tagIntersection"),
                         input_id: "tagIntersection",
-                        placeholder: "すべてのタグを入力してEnter",
+                        placeholder: t("home.filters.tagIntersectionPlaceholder"),
                         clear_aria: "clear tagIntersection",
                         set: filters.tag_intersection,
                         toggle_on: filters.intersection_on,
@@ -3049,9 +3056,9 @@ pub fn HomeView(
                     }
                     TagFilterRow {
                         key: "tagExclusion",
-                        label: "除外するタグ",
+                        label: t("home.filters.tagExclusion"),
                         input_id: "tagExclusion",
-                        placeholder: "除外するタグを入力してEnter",
+                        placeholder: t("home.filters.tagExclusionPlaceholder"),
                         clear_aria: "clear tagExclusion",
                         set: filters.tag_exclusion,
                         toggle_on: filters.exclusion_on,
@@ -3064,24 +3071,24 @@ pub fn HomeView(
                             let mut clear_selection = tag_selection;
                             rsx! {
                                 div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
-                                    span { style: "font-weight: bold;", "{selected_count} 件選択中" }
+                                    span { style: "font-weight: bold;", {t_args("home.batch.selected", &[("count", &selected_count.to_string())])} }
                                     button {
                                         "aria-label": "select all visible",
-                                        title: "表示中のフィルターに一致するすべてのアイテムを選択",
+                                        title: t("home.batch.selectAllTitle"),
                                         class: "btn",
                                         onclick: move |_| {
                                             select_all_selection.set(
                                                 select_all_indices.iter().copied().collect(),
                                             );
                                         },
-                                        "表示中をすべて選択"
+                                        {t("home.batch.selectAll")}
                                     }
                                     button {
                                         "aria-label": "clear batch selection",
-                                        title: "選択をクリア (バッチモードは継続)",
+                                        title: t("home.batch.clearTitle"),
                                         class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
-                                        "クリア"
+                                        {t("home.batch.clear")}
                                     }
                                 }
                             }
@@ -3100,7 +3107,7 @@ pub fn HomeView(
                 if filters.sort_order_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 6px;",
                         label {
-                            "並び替え: "
+                            {t("home.filters.sort")} " "
                             select {
                                 "aria-label": "sort",
                                 disabled: any_dup_on,
@@ -3124,12 +3131,12 @@ pub fn HomeView(
                 }
                 if filters.magic_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
-                        span { style: "font-weight: bold; font-size: 12px;", "Magic検索" }
+                        span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.magic")} }
                         input {
                             id: "magic",
                             "aria-label": "magic",
                             r#type: "text",
-                            placeholder: "Magic検索 (パス・ファイル名・タグ・人物名)",
+                            placeholder: t("home.filters.magicPlaceholder"),
                             value: "{magic_now_text}",
                             oninput: move |e: FormEvent| magic_input.set(e.value()),
                             onmounted: move |e: MountedEvent| {
@@ -3141,11 +3148,11 @@ pub fn HomeView(
                 }
                 if filters.regex_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
-                        span { style: "font-weight: bold; font-size: 12px;", "正規表現" }
+                        span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.regex")} }
                         input {
                             "aria-label": "regex",
                             r#type: "text",
-                            placeholder: "正規表現 (ファイル名)",
+                            placeholder: t("home.filters.regexPlaceholder"),
                             value: "{regex_now_text}",
                             oninput: move |e: FormEvent| regex_input.set(e.value()),
                             class: "field search-input",
@@ -3157,12 +3164,12 @@ pub fn HomeView(
                 }
                 if filters.fuzzy_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
-                        span { style: "font-weight: bold; font-size: 12px;", "あいまい検索" }
+                        span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.fuzzy")} }
                         input {
                             id: "fuzzy",
                             "aria-label": "fuzzy",
                             r#type: "text",
-                            placeholder: "あいまい検索 (3文字以上)",
+                            placeholder: t("home.filters.fuzzyPlaceholder"),
                             value: "{fuzzy_now_text}",
                             oninput: move |e: FormEvent| fuzzy_input.set(e.value()),
                             onmounted: move |e: MountedEvent| {
@@ -3174,11 +3181,11 @@ pub fn HomeView(
                 }
                 if filters.starts_with_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
-                        span { style: "font-weight: bold; font-size: 12px;", "前方一致" }
+                        span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.startsWith")} }
                         input {
                             "aria-label": "startsWith",
                             r#type: "text",
-                            placeholder: "前方一致 (名前の単語)",
+                            placeholder: t("home.filters.startsWithPlaceholder"),
                             value: "{starts_with_now_text}",
                             oninput: move |e: FormEvent| starts_with_input.set(e.value()),
                             class: "field search-input",
@@ -3187,9 +3194,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "folderUnion",
-                    label: "フォルダ検索(OR)",
+                    label: t("home.filters.folderUnion"),
                     input_id: "folderUnion",
-                    placeholder: "いずれかのフォルダを入力してEnter",
+                    placeholder: t("home.filters.folderUnionPlaceholder"),
                     clear_aria: "clear folderUnion",
                     set: filters.folder_union,
                     toggle_on: filters.folder_union_on,
@@ -3197,9 +3204,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "folderIntersection",
-                    label: "フォルダ検索(AND)",
+                    label: t("home.filters.folderIntersection"),
                     input_id: "folderIntersection",
-                    placeholder: "すべてのフォルダを入力してEnter",
+                    placeholder: t("home.filters.folderIntersectionPlaceholder"),
                     clear_aria: "clear folderIntersection",
                     set: filters.folder_intersection,
                     toggle_on: filters.folder_intersection_on,
@@ -3207,9 +3214,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "folderExclusion",
-                    label: "除外するフォルダ",
+                    label: t("home.filters.folderExclusion"),
                     input_id: "folderExclusion",
-                    placeholder: "除外するフォルダを入力してEnter",
+                    placeholder: t("home.filters.folderExclusionPlaceholder"),
                     clear_aria: "clear folderExclusion",
                     set: filters.folder_exclusion,
                     toggle_on: filters.folder_exclusion_on,
@@ -3217,9 +3224,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "fileUnion",
-                    label: "ファイル検索(OR)",
+                    label: t("home.filters.fileUnion"),
                     input_id: "fileUnion",
-                    placeholder: "いずれかのファイルを入力してEnter",
+                    placeholder: t("home.filters.fileUnionPlaceholder"),
                     clear_aria: "clear fileUnion",
                     set: filters.file_union,
                     toggle_on: filters.file_union_on,
@@ -3227,9 +3234,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "fileIntersection",
-                    label: "ファイル検索(AND)",
+                    label: t("home.filters.fileIntersection"),
                     input_id: "fileIntersection",
-                    placeholder: "すべてのファイルを入力してEnter",
+                    placeholder: t("home.filters.fileIntersectionPlaceholder"),
                     clear_aria: "clear fileIntersection",
                     set: filters.file_intersection,
                     toggle_on: filters.file_intersection_on,
@@ -3237,9 +3244,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "fileExclusion",
-                    label: "除外するファイル",
+                    label: t("home.filters.fileExclusion"),
                     input_id: "exclude",
-                    placeholder: "除外するファイルを入力してEnter",
+                    placeholder: t("home.filters.fileExclusionPlaceholder"),
                     clear_aria: "clear exclude",
                     set: filters.file_exclusion,
                     toggle_on: filters.file_exclusion_on,
@@ -3247,9 +3254,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "videoNotes",
-                    label: "メモ検索(AND)",
+                    label: t("home.filters.videoNotes"),
                     input_id: "videoNotes",
-                    placeholder: "メモを入力してEnter",
+                    placeholder: t("home.filters.videoNotesPlaceholder"),
                     clear_aria: "clear videoNotes",
                     set: filters.notes_tokens,
                     toggle_on: filters.notes_on,
@@ -3257,9 +3264,9 @@ pub fn HomeView(
                 }
                 TagFilterRow {
                     key: "transcript",
-                    label: "文字起こし検索(AND)",
+                    label: t("home.filters.transcript"),
                     input_id: "transcript",
-                    placeholder: "文字起こしを入力してEnter (空白区切りでAND)",
+                    placeholder: t("home.filters.transcriptPlaceholder"),
                     clear_aria: "clear transcript",
                     set: transcript_tokens,
                     toggle_on: true,
@@ -3268,11 +3275,11 @@ pub fn HomeView(
                 }
                 if filters.semantic_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;",
-                        span { style: "font-weight: bold; font-size: 12px;", "セマンティック検索" }
+                        span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.semantic")} }
                         input {
                             "aria-label": "semantic search",
                             r#type: "text",
-                            placeholder: "意味で検索 (例: 赤い車が走る映像)",
+                            placeholder: t("home.filters.semanticPlaceholder"),
                             value: "{semantic_text_now}",
                             oninput: {
                                 let mut text_input = filters.semantic_query;
@@ -3294,10 +3301,10 @@ pub fn HomeView(
                                 let mut similar_clear = filters.similar_target;
                                 let mut text_clear = filters.semantic_query;
                                 rsx! {
-                                    span { class: "meta", "似ている動画: {label}" }
+                                    span { class: "meta", {t_args("home.filters.similarTo", &[("label", &label)])} }
                                     button {
                                         class: "btn",
-                                        title: "類似モードを解除",
+                                        title: t("home.filters.clearSimilar"),
                                         onclick: move |_| {
                                             similar_clear.set(None);
                                             text_clear.set(String::new());
@@ -3311,15 +3318,15 @@ pub fn HomeView(
                                 .as_ref()
                                 .is_none_or(|(text, _)| text != &semantic_text_now)
                         {
-                            span { class: "meta", "埋め込み中…" }
+                            span { class: "meta", {t("home.filters.embedding")} }
                         }
                     }
                 }
                 TagFilterRow {
                     key: "extendedProperties",
-                    label: "拡張プロパティ (AND)",
+                    label: t("home.filters.extendedProperties"),
                     input_id: "extendedProperties",
-                    placeholder: "key=value を入力してEnter",
+                    placeholder: t("home.filters.extendedPropertiesPlaceholder"),
                     clear_aria: "clear extendedProperties",
                     set: extended_property_tokens,
                     toggle_on: true,
@@ -3327,12 +3334,12 @@ pub fn HomeView(
                 }
                 div { style: "display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 6px 0;",
                     for (toggle_key, toggle_label, toggle_checked) in [
-                        ("showOnlyFavorites", "お気に入りのみ", filters.favorites_only_on),
-                        ("showOnlyPlaylist", "再生リストのみ", filters.playlist_only_on),
-                        ("hideOffline", "オフラインを非表示", filters.hide_offline_on),
-                        ("duplicateLength", "重複(長さ)", filters.dup_length_on),
-                        ("duplicateSize", "重複(サイズ)", filters.dup_size_on),
-                        ("duplicateHash", "重複(ハッシュ)", filters.dup_hash_on),
+                        ("showOnlyFavorites", t("home.filters.favoritesOnly"), filters.favorites_only_on),
+                        ("showOnlyPlaylist", t("home.filters.playlistOnly"), filters.playlist_only_on),
+                        ("hideOffline", t("home.filters.hideOffline"), filters.hide_offline_on),
+                        ("duplicateLength", t("home.filters.duplicateLength"), filters.dup_length_on),
+                        ("duplicateSize", t("home.filters.duplicateSize"), filters.dup_size_on),
+                        ("duplicateHash", t("home.filters.duplicateHash"), filters.dup_hash_on),
                     ] {
                         {
                             let next_value = !toggle_checked;
@@ -3416,7 +3423,7 @@ pub fn HomeView(
                                     home_path_click.set(String::new());
                                     home_first_click.set(0);
                                 },
-                                "ホーム"
+                                {t("home.breadcrumb.root")}
                             }
                             for (crumb_label, crumb_prefix) in breadcrumb_now {
                                 {
@@ -3443,11 +3450,11 @@ pub fn HomeView(
                 if show_sidebar {
                     div { class: "sidebar",
                         div { style: "display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;",
-                            span { style: "font-weight: bold;", "人物" }
+                            span { style: "font-weight: bold;", {t("home.sidebar.persons")} }
                             button {
                                 onclick: move |_| on_view_persons.call(()),
                                 class: "btn btn-ghost",
-                                "すべて表示"
+                                {t("home.sidebar.viewAll")}
                             }
                         }
                         for person in sidebar_persons {
@@ -3474,7 +3481,7 @@ pub fn HomeView(
                                 rsx! {
                                     div {
                                         key: "{person.person_id}",
-                                        title: "この人物が映るビデオだけを表示",
+                                        title: t("home.sidebar.personTitle"),
                                         onclick: move |_| {
                                             if filter_now == row_id {
                                                 person_filter.set(String::new());
@@ -3487,7 +3494,7 @@ pub fn HomeView(
                                         // filter as the pointer click.
                                         tabindex: "0",
                                         role: "button",
-                                        "aria-label": "人物フィルター: {row_name_key}",
+                                        "aria-label": t_args("home.sidebar.personFilterAria", &[("name", &row_name_key)]),
                                         onkeydown: move |e: KeyboardEvent| {
                                             let activate = matches!(e.key(), Key::Enter)
                                                 || matches!(&e.key(), Key::Character(text) if text == " ");
@@ -3530,7 +3537,7 @@ pub fn HomeView(
                                     }
                                 },
                                 class: "btn btn-ghost", style: "margin-top: 8px;",
-                                "人物フィルターをクリア"
+                                {t("home.personFilterClear")}
                             }
                         }
                     }
@@ -4280,8 +4287,8 @@ pub fn HomeView(
                                                         div { style: "display: flex; align-items: baseline; gap: 8px; overflow: hidden; white-space: nowrap; font-size: var(--fs-sm);",
                                                             span { class: "meta-mono", style: "flex: none;", "{files_resolution}" }
                                                             button {
-                                                                title: if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                                "aria-label": if files_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
+                                                                title: if files_favorite { t("home.heart.remove") } else { t("home.heart.add") },
+                                                                "aria-label": if files_favorite { t("home.heart.remove") } else { t("home.heart.add") },
                                                                 class: if files_favorite { "icon-btn heart is-on" } else { "icon-btn heart" },
                                                                 style: "flex: none;",
                                                                 onclick: move |e: MouseEvent| {
@@ -4333,8 +4340,8 @@ pub fn HomeView(
                                                         // the shell, same deviation
                                                         // as Files).
                                                         button {
-                                                            title: if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
-                                                            "aria-label": if full_favorite { "お気に入りを取り消す" } else { "お気に入りに追加" },
+                                                            title: if full_favorite { t("home.heart.remove") } else { t("home.heart.add") },
+                                                            "aria-label": if full_favorite { t("home.heart.remove") } else { t("home.heart.add") },
                                                             class: if full_favorite { "icon-btn heart is-on" } else { "icon-btn heart" },
                                                             style: "position: absolute; top: 4px; left: 4px; z-index: 1;",
                                                             onclick: move |e: MouseEvent| {
@@ -4454,7 +4461,7 @@ pub fn HomeView(
                                                     ViewMode::Details | ViewMode::Details2 => {
                                                         let row_path_text = full_path_for(&hub_object, &item)
                                                             .map(|path| path.display().to_string())
-                                                            .unwrap_or_else(|| "(inputDirs にソースが見つかりません)".to_string());
+                                                            .unwrap_or_else(|| t("home.inputSourceMissing"));
                                                         let row_chips = display_tags(
                                                             &item.tags,
                                                             &item.clean_name,
@@ -4596,7 +4603,7 @@ pub fn HomeView(
                 }
                 div {
                     class: "details-pane",
-                    h3 { style: "margin-top: 0;", "詳細" }
+                    h3 { style: "margin-top: 0;", {t("home.details.title")} }
                     match selected.as_ref() {
                         Some(item) => rsx! {
                             MetaEditor {
@@ -4663,13 +4670,13 @@ pub fn HomeView(
                             }
                             if let Some(result) = selected_transcript.clone() {
                                 div { class: "section",
-                                    h3 { style: "margin-top: 0;", "文字起こし" }
+                                    h3 { style: "margin-top: 0;", {t("home.transcript.title")} }
                                     match result {
                                         Ok(Some(transcript)) if transcript.segments.is_empty() => rsx! {
-                                            p { class: "meta", "文字起こしは空です。" }
+                                            p { class: "meta", {t("home.transcript.empty")} }
                                         },
                                         Ok(Some(transcript)) => rsx! {
-                                            p { class: "meta", "言語: {transcript.language} · モデル: {transcript.model}" }
+                                            p { class: "meta", {t_args("home.transcript.meta", &[("language", &transcript.language), ("model", &transcript.model)])} }
                                             div { style: "display: flex; flex-direction: column; gap: 4px;",
                                                 for (segment_index, segment) in transcript.segments.iter().enumerate() {
                                                     {
@@ -4682,7 +4689,7 @@ pub fn HomeView(
                                                                 button {
                                                                     class: "btn",
                                                                     style: "flex: none;",
-                                                                    title: "この位置から再生",
+                                                                    title: t("home.transcript.playFromHere"),
                                                                     onclick: move |_| on_open_at.call((item_index, start)),
                                                                     "{format_duration(segment.start)}"
                                                                 }
@@ -4694,17 +4701,17 @@ pub fn HomeView(
                                             }
                                         },
                                         Ok(None) => rsx! {
-                                            p { class: "meta", "文字起こしはまだありません。ツールバーの「文字起こし」から作成できます。" }
+                                            p { class: "meta", {t("home.transcript.none")} }
                                         },
                                         Err(error) => rsx! {
-                                            p { class: "text-danger", "文字起こしを読み込めません: {error}" }
+                                            p { class: "text-danger", {t_args("home.transcript.loadFailed", &[("error", &error)])} }
                                         },
                                     }
                                 }
                             }
                         },
                         None => rsx! {
-                            p { class: "meta", "アイテムをクリックすると詳細がここに表示されます" }
+                            p { class: "meta", {t("home.details.noSelection")} }
                         },
                     }
                     if picker_now.is_some() {
@@ -4768,7 +4775,7 @@ pub fn HomeView(
                                                 });
                                                 reset_close.set(None);
                                             },
-                                            "色をリセット"
+                                            {t("home.chip.resetColor")}
                                         }
                                     }
                                 }
@@ -4811,7 +4818,7 @@ pub fn HomeView(
                                     },
                                     div {
                                         class: "context-menu-header",
-                                        "{context_count}件を対象"
+                                        {t_args("home.menu.targetCount", &[("count", &context_count.to_string())])}
                                     }
                                     if let Some(item) = context_item {
                                         {
@@ -4881,7 +4888,7 @@ pub fn HomeView(
                                                         // viewer inside the App.
                                                         play_open.call((menu_index, None));
                                                     },
-                                                    "再生"
+                                                    {t("common.play")}
                                                 }
                                                 button {
                                                     class: "context-menu-item",
@@ -4890,7 +4897,7 @@ pub fn HomeView(
                                                         full_hash.set(Some(full_hash_value.clone()));
                                                         full_mode.set(ViewMode::Full);
                                                     },
-                                                    "フルビューで開く"
+                                                    {t("home.menu.openFull")}
                                                 }
                                                 button {
                                                     class: "context-menu-item",
@@ -4899,7 +4906,7 @@ pub fn HomeView(
                                                         details_hash.set(Some(details_hash_value.clone()));
                                                         details_mode.set(ViewMode::Details);
                                                     },
-                                                    "詳細を開く"
+                                                    {t("home.menu.openDetails")}
                                                 }
                                                 if semantic_on_menu {
                                                     button {
@@ -4917,12 +4924,11 @@ pub fn HomeView(
                                                                 sort_similarity.set(SortMode::Similarity);
                                                             } else {
                                                                 similar_status.set(
-                                                                    "この動画の埋め込みがありません。先に「セマンティック」でインデックスを作成してください。"
-                                                                        .to_string(),
+                                                                    t("home.menu.noEmbedding"),
                                                                 );
                                                             }
                                                         },
-                                                        "似ている動画を探す"
+                                                        {t("home.menu.findSimilar")}
                                                     }
                                                 }
                                                 div { class: "context-menu-sep" }
@@ -4943,7 +4949,7 @@ pub fn HomeView(
                                                     if menu_all_favorite {
                                                         span { "✓" }
                                                     }
-                                                    "お気に入り切替"
+                                                    {t("home.menu.toggleFavorite")}
                                                 }
                                                 div { class: "context-menu-stars",
                                                     for (button_value, threshold) in [(1.5, 1.0), (2.5, 2.0), (3.5, 3.0), (4.5, 4.0), (5.5, 5.0)] {
@@ -4959,7 +4965,7 @@ pub fn HomeView(
                                                                 button {
                                                                     key: "menu-star-{click_value}",
                                                                     title: "{click_value}",
-                                                                    "aria-label": "スター {click_value}",
+                                                                    "aria-label": t_args("home.meta.starAria", &[("value", &click_value.to_string())]),
                                                                     class: "{star_class}",
                                                                     // Same click rule as the details
                                                                     // pane's stars for a single item
@@ -5005,9 +5011,9 @@ pub fn HomeView(
                                                                 TagState::Unchecked => "chip-tag",
                                                             };
                                                             let chip_title = match state {
-                                                                TagState::Checked => "クリック: 選択中から削除",
-                                                                TagState::Mixed => "クリック: 選択中すべてに追加",
-                                                                TagState::Unchecked => "クリック: 選択中すべてに追加",
+                                                                TagState::Checked => t("home.menu.tagRemove"),
+                                                                TagState::Mixed => t("home.menu.tagAdd"),
+                                                                TagState::Unchecked => t("home.menu.tagAdd"),
                                                             };
                                                             let chip_all_indices = selection_indices.clone();
                                                             let chip_tag_indices = selection_tag_indices.clone();
@@ -5053,7 +5059,7 @@ pub fn HomeView(
                                                             input {
                                                                 r#type: "text",
                                                                 class: "field",
-                                                                placeholder: "タグを追加",
+                                                                placeholder: t("home.meta.addTagPlaceholder"),
                                                                 value: "{menu_tag_value}",
                                                                 oninput: move |e: FormEvent| {
                                                                     menu_tag_draft_signal.set(e.value());
@@ -5082,7 +5088,7 @@ pub fn HomeView(
                                                 // Stays open like the tag section
                                                 // so repeated adds stay in place.
                                                 div { class: "context-menu-sep" }
-                                                div { class: "context-menu-header", "プレイリストに追加…" }
+                                                div { class: "context-menu-header", {t("home.menu.addToPlaylist")} }
                                                 for playlist in menu_playlists_now.playlists.iter().cloned() {
                                                     {
                                                         let row_all_in = !menu_playlist_items.is_empty()
@@ -5159,7 +5165,7 @@ pub fn HomeView(
                                                                 );
                                                                 copy_playlist_thumbnails(&new_targets, new_asset.as_deref());
                                                             },
-                                                            "＋ 新規作成"
+                                                            {t("home.menu.newPlaylist")}
                                                         }
                                                     }
                                                 }
@@ -5185,7 +5191,7 @@ pub fn HomeView(
                                                             focus_pane_rename(menu_index).await;
                                                         });
                                                     },
-                                                    "名前を変更…"
+                                                    {t("home.menu.rename")}
                                                 }
                                                 div { class: "context-menu-sep" }
                                                 button {
@@ -5197,7 +5203,7 @@ pub fn HomeView(
                                                             reveal_in_file_manager(&path);
                                                         }
                                                     },
-                                                    "エクスプローラーで表示"
+                                                    {t("home.menu.reveal")}
                                                 }
                                                 div { class: "context-menu-sep" }
                                                 button {
@@ -5211,7 +5217,7 @@ pub fn HomeView(
                                                             delete_targets.clone(),
                                                         ));
                                                     },
-                                                    "削除"
+                                                    {t("common.delete")}
                                                 }
                                             }
                                         }
@@ -5229,8 +5235,9 @@ pub fn HomeView(
                         {
                             let delete_count = delete_targets.len();
                             let hidden_note = if delete_hidden > 0 {
-                                format!(
-                                    "（うち{delete_hidden}件は現在のフィルターで非表示）"
+                                t_args(
+                                    "home.delete.hiddenNote",
+                                    &[("count", &delete_hidden.to_string())],
                                 )
                             } else {
                                 String::new()
@@ -5254,7 +5261,7 @@ pub fn HomeView(
                                         class: "popover",
                                         role: "dialog",
                                         "aria-modal": "true",
-                                        "aria-label": "動画を削除",
+                                        "aria-label": t("home.delete.title"),
                                         tabindex: "0",
                                         autofocus: true,
                                         style: "width: min(420px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
@@ -5265,8 +5272,8 @@ pub fn HomeView(
                                                 esc_close.set(None);
                                             }
                                         },
-                                        h2 { style: "margin-top: 0;", "動画を削除" }
-                                        p { "{delete_count}件の動画をゴミ箱へ移動しますか？{hidden_note}" }
+                                        h2 { style: "margin-top: 0;", {t("home.delete.title")} }
+                                        p { {t_args("home.delete.confirm", &[("count", &delete_count.to_string()), ("note", &hidden_note)])} }
                                         if delete_count == 1 && !single_name.is_empty() {
                                             p { class: "meta", "{single_name}" }
                                         }
@@ -5275,7 +5282,7 @@ pub fn HomeView(
                                             button {
                                                 class: "btn",
                                                 onclick: move |_| cancel_button.set(None),
-                                                "キャンセル"
+                                                {t("common.cancel")}
                                             }
                                             button {
                                                 class: "btn btn-danger",
@@ -5312,9 +5319,9 @@ pub fn HomeView(
                                                             let Some(base_path) =
                                                                 source_root_for(hub, grid_item)
                                                             else {
-                                                                failed.push(format!(
-                                                                    "{}: ソースフォルダが見つかりません",
-                                                                    grid_item.file_name
+                                                                failed.push(t_args(
+                                                                    "home.delete.sourceMissing",
+                                                                    &[("name", &grid_item.file_name)],
                                                                 ));
                                                                 continue;
                                                             };
@@ -5346,9 +5353,9 @@ pub fn HomeView(
                                                             // the trash did not happen (core
                                                             // swallowed the error).
                                                             if target.exists() {
-                                                                failed.push(format!(
-                                                                    "ファイルがゴミ箱へ移動されていません。詳細: {}",
-                                                                    target.display()
+                                                                failed.push(t_args(
+                                                                    "home.delete.notTrashed",
+                                                                    &[("path", &target.display().to_string())],
                                                                 ));
                                                             } else {
                                                                 deleted_indices.push(index);
@@ -5357,13 +5364,16 @@ pub fn HomeView(
                                                     }
                                                     if !failed.is_empty() {
                                                         let more = if failed.len() > 1 {
-                                                            format!("（ほか{}件）", failed.len() - 1)
+                                                            t_args(
+                                                                "home.delete.more",
+                                                                &[("count", &(failed.len() - 1).to_string())],
+                                                            )
                                                         } else {
                                                             String::new()
                                                         };
-                                                        confirm_status.set(format!(
-                                                            "削除できませんでした: {}{more}",
-                                                            failed[0]
+                                                        confirm_status.set(t_args(
+                                                            "home.delete.failed",
+                                                            &[("error", &failed[0]), ("more", &more)],
                                                         ));
                                                     }
                                                     // Keep the failed items
@@ -5381,7 +5391,7 @@ pub fn HomeView(
                                                     confirm_menu.set(None);
                                                     confirm_close.set(None);
                                                 },
-                                                "削除"
+                                                {t("common.delete")}
                                             }
                                         }
                                     }
@@ -5397,13 +5407,13 @@ pub fn HomeView(
                     div {
                         class: "tag-tray",
                         style: "margin-top: 8px; padding: 6px 8px; border-top: 1px solid var(--border); display: flex; gap: 6px; align-items: center; flex-wrap: wrap;",
-                        span { style: "font-weight: bold; font-size: 12px;", "タグトレイ" }
+                        span { style: "font-weight: bold; font-size: 12px;", {t("home.tray.title")} }
                         if selected_chips.is_empty()
                             && union_now.is_empty()
                             && intersection_now.is_empty()
                             && exclusion_now.is_empty()
                         {
-                            span { class: "meta", "選択中のアイテムのタグがここに表示されます" }
+                            span { class: "meta", {t("home.tray.empty")} }
                         }
                         for chip in selected_chips.iter() {
                             span {
@@ -5420,7 +5430,7 @@ pub fn HomeView(
                             span { key: "tray-and-{token}", class: "filter-chip", "AND: {token}" }
                         }
                         for token in exclusion_now {
-                            span { key: "tray-not-{token}", class: "filter-chip", "除外: {token}" }
+                            span { key: "tray-not-{token}", class: "filter-chip", {t_args("home.tray.exclusion", &[("token", &token)])} }
                         }
                     }
                 }

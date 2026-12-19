@@ -27,6 +27,7 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::home::GridItem;
+use crate::i18n::t;
 use crate::protocol::media_url;
 
 /// Wrap-around step within `count` photos (count == 0 ⇒ 0). An
@@ -190,7 +191,7 @@ pub fn PhotoViewer(
                                 zoom_prev.set(false);
                             }
                         },
-                        "← 前の写真"
+                        {t("photo.previous")}
                     }
                     button {
                         class: "btn btn-ghost",
@@ -210,7 +211,7 @@ pub fn PhotoViewer(
                                 zoom_next.set(false);
                             }
                         },
-                        "次の写真 →"
+                        {t("photo.next")}
                     }
                     span { "{file_name}" }
                     span { "{dimensions}" }
@@ -241,7 +242,7 @@ pub fn PhotoViewer(
                                 }
                             }
                         },
-                        "既定のアプリで開く"
+                        {t("photo.openExternal")}
                     }
                     button {
                         class: "btn btn-ghost",
@@ -250,7 +251,7 @@ pub fn PhotoViewer(
                             e.stop_propagation();
                             panel_close.set(None);
                         },
-                        "閉じる"
+                        {t("photo.close")}
                     }
                 }
                 div {
@@ -270,7 +271,7 @@ pub fn PhotoViewer(
                         // otherwise; Enter/Space toggle the same state.
                         tabindex: "0",
                         role: "button",
-                        "aria-label": "ズームを切り替える",
+                        "aria-label": t("photo.zoomToggle"),
                         onkeydown: move |e: KeyboardEvent| {
                             let activate = matches!(e.key(), Key::Enter)
                                 || matches!(&e.key(), Key::Character(text) if text == " ");

@@ -8,6 +8,15 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::i18n::t_args;
+
+fn save_error(label: &str, error: impl std::fmt::Display) -> String {
+    t_args(
+        "jsonStore.saveFailed",
+        &[("label", label), ("error", &error.to_string())],
+    )
+}
+
 /// Append `suffix` to the full file name (`bins.json` + `.bak` ->
 /// `bins.json.bak`), unlike `with_extension` which would drop the
 /// existing extension.
@@ -25,26 +34,26 @@ pub(crate) fn save_json_store<T: Serialize>(
     label: &str,
 ) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(data)
-        .map_err(|error| format!("{label} を保存できませんでした: {error}"))?;
+        .map_err(|error| save_error(label, error))?;
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
     fs::create_dir_all(parent)
-        .map_err(|error| format!("{label} を保存できませんでした: {error}"))?;
+        .map_err(|error| save_error(label, error))?;
 
     let temp = with_suffix(path, ".tmp");
     let backup = with_suffix(path, ".bak");
-    fs::write(&temp, &bytes).map_err(|error| format!("{label} を保存できませんでした: {error}"))?;
+    fs::write(&temp, &bytes).map_err(|error| save_error(label, error))?;
     if path.exists() {
         if let Err(error) = fs::copy(path, &backup) {
             let _ = fs::remove_file(&temp);
-            return Err(format!("{label} を保存できませんでした: {error}"));
+            return Err(save_error(label, error));
         }
     }
     if let Err(error) = fs::rename(&temp, path) {
         let _ = fs::remove_file(&temp);
-        return Err(format!("{label} を保存できませんでした: {error}"));
+        return Err(save_error(label, error));
     }
     Ok(())
 }

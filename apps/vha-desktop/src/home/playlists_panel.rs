@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::i18n::{t, t_args};
 use crate::playlists::{
     Playlist, PlaylistItem, PlaylistsFile, copy_thumbnail, move_item, remove_item, save_playlists,
     sorted_indices, unique_name,
@@ -16,7 +17,7 @@ use super::{GridItem, clamped_menu_origin, full_path_for};
 
 /// Confirmation copy for deleting a playlist: the media files are kept.
 fn playlist_delete_confirm(name: &str) -> String {
-    format!("プレイリスト『{name}』を削除しますか？（動画ファイルは削除されません）")
+    t_args("home.playlists.deleteConfirm", &[("name", name)])
 }
 
 /// Index of `path` among `items`, compared case-insensitively like the
@@ -234,7 +235,7 @@ pub(super) fn persist_playlists(
 ) {
     playlists.set(file.clone());
     if load_failed {
-        error_note.set("playlists.json を読み込めなかったため保存できません".to_string());
+        error_note.set(t("home.playlists.loadFailed"));
         return;
     }
     let result = match crate::app::playlists_config_path() {
@@ -330,7 +331,7 @@ pub(super) fn PlaylistPanel(
     let note_display = if !note_now.is_empty() {
         note_now
     } else if load_failed_now {
-        "playlists.json を読み込めなかったため保存できません".to_string()
+        t("home.playlists.loadFailed")
     } else {
         String::new()
     };
@@ -338,7 +339,7 @@ pub(super) fn PlaylistPanel(
     rsx! {
         button {
             class: "btn",
-            "aria-label": "プレイリスト",
+            "aria-label": t("home.playlists.title"),
             onclick: move |e: MouseEvent| {
                 let open = *playlist_panel_open.read();
                 if open {
@@ -360,7 +361,7 @@ pub(super) fn PlaylistPanel(
                     playlist_panel_open.set(true);
                 });
             },
-            "プレイリスト"
+            {t("home.playlists.title")}
         }
         if open_now {
             {
@@ -412,9 +413,9 @@ pub(super) fn PlaylistPanel(
                                 hub: hub.clone(),
                             }
                         } else {
-                            div { class: "playlist-header", "プレイリスト" }
+                            div { class: "playlist-header", {t("home.playlists.title")} }
                             if file.playlists.is_empty() {
-                                p { class: "playlist-empty", "まだプレイリストがありません" }
+                                p { class: "playlist-empty", {t("home.playlists.empty")} }
                             }
                             for index in order {
                                 {
@@ -437,7 +438,7 @@ pub(super) fn PlaylistPanel(
                             div { class: "playlist-create",
                                 button {
                                     class: "btn",
-                                    "aria-label": "新しいプレイリスト",
+                                    "aria-label": t("home.playlists.newAria"),
                                     onclick: move |_| {
                                         apply_playlist_change(
                                             |file| {
@@ -462,7 +463,7 @@ pub(super) fn PlaylistPanel(
                                             create_note,
                                         );
                                     },
-                                    "＋ 新しいプレイリスト"
+                                    {t("home.playlists.new")}
                                 }
                             }
                         }
@@ -529,8 +530,8 @@ fn PlaylistRow(
             onclick: move |_| open_row.set(Some(open_row_id.clone())),
             button {
                 class: "btn btn-icon playlist-pin",
-                title: if pinned { "ピン留めを解除" } else { "ピン留め" },
-                "aria-label": if pinned { "ピン留めを解除" } else { "ピン留め" },
+                title: if pinned { t("common.unpin") } else { t("common.pin") },
+                "aria-label": if pinned { t("common.unpin") } else { t("common.pin") },
                 onclick: move |e: MouseEvent| {
                     e.stop_propagation();
                     apply_playlist_change(
@@ -552,7 +553,7 @@ fn PlaylistRow(
                 input {
                     class: "field",
                     style: "flex: 1; min-width: 0;",
-                    "aria-label": "プレイリスト名",
+                    "aria-label": t("home.playlists.nameAria"),
                     value: "{draft_now}",
                     autofocus: true,
                     onclick: move |e: MouseEvent| e.stop_propagation(),
@@ -581,8 +582,8 @@ fn PlaylistRow(
                 }
                 button {
                     class: "btn btn-icon",
-                    title: "決定",
-                    "aria-label": "決定",
+                    title: t("common.confirm"),
+                    "aria-label": t("common.confirm"),
                     onclick: move |e: MouseEvent| {
                         e.stop_propagation();
                         let wanted = draft.read().clone();
@@ -599,11 +600,11 @@ fn PlaylistRow(
                 }
             } else {
                 span { class: "playlist-name", "{name}" }
-                span { class: "meta", "{item_count}本" }
+                span { class: "meta", {t_args("home.playlists.itemCount", &[("count", &item_count.to_string())])} }
                 button {
                     class: "btn btn-icon",
-                    title: "名前を変更",
-                    "aria-label": "名前を変更",
+                    title: t("common.rename"),
+                    "aria-label": t("common.rename"),
                     onclick: move |e: MouseEvent| {
                         e.stop_propagation();
                         draft.set(name_for_open.clone());
@@ -613,8 +614,8 @@ fn PlaylistRow(
                 }
                 button {
                     class: "btn btn-icon btn-danger",
-                    title: "削除",
-                    "aria-label": "削除",
+                    title: t("common.delete"),
+                    "aria-label": t("common.delete"),
                     onclick: move |e: MouseEvent| {
                         e.stop_propagation();
                         open_confirm.set(true);
@@ -631,7 +632,7 @@ fn PlaylistRow(
                     class: "popover",
                     role: "dialog",
                     "aria-modal": "true",
-                    "aria-label": "プレイリストを削除",
+                    "aria-label": t("home.playlists.deleteTitle"),
                     tabindex: "0",
                     autofocus: true,
                     style: "width: min(460px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
@@ -642,14 +643,14 @@ fn PlaylistRow(
                             esc_confirm.set(false);
                         }
                     },
-                    h2 { style: "margin-top: 0;", "プレイリストを削除" }
+                    h2 { style: "margin-top: 0;", {t("home.playlists.deleteTitle")} }
                     p { "{confirm_text}" }
                     div {
                         style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
                         button {
                             class: "btn",
                             onclick: move |_| cancel_button.set(false),
-                            "キャンセル"
+                            {t("common.cancel")}
                         }
                         button {
                             class: "btn btn-danger",
@@ -662,7 +663,7 @@ fn PlaylistRow(
                                 );
                                 close_confirm.set(false);
                             },
-                            "削除"
+                            {t("common.delete")}
                         }
                     }
                 }
@@ -718,26 +719,26 @@ fn PlaylistDetail(
     let export_items = items.clone();
     let export_hub = hub;
     let export_formats = [
-        (PlaylistExportFormat::Edl, "EDL", "EDL を書き出し"),
-        (PlaylistExportFormat::Xml, "XML", "Final Cut XML を書き出し"),
-        (PlaylistExportFormat::Csv, "CSV", "CSV を書き出し"),
-        (PlaylistExportFormat::Mpv, "MPV", "MPV EDL を書き出し"),
+        (PlaylistExportFormat::Edl, "EDL", t("home.playlists.exportEdl")),
+        (PlaylistExportFormat::Xml, "XML", t("home.playlists.exportXml")),
+        (PlaylistExportFormat::Csv, "CSV", t("home.playlists.exportCsv")),
+        (PlaylistExportFormat::Mpv, "MPV", t("home.playlists.exportMpv")),
     ];
 
     rsx! {
         div { class: "playlist-detail-header",
             button {
                 class: "btn",
-                title: "一覧へ戻る",
-                "aria-label": "一覧へ戻る",
+                title: t("common.backToList"),
+                "aria-label": t("common.backToList"),
                 onclick: move |_| back.set(None),
-                "‹ 一覧へ"
+                {t("common.backToListShort")}
             }
             span { class: "playlist-detail-name", "{name}" }
             button {
                 class: "btn btn-icon",
-                title: "再生",
-                "aria-label": "再生",
+                title: t("common.play"),
+                "aria-label": t("common.play"),
                 disabled: playable == 0,
                 onclick: move |_| {
                     let Some(playlist) = play_target.clone() else { return };
@@ -776,7 +777,7 @@ fn PlaylistDetail(
             }
         }
         if playlist_now.is_none() {
-            p { class: "playlist-empty", "プレイリストが見つかりません" }
+            p { class: "playlist-empty", {t("home.playlists.notFound")} }
         }
         for (index, item) in items.into_iter().enumerate() {
             PlaylistItemRow {
@@ -881,14 +882,14 @@ fn PlaylistItemRow(
                 span { class: "playlist-item-hub meta",
                     "{hub_name}"
                     if missing {
-                        span { class: "playlist-missing", " ・見つかりません" }
+                        span { class: "playlist-missing", " " {t("common.missing")} }
                     }
                 }
             }
             button {
                 class: "btn btn-icon",
-                title: "上へ移動",
-                "aria-label": "上へ移動",
+                title: t("home.playlists.moveUp"),
+                "aria-label": t("home.playlists.moveUp"),
                 disabled: first,
                 onclick: move |e: MouseEvent| {
                     e.stop_propagation();
@@ -912,8 +913,8 @@ fn PlaylistItemRow(
             }
             button {
                 class: "btn btn-icon",
-                title: "下へ移動",
-                "aria-label": "下へ移動",
+                title: t("home.playlists.moveDown"),
+                "aria-label": t("home.playlists.moveDown"),
                 disabled: last,
                 onclick: move |e: MouseEvent| {
                     e.stop_propagation();
@@ -937,8 +938,8 @@ fn PlaylistItemRow(
             }
             button {
                 class: "btn btn-icon",
-                title: "プレイリストから外す",
-                "aria-label": "プレイリストから外す",
+                title: t("home.playlists.removeItem"),
+                "aria-label": t("home.playlists.removeItem"),
                 onclick: move |e: MouseEvent| {
                     e.stop_propagation();
                     apply_playlist_change(

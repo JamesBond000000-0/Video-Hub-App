@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use vha_core::semantic::SemanticEntry;
 
+use crate::i18n::t_args;
+
 use super::GridItem;
 use super::hub_asset_folder;
 
@@ -25,12 +27,21 @@ pub(crate) struct SemanticProgress {
 /// (`セマンティック検索 2/5: abc123.jpg`).
 pub(crate) fn semantic_progress_text(progress: &SemanticProgress) -> String {
     let current = (progress.done + 1).min(progress.total.max(1));
+    let current = current.to_string();
+    let total = progress.total.to_string();
     if progress.file_name.is_empty() {
-        format!("セマンティック検索 {current}/{}", progress.total)
+        t_args(
+            "home.semantic.progress",
+            &[("current", &current), ("total", &total)],
+        )
     } else {
-        format!(
-            "セマンティック検索 {current}/{}: {}",
-            progress.total, progress.file_name
+        t_args(
+            "home.semantic.progressFile",
+            &[
+                ("current", &current),
+                ("total", &total),
+                ("file", &progress.file_name),
+            ],
         )
     }
 }

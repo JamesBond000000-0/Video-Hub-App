@@ -4,7 +4,7 @@
 //! On-disk formats (faces/index.json v1, embeddings.bin) are unchanged.
 
 use std::{
-  collections::{BTreeSet, HashSet},
+  collections::{BTreeSet, HashMap, HashSet},
   fs,
   path::{Path, PathBuf},
 };
@@ -515,6 +515,41 @@ impl FaceStore {
     Ok(out)
   }
 
+  /// Read several embeddings with one file open (batch matching reads a
+  /// whole reference set per run). Duplicate and negative indices are
+  /// skipped; a missing/truncated file is an error like `read_embedding`.
+  pub fn read_embeddings(&self, indices: &[i64]) -> Result<HashMap<i64, Vec<f32>>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut out = HashMap::new();
+    if indices.is_empty() {
+      return Ok(out);
+    }
+    let path = self.faces_dir.join("embeddings.bin");
+    let mut file =
+      fs::File::open(&path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    for &embedding_idx in indices {
+      if embedding_idx < 0 || out.contains_key(&embedding_idx) {
+        continue;
+      }
+      let offset = (embedding_idx as u64)
+        .checked_mul(EMBEDDING_BYTES as u64)
+        .ok_or_else(|| format!("Embedding index {embedding_idx} is out of range"))?;
+      file
+        .seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("Cannot seek in {}: {e}", path.display()))?;
+      let mut buffer = vec![0u8; EMBEDDING_BYTES];
+      file
+        .read_exact(&mut buffer)
+        .map_err(|e| format!("Cannot read embedding {embedding_idx} from {}: {e}", path.display()))?;
+      let mut vector = vec![0.0f32; EMBEDDING_DIM];
+      for i in 0..EMBEDDING_DIM {
+        vector[i] = f32::from_le_bytes(buffer[i * 4..i * 4 + 4].try_into().expect("4 bytes"));
+      }
+      out.insert(embedding_idx, vector);
+    }
+    Ok(out)
+  }
+
   pub fn payload(&self) -> Value {
     let has_videos = self
       .index
@@ -522,6 +557,20 @@ impl FaceStore {
       .and_then(Value::as_object)
       .map(|videos| !videos.is_empty())
       .unwrap_or(false);
+    // "Looks like" chips for unassigned groups. A mismatched index is
+    // presented as empty everywhere, and an unreadable embeddings.bin
+    // simply yields no chips (the payload must never fail).
+    let looks_like = if self.model_mismatch {
+      Map::new()
+    } else {
+      let indices = crate::face_batch::matching_embedding_indices(&self.index);
+      let embeddings = self.read_embeddings(&indices).unwrap_or_default();
+      crate::face_batch::looks_like_map(
+        &self.index,
+        &embeddings,
+        crate::face_batch::MAX_LOOKS_LIKE,
+      )
+    };
     json!({
       "index": if Self::has_data(&self.faces_dir) || has_videos {
         slim_index(&self.index)
@@ -530,6 +579,7 @@ impl FaceStore {
       },
       "modelMismatch": self.model_mismatch,
       "stats": compute_stats(if self.model_mismatch { None } else { Some(&self.index) }),
+      "looksLike": Value::Object(looks_like),
     })
   }
 
@@ -768,6 +818,54 @@ impl FaceStore {
     let threshold = self.stored_threshold();
     self.recluster(threshold)?;
     Ok(true)
+  }
+
+  /// Batch "learn from cast": pin a representative wherever a person has
+  /// none usable, then report (readable references, repaired persons).
+  /// Matching derives its references from the index, so the pins are the
+  /// only persistent state this step produces.
+  pub fn learn_cast_references(&mut self) -> Result<(usize, usize), String> {
+    self.assert_writable()?;
+    let repaired = crate::face_batch::repair_missing_representatives(&mut self.index);
+    if repaired > 0 {
+      self.save_index()?;
+    }
+    let indices = crate::face_batch::person_reference_indices(&self.index);
+    let embeddings = self.read_embeddings(&indices)?;
+    let learned = crate::face_batch::person_references(&self.index, &embeddings).len();
+    Ok((learned, repaired))
+  }
+
+  /// Batch "detect and add": pin the planned group assignments, then
+  /// re-cluster once so the new owners materialize.
+  pub fn assign_groups(&mut self, assignments: &[(String, String)]) -> Result<usize, String> {
+    self.assert_writable()?;
+    if assignments.is_empty() {
+      return Ok(0);
+    }
+    // One pin operation per target person instead of one per group.
+    let mut by_target: Vec<(String, Vec<String>)> = Vec::new();
+    for (key, target) in assignments {
+      match by_target.iter_mut().find(|(person, _)| person == target) {
+        Some((_, keys)) => {
+          if !keys.contains(key) {
+            keys.push(key.clone());
+          }
+        }
+        None => by_target.push((target.clone(), vec![key.clone()])),
+      }
+    }
+    let mut applied = 0usize;
+    for (target, keys) in by_target {
+      if crate::face_cluster::move_groups_in_index(&mut self.index, &keys, Some(&target)) {
+        applied += keys.len();
+      }
+    }
+    if applied > 0 {
+      let threshold = self.stored_threshold();
+      self.recluster(threshold)?;
+    }
+    Ok(applied)
   }
 
   /// Mark a face as a false detection (or restore it). The face is
@@ -1072,6 +1170,7 @@ pub fn empty_index_payload() -> Value {
     "index": Value::Null,
     "modelMismatch": false,
     "stats": compute_stats(None),
+    "looksLike": {},
     "personsByVideo": {}
   })
 }
@@ -1349,6 +1448,130 @@ mod tests {
     assert_eq!(merged["modelPack"], "lvface");
     assert_eq!(merged["clusterThreshold"], 0.5);
     assert_eq!(merged["provider"], "auto");
+  }
+
+  fn embedding_512(overrides: &[(usize, f32)]) -> Vec<f32> {
+    let mut vector = vec![0.0f32; EMBEDDING_DIM];
+    for (dim, value) in overrides {
+      vector[*dim] = *value;
+    }
+    vector
+  }
+
+  /// A one-video hub where Bob owns group 0 and groups 1/2 are
+  /// unassigned: group 1 is close to Bob, group 2 orthogonal to him.
+  fn batch_index() -> Value {
+    json!({
+      "version": 1, "modelId": "buffalo_l-r50", "clusterThreshold": 0.5,
+      "videos": {
+        "vidA": { "status": "done", "scannedAt": 1, "frameCount": 10, "faces": [
+          { "faceId": "a-0", "groupId": 0, "personId": "p000001",
+            "embeddingIdx": 0, "quality": 0.9, "representative": true },
+          { "faceId": "a-1", "groupId": 1,
+            "embeddingIdx": 1, "quality": 0.8, "representative": true },
+          { "faceId": "a-2", "groupId": 2,
+            "embeddingIdx": 2, "quality": 0.7, "representative": true }
+        ]}
+      },
+      "persons": [
+        { "personId": "p000001", "name": "Bob", "representativeFaceId": "a-0",
+          "videoHashes": ["vidA"], "faceCount": 1, "hidden": false }
+      ],
+      "nextPersonSeq": 2
+    })
+  }
+
+  fn write_batch_hub(dir: &Path) -> FaceStore {
+    let mut bin = Vec::new();
+    for vector in [
+      embedding_512(&[(0, 1.0)]),
+      embedding_512(&[(0, 0.9), (1, 0.1)]),
+      embedding_512(&[(1, 1.0)]),
+    ] {
+      for value in &vector {
+        bin.extend_from_slice(&value.to_le_bytes());
+      }
+    }
+    fs::write(dir.join("embeddings.bin"), bin).expect("embeddings");
+    fs::write(dir.join("index.json"), batch_index().to_string()).expect("index");
+    FaceStore::load(dir, "buffalo_l-r50", 0.5)
+  }
+
+  #[test]
+  fn read_embeddings_reads_a_set_in_one_pass() {
+    let dir = temp_dir("faces-read-many");
+    let store = write_batch_hub(&dir);
+    let read = store.read_embeddings(&[2, 0, 2, -1]).expect("read");
+    assert_eq!(read.len(), 2, "duplicates and negatives are skipped");
+    assert_eq!(read[&0], embedding_512(&[(0, 1.0)]));
+    assert_eq!(read[&2], embedding_512(&[(1, 1.0)]));
+    // No indices: no file access at all, even without embeddings.bin.
+    let empty_dir = temp_dir("faces-read-many-empty");
+    let empty = FaceStore::load(&empty_dir, "buffalo_l-r50", 0.5);
+    assert!(empty.read_embeddings(&[]).expect("empty").is_empty());
+    assert!(empty.read_embeddings(&[0]).is_err());
+    fs::remove_dir_all(dir).ok();
+    fs::remove_dir_all(empty_dir).ok();
+  }
+
+  #[test]
+  fn payload_looks_like_lists_similar_persons_for_unassigned_groups() {
+    let dir = temp_dir("faces-looks-like");
+    let store = write_batch_hub(&dir);
+    let payload = store.payload();
+    let candidates = payload["looksLike"]["vidA#1"]
+      .as_array()
+      .expect("group 1 looks like Bob");
+    assert_eq!(candidates[0]["personId"], "p000001");
+    // dot([0.9, 0.1], [1, 0]) = 0.9 on the raw (test) vectors.
+    assert!((candidates[0]["similarity"].as_f64().unwrap() - 0.9).abs() < 1e-6);
+    // Orthogonal group below the floor: no chip.
+    assert!(payload["looksLike"].get("vidA#2").is_none());
+    // Mismatched store reports no candidates.
+    let mismatch = FaceStore::load(&dir, "buffalo_sc-mbf", 0.5);
+    assert!(mismatch.model_mismatch);
+    assert_eq!(mismatch.payload()["looksLike"], json!({}));
+    fs::remove_dir_all(dir).ok();
+  }
+
+  #[test]
+  fn assign_groups_moves_matched_group_and_keeps_pins() {
+    let dir = temp_dir("faces-batch-assign");
+    let mut store = write_batch_hub(&dir);
+    let applied = store
+      .assign_groups(&[("vidA#1".to_string(), "p000001".to_string())])
+      .expect("assign");
+    assert_eq!(applied, 1);
+    // The group's faces now belong to Bob (re-clustered under the pin).
+    let faces = collect_person_faces(store.index(), "p000001");
+    assert!(faces.iter().any(|face| face["faceId"] == "a-1"));
+    assert_eq!(store.index()["manualGroups"]["vidA#1"], "p000001");
+    // Idempotent-ish: an unknown group is rejected, nothing applied.
+    assert_eq!(
+      store
+        .assign_groups(&[("missing#0".to_string(), "p000001".to_string())])
+        .expect("no-op"),
+      0
+    );
+    fs::remove_dir_all(dir).ok();
+  }
+
+  #[test]
+  fn learn_cast_references_repairs_and_counts() {
+    let dir = temp_dir("faces-batch-learn");
+    let mut store = write_batch_hub(&dir);
+    // Break the representative: learn must pin the best face again.
+    store.index["persons"][0]["representativeFaceId"] = json!("");
+    let (learned, repaired) = store.learn_cast_references().expect("learn");
+    assert_eq!(repaired, 1);
+    assert_eq!(learned, 1);
+    assert_eq!(store.index()["persons"][0]["representativeFaceId"], "a-0");
+    assert_eq!(store.index()["manualRepFaces"]["p000001"], "a-0");
+    // Second run: nothing left to repair, reference still readable.
+    let (learned, repaired) = store.learn_cast_references().expect("learn again");
+    assert_eq!(repaired, 0);
+    assert_eq!(learned, 1);
+    fs::remove_dir_all(dir).ok();
   }
 
   /// The Phase B op sequence, with the same synthetic hub used to

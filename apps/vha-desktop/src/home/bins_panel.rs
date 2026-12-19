@@ -10,6 +10,7 @@ use crate::bins::{
     Bin, BinsFile, can_set_parent, depth_first, new_bin_id as new_tree_bin_id, save_bins,
     subtree_ids, unique_name as tree_unique_name,
 };
+use crate::i18n::{t, t_args};
 use crate::playlists::{Playlist, PlaylistItem, contains_path};
 
 use super::playlists_panel::{
@@ -33,8 +34,13 @@ fn bin_subtree_totals(bins: &[Bin], id: &str) -> (usize, usize) {
 /// Confirmation copy for deleting a bin: names what the subtree delete
 /// takes with it, and reassures that media files stay.
 fn bin_delete_confirm(name: &str, descendants: usize, items: usize) -> String {
-    format!(
-        "Bin『{name}』を削除しますか？（子孫 Bin {descendants} 件・アイテム {items} 件も削除されます。メディアファイルは削除されません）"
+    t_args(
+        "home.bins.deleteConfirm",
+        &[
+            ("name", name),
+            ("descendants", &descendants.to_string()),
+            ("items", &items.to_string()),
+        ],
     )
 }
 
@@ -50,7 +56,7 @@ fn persist_bins(
 ) {
     bins.set(file.clone());
     if load_failed {
-        error_note.set("bins.json を読み込めなかったため保存できません".to_string());
+        error_note.set(t("home.bins.loadFailed"));
         return;
     }
     let result = match crate::app::bins_config_path() {
@@ -138,7 +144,7 @@ pub(super) fn BinsPanel(
     let note_display = if !note_now.is_empty() {
         note_now
     } else if load_failed_now {
-        "bins.json を読み込めなかったため保存できません".to_string()
+        t("home.bins.loadFailed")
     } else {
         String::new()
     };
@@ -220,7 +226,7 @@ pub(super) fn BinsPanel(
                         } else {
                             div { class: "playlist-header", "Bins" }
                             if file.bins.is_empty() {
-                                p { class: "playlist-empty", "まだ Bin がありません" }
+                                p { class: "playlist-empty", {t("home.bins.empty")} }
                             }
                             for (index, depth) in depth_first(&file.bins) {
                                 {
@@ -244,7 +250,7 @@ pub(super) fn BinsPanel(
                             div { class: "playlist-create",
                                 button {
                                     class: "btn",
-                                    "aria-label": "新しいBin",
+                                    "aria-label": t("home.bins.newAria"),
                                     onclick: move |_| {
                                         apply_bins_change(
                                             |file| {
@@ -269,7 +275,7 @@ pub(super) fn BinsPanel(
                                             error_note,
                                         );
                                     },
-                                    "＋ 新しいBin"
+                                    {t("home.bins.new")}
                                 }
                             }
                         }
@@ -354,7 +360,7 @@ fn BinTreeRow(
                 input {
                     class: "field",
                     style: "flex: 1; min-width: 0;",
-                    "aria-label": "Bin名",
+                    "aria-label": t("home.bins.nameAria"),
                     value: "{draft_now}",
                     autofocus: true,
                     oninput: move |e: FormEvent| draft.set(e.value()),
@@ -382,8 +388,8 @@ fn BinTreeRow(
                 }
                 button {
                     class: "btn btn-icon",
-                    title: "決定",
-                    "aria-label": "決定",
+                    title: t("common.confirm"),
+                    "aria-label": t("common.confirm"),
                     onclick: move |_| {
                         let wanted = draft.read().clone();
                         commit_bin_rename(
@@ -401,7 +407,7 @@ fn BinTreeRow(
                 select {
                     class: "field",
                     style: "flex: 1; min-width: 0;",
-                    "aria-label": "移動先の親Bin",
+                    "aria-label": t("home.bins.moveTargetAria"),
                     onchange: move |e: FormEvent| {
                         let value = e.value();
                         let next = if value.is_empty() { None } else { Some(value) };
@@ -421,7 +427,7 @@ fn BinTreeRow(
                         );
                         close_move.set(false);
                     },
-                    option { value: "", selected: parent_now.is_none(), "（ルート）" }
+                    option { value: "", selected: parent_now.is_none(), {t("home.bins.root")} }
                     for (candidate_id, candidate_name) in parent_options {
                         option {
                             value: "{candidate_id}",
@@ -432,8 +438,8 @@ fn BinTreeRow(
                 }
                 button {
                     class: "btn btn-icon",
-                    title: "移動をやめる",
-                    "aria-label": "移動をやめる",
+                    title: t("home.bins.cancelMove"),
+                    "aria-label": t("home.bins.cancelMove"),
                     onclick: move |_| open_move.set(false),
                     "✕"
                 }
@@ -441,15 +447,15 @@ fn BinTreeRow(
                 button {
                     class: "btn playlist-name",
                     style: "justify-content: flex-start; text-align: left;",
-                    title: "Bin を開く",
+                    title: t("home.bins.open"),
                     onclick: move |_| open_row.set(Some(open_row_id.clone())),
                     "{name}"
                 }
                 span { class: "meta", "{item_count}" }
                 button {
                     class: "btn btn-icon",
-                    title: "子Binを追加",
-                    "aria-label": "子Binを追加",
+                    title: t("home.bins.addChild"),
+                    "aria-label": t("home.bins.addChild"),
                     onclick: move |_| {
                         apply_bins_change(
                             |file| {
@@ -478,8 +484,8 @@ fn BinTreeRow(
                 }
                 button {
                     class: "btn btn-icon",
-                    title: "名前を変更",
-                    "aria-label": "名前を変更",
+                    title: t("common.rename"),
+                    "aria-label": t("common.rename"),
                     onclick: move |_| {
                         draft.set(name.clone());
                         renaming.set(true);
@@ -488,15 +494,15 @@ fn BinTreeRow(
                 }
                 button {
                     class: "btn btn-icon",
-                    title: "親Binを変更",
-                    "aria-label": "親Binを変更",
+                    title: t("home.bins.changeParent"),
+                    "aria-label": t("home.bins.changeParent"),
                     onclick: move |_| open_move.set(true),
                     "⇄"
                 }
                 button {
                     class: "btn btn-icon btn-danger",
-                    title: "削除",
-                    "aria-label": "削除",
+                    title: t("common.delete"),
+                    "aria-label": t("common.delete"),
                     onclick: move |_| open_confirm.set(true),
                     "🗑"
                 }
@@ -510,7 +516,7 @@ fn BinTreeRow(
                     class: "popover",
                     role: "dialog",
                     "aria-modal": "true",
-                    "aria-label": "Binを削除",
+                    "aria-label": t("home.bins.deleteTitle"),
                     tabindex: "0",
                     autofocus: true,
                     style: "width: min(460px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
@@ -521,14 +527,14 @@ fn BinTreeRow(
                             esc_confirm.set(false);
                         }
                     },
-                    h2 { style: "margin-top: 0;", "Binを削除" }
+                    h2 { style: "margin-top: 0;", {t("home.bins.deleteTitle")} }
                     p { "{confirm_text}" }
                     div {
                         style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
                         button {
                             class: "btn",
                             onclick: move |_| cancel_button.set(false),
-                            "キャンセル"
+                            {t("common.cancel")}
                         }
                         button {
                             class: "btn btn-danger",
@@ -553,7 +559,7 @@ fn BinTreeRow(
                                 );
                                 close_confirm.set(false);
                             },
-                            "削除"
+                            {t("common.delete")}
                         }
                     }
                 }
@@ -612,16 +618,16 @@ fn BinDetail(
         div { class: "playlist-detail-header",
             button {
                 class: "btn",
-                title: "一覧へ戻る",
-                "aria-label": "一覧へ戻る",
+                title: t("common.backToList"),
+                "aria-label": t("common.backToList"),
                 onclick: move |_| back.set(None),
-                "‹ 一覧へ"
+                {t("common.backToListShort")}
             }
             span { class: "playlist-detail-name", "{name}" }
             button {
                 class: "btn btn-icon",
-                title: "再生",
-                "aria-label": "再生",
+                title: t("common.play"),
+                "aria-label": t("common.play"),
                 disabled: playable == 0,
                 onclick: move |_| {
                     let Some(bin) = play_bin.clone() else { return };
@@ -646,7 +652,7 @@ fn BinDetail(
         button {
             class: "btn",
             style: "margin-bottom: 8px;",
-            title: "ギャラリーで選択中のアイテムをこの Bin に追加",
+            title: t("home.bins.addSelectedTitle"),
             onclick: move |_| {
                 let selected = add_selection.read().clone();
                 if selected.is_empty() {
@@ -680,13 +686,13 @@ fn BinDetail(
                     add_note,
                 );
             },
-            "選択中の動画を追加"
+            {t("home.bins.addSelected")}
         }
         if !note.is_empty() {
             p { class: "playlist-note", "{note}" }
         }
         if bin_now.is_none() {
-            p { class: "playlist-empty", "Binが見つかりません" }
+            p { class: "playlist-empty", {t("home.bins.notFound")} }
         }
         for item in bin_items {
             BinItemRow {
@@ -746,14 +752,14 @@ fn BinItemRow(
                 span { class: "playlist-item-hub meta",
                     "{hub_name}"
                     if missing {
-                        span { class: "playlist-missing", " ・見つかりません" }
+                        span { class: "playlist-missing", " " {t("common.missing")} }
                     }
                 }
             }
             button {
                 class: "btn btn-icon",
-                title: "Bin から外す",
-                "aria-label": "Bin から外す",
+                title: t("home.bins.removeItem"),
+                "aria-label": t("home.bins.removeItem"),
                 onclick: move |e: MouseEvent| {
                     e.stop_propagation();
                     apply_bins_change(
