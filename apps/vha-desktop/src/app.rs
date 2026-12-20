@@ -3475,7 +3475,7 @@ pub fn App() -> Element {
                     settings.set(merged);
                 }
             }
-            Err(error) => status_note.set(format!("しきい値を保存できませんでした: {error}")),
+            Err(error) => status_note.set(t_args("app.faceThresholdSaveFailed", &[("error", &error)])),
         }
     });
 
