@@ -177,6 +177,30 @@ pub fn app_state_f64(settings: &Value, key: &str) -> Option<f64> {
         .and_then(Value::as_f64)
 }
 
+/// Saved TMDb API key (`appState.tmdbApiKey`, "" when unset). Read by
+/// the metadata lookup caller; the settings screen edits it in the
+/// next slice.
+#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
+pub fn tmdb_api_key(settings: &Value) -> String {
+    app_state_str(settings, "tmdbApiKey")
+}
+
+#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
+pub fn set_tmdb_api_key(settings: &mut Value, key: &str) {
+    set_app_state_str(settings, "tmdbApiKey", key);
+}
+
+/// Saved TVDB API key (`appState.tvdbApiKey`, "" when unset).
+#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
+pub fn tvdb_api_key(settings: &Value) -> String {
+    app_state_str(settings, "tvdbApiKey")
+}
+
+#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
+pub fn set_tvdb_api_key(settings: &mut Value, key: &str) {
+    set_app_state_str(settings, "tvdbApiKey", key);
+}
+
 /// Languages the speech model supports (from its processor config),
 /// with display-name i18n keys, in dropdown order. "auto" lets the
 /// model detect the spoken language itself.
