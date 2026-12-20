@@ -19,9 +19,11 @@ use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use vha_core::ai_tags::AiTagEntry;
 use vha_core::events::CoreEvent;
 use vha_core::semantic::{SemanticEngine, SemanticEntry};
 use vha_core::state::VhaState;
+use vha_core::tagging::TaggingEngine;
 
 use crate::close_state::{
     CloseSnapshot, ScanSaveOutcome, flush_pending_scan_save, record_hub_mutation,
@@ -319,11 +321,15 @@ fn handle_event(
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
     mut semantic_progress: Signal<Option<crate::home::SemanticProgress>>,
+    mut tagging_progress: Signal<Option<crate::home::SemanticProgress>>,
     mut semantic_index: Signal<Arc<std::collections::HashMap<String, SemanticEntry>>>,
+    mut ai_tag_index: Signal<Arc<std::collections::HashMap<String, AiTagEntry>>>,
+    mut ai_tag_tokens: Signal<Vec<String>>,
     mut semantic_query: Signal<String>,
     mut similar_target: Signal<Option<String>>,
     mut semantic_embedding: Signal<Option<(String, Arc<Vec<f32>>)>>,
     mut semantic_download: Signal<Value>,
+    mut tagging_download: Signal<Value>,
     mut transcript_version: Signal<u64>,
     mut transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
     mut transcript_tokens: Signal<Vec<String>>,
@@ -434,6 +440,10 @@ fn handle_event(
                 .map(|hub| (path.clone(), hub.clone()));
             // Same owned snapshot for the semantic embedding index.
             let semantic_index_build = hub_value
+                .as_ref()
+                .map(|hub| (path.clone(), hub.clone()));
+            // And for the AI tag sidecar index.
+            let ai_tag_index_build = hub_value
                 .as_ref()
                 .map(|hub| (path.clone(), hub.clone()));
             // Same owned snapshot for the extended-properties sidecar
@@ -583,6 +593,42 @@ fn handle_event(
                 }
                 None => semantic_index.set(Arc::new(std::collections::HashMap::new())),
             }
+            // AI tag sidecar index for the incoming hub, built off the UI
+            // thread like the two indexes above. The AI tag name filter is
+            // hub-scoped and clears with the switch; a failed build leaves
+            // an empty index and says so.
+            ai_tag_tokens.set(Vec::new());
+            match ai_tag_index_build {
+                Some((index_path, index_hub)) => {
+                    ai_tag_index.set(Arc::new(std::collections::HashMap::new()));
+                    let path_for_task = index_path.clone();
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    std::thread::spawn(move || {
+                        let result = match crate::home::hub_asset_folder(&index_path, &index_hub) {
+                            Some(asset_folder) => vha_core::ai_tags::build_ai_tag_index(&asset_folder),
+                            None => Ok(std::collections::HashMap::new()),
+                        };
+                        let _ = tx.send(result);
+                    });
+                    let mut index_signal = ai_tag_index;
+                    let mut status_signal = status_note;
+                    let hub_path_signal = hub_path;
+                    spawn(async move {
+                        let Ok(result) = rx.await else { return };
+                        if *hub_path_signal.read() != path_for_task {
+                            return;
+                        }
+                        match result {
+                            Ok(index) => index_signal.set(Arc::new(index)),
+                            Err(error) => status_signal.set(t_args(
+                                "app.aiTagIndexLoadFailed",
+                                &[("error", &error)],
+                            )),
+                        }
+                    });
+                }
+                None => ai_tag_index.set(Arc::new(std::collections::HashMap::new())),
+            }
             // Extended properties are hub-scoped like the transcript
             // index: the filter tokens clear and the sidecar reloads from
             // the incoming hub's asset folder. A corrupt sidecar leaves an
@@ -635,6 +681,7 @@ fn handle_event(
             // Same for a semantic index run, and the query state
             // (text, similar target, cached embedding) is hub-scoped.
             semantic_progress.set(None);
+            tagging_progress.set(None);
             semantic_query.set(String::new());
             similar_target.set(None);
             semantic_embedding.set(None);
@@ -781,6 +828,8 @@ fn handle_event(
                 asr_download.set(payload);
             } else if crate::settings::is_semantic_download(&payload) {
                 semantic_download.set(payload);
+            } else if crate::settings::is_tagging_download(&payload) {
+                tagging_download.set(payload);
             } else {
                 face_download.set(payload);
             }
@@ -906,6 +955,59 @@ fn handle_event(
             }
             let progress = semantic_progress.read().clone();
             semantic_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::Error { hash },
+            ));
+        }
+        // args: [done, total, fileName]; the item at `done` is starting.
+        // The tagging row shares the queue-progress shape with the
+        // semantic row; its own UI and label arrive with the tagging
+        // slice.
+        CoreEvent::TaggingProgress => {
+            let progress = tagging_progress.read().clone();
+            tagging_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::Started {
+                    done: arg_u64(&args, 0),
+                    total: arg_u64(&args, 1),
+                    file_name: arg_text(&args, 2),
+                },
+            ));
+        }
+        // args: [hash]; one thumbnail's AI tags were saved. The hash's index
+        // entry reloads so the chips update without a hub reopen.
+        CoreEvent::TaggingDone => {
+            let hash = arg_text(&args, 0);
+            if !hash.is_empty() {
+                let hub_now = hub_object.read().clone();
+                if let Some(hub) = hub_now {
+                    let hub_path_now = hub_path.read().clone();
+                    let mut index = ai_tag_index.write();
+                    crate::home::refresh_ai_tag_index(
+                        Arc::make_mut(&mut index),
+                        &hub_path_now,
+                        &hub,
+                        &hash,
+                    );
+                }
+            }
+            let progress = tagging_progress.read().clone();
+            tagging_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::ItemDone,
+            ));
+        }
+        // args: [hash, message]; an item error only steps the row (the
+        // tagging UI slice surfaces its message). An empty hash is a
+        // run-level abort (cancel or hub switch): no item owns the row,
+        // so it is cleared and the message shown.
+        CoreEvent::TaggingError => {
+            let hash = arg_text(&args, 0);
+            if hash.is_empty() {
+                status_note.set(arg_text(&args, 1));
+            }
+            let progress = tagging_progress.read().clone();
+            tagging_progress.set(crate::home::semantic_event_applied(
                 &progress,
                 &crate::home::SemanticEvent::Error { hash },
             ));
@@ -1431,6 +1533,194 @@ fn start_semantic_engine_load(
     });
     true
 }
+
+/// Start loading the AI tagging engine off the UI thread and run
+/// `on_ready` in the UI task once it is cached. The model files of the
+/// selected model are checked first: a missing model is a clear status
+/// note, never a load attempt. Returns false when no load was started.
+fn start_tagging_engine_load(
+    cache: Arc<Mutex<Option<(String, Arc<Mutex<TaggingEngine>>)>>>,
+    mut loading: Signal<crate::home::EngineLoadState>,
+    settings: Signal<Value>,
+    mut status: Signal<String>,
+    on_ready: impl FnOnce(Arc<Mutex<TaggingEngine>>) + 'static,
+) -> bool {
+    let settings_now = settings.read().clone();
+    let model = crate::settings::tagging_model(&settings_now);
+    let (model_dir, files): (std::path::PathBuf, &[(&str, &str)]) =
+        if vha_core::tagging::normalize_model_name(&model) == vha_core::tagging::GEMMA_MODEL_NAME {
+            match vha_core::model_download::semantic_model_dir() {
+                Ok(dir) => (dir, vha_core::model_download::semantic_model_files()),
+                Err(error) => {
+                    status.set(t_args(
+                        "app.taggingModelDirUnknown",
+                        &[("error", &error.to_string())],
+                    ));
+                    return false;
+                }
+            }
+        } else {
+            match vha_core::model_download::tagging_model_dir() {
+                Ok(dir) => (dir, vha_core::model_download::tagging_model_files()),
+                Err(error) => {
+                    status.set(t_args(
+                        "app.taggingModelDirUnknown",
+                        &[("error", &error.to_string())],
+                    ));
+                    return false;
+                }
+            }
+        };
+    let missing: Vec<&str> = files
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !vha_core::model_download::model_file_ready(&model_dir.join(name)))
+        .collect();
+    if !missing.is_empty() {
+        status.set(t_args(
+            "app.taggingModelMissing",
+            &[("files", &missing.join("、"))],
+        ));
+        return false;
+    }
+    let (next_state, click) = crate::home::engine_click(*loading.read());
+    if click == crate::home::EngineClick::AlreadyLoading {
+        status.set(t("app.taggingLoadingModel"));
+        return false;
+    }
+    loading.set(next_state);
+    status.set(t("app.taggingLoadingModelShort"));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let model_for_load = model.clone();
+    std::thread::spawn(move || {
+        let result = TaggingEngine::load_from_settings(&model_for_load, &settings_now);
+        let _ = tx.send(result);
+    });
+    spawn(async move {
+        let loaded = match rx.await {
+            Ok(Ok(engine)) => Some(engine),
+            Ok(Err(error)) => {
+                status.set(t_args("app.taggingError", &[("error", &error)]));
+                None
+            }
+            Err(_) => {
+                status.set(t("app.taggingLoadResultMissing"));
+                None
+            }
+        };
+        let Some(loaded) = loaded else {
+            loading.set(crate::home::engine_load_finished(
+                crate::home::EngineLoadState::Loading,
+                false,
+            ));
+            return;
+        };
+        let engine = Arc::new(Mutex::new(loaded));
+        match cache.lock() {
+            Ok(mut slot) => *slot = Some((model, engine.clone())),
+            Err(_) => {
+                status.set(t("app.taggingEngineUnavailable"));
+                loading.set(crate::home::engine_load_finished(
+                    crate::home::EngineLoadState::Loading,
+                    false,
+                ));
+                return;
+            }
+        }
+        loading.set(crate::home::engine_load_finished(
+            crate::home::EngineLoadState::Loading,
+            true,
+        ));
+        on_ready(engine);
+    });
+    true
+}
+
+/// Embed the registered example images `(tag, jpeg path)` with the tagging
+/// engine. Runs on a worker thread; individual failures are skipped (an
+/// example is best-effort, a broken file must not abort the run).
+fn embed_example_images(
+    engine: &Arc<Mutex<TaggingEngine>>,
+    images: Vec<(String, std::path::PathBuf)>,
+) -> Vec<(String, Vec<f32>)> {
+    let Ok(engine) = engine.lock() else {
+        return Vec::new();
+    };
+    let mut embedded = Vec::new();
+    for (tag, path) in images {
+        let result = std::fs::read(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))
+            .and_then(|jpeg| engine.embed_thumbnail(&jpeg));
+        match result {
+            Ok(vector) => embedded.push((tag, vector)),
+            Err(error) => eprintln!("AI tag example skipped: {error}"),
+        }
+    }
+    embedded
+}
+
+/// Prepare the example set (manual-tag examples plus embeddings of the
+/// registered example images) and start the tagging queue. The progress row
+/// appears once the queue is actually started; the `generation` check drops
+/// a run cancelled while examples were prepared.
+#[allow(clippy::too_many_arguments)]
+fn start_tagging_run(
+    state: &Arc<VhaState>,
+    sink: &Arc<dyn vha_core::EventSink>,
+    engine: &Arc<Mutex<TaggingEngine>>,
+    asset_dir: std::path::PathBuf,
+    queue: Vec<(String, std::path::PathBuf)>,
+    mut examples: std::collections::HashMap<String, Vec<Vec<f32>>>,
+    example_images: Vec<(String, std::path::PathBuf)>,
+    threshold: f64,
+    generation: u64,
+    progress: &mut Signal<Option<crate::home::SemanticProgress>>,
+    status: &mut Signal<String>,
+) {
+    let total = queue.len() as u64;
+    let state_for_run = state.clone();
+    let sink_for_run = sink.clone();
+    let engine_for_examples = engine.clone();
+    let engine_for_run = engine.clone();
+    let mut progress = *progress;
+    let mut status = *status;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let embedded = embed_example_images(&engine_for_examples, example_images);
+        let _ = tx.send(embedded);
+    });
+    spawn(async move {
+        let embedded = rx.await.unwrap_or_default();
+        crate::home::merge_example_embeddings(&mut examples, embedded);
+        if !state_for_run.background_work_is_current(generation) {
+            status.set(t("app.taggingTargetChanged"));
+            return;
+        }
+        match vha_core::tagging::start_tagging_job(
+            &state_for_run,
+            &sink_for_run,
+            &engine_for_run,
+            asset_dir,
+            queue,
+            examples,
+            threshold,
+        ) {
+            Ok(()) => {
+                progress.set(Some(crate::home::SemanticProgress {
+                    done: 0,
+                    total,
+                    file_name: String::new(),
+                }));
+                status.set(t("app.taggingStarted"));
+            }
+            Err(error) => {
+                progress.set(None);
+                status.set(t_args("app.taggingStartFailed", &[("error", &error)]));
+            }
+        }
+    });
+}
+
 
 /// Embed one search query on a worker thread and cache it under its
 /// text. Inference never runs on the UI thread; the cache key lets the
@@ -2057,6 +2347,10 @@ pub fn App() -> Element {
     // Semantic index progress row (None = no run); the worker lives in
     // core.
     let semantic_progress = use_signal(|| None::<crate::home::SemanticProgress>);
+    // AI tagging progress row (None = no run), the same queue shape as
+    // the semantic row until the tagging UI slice gives it its own
+    // label and controls.
+    let tagging_progress = use_signal(|| None::<crate::home::SemanticProgress>);
     // Semantic search state (Slice 4): the hub's embedding index (Arc,
     // like `transcript_index`), the text query and its debounced cached
     // embedding, the similar-to target set from the context menu, and
@@ -2073,6 +2367,15 @@ pub fn App() -> Element {
     // a background thread; shared by the index run and query embedding.
     let semantic_loading = use_signal(crate::home::EngineLoadState::default);
     let semantic_download = use_signal(|| Value::Null);
+    // AI tagging state: the sidecar index for the open hub (Arc-shared like
+    // the semantic index), the AI tag name filter, the engine-cache
+    // lifecycle, and the tagging model's download payload.
+    let ai_tag_index = use_signal(|| {
+        Arc::new(std::collections::HashMap::<String, AiTagEntry>::new())
+    });
+    let ai_tag_tokens = use_signal(Vec::<String>::new);
+    let tagging_loading = use_signal(crate::home::EngineLoadState::default);
+    let tagging_download = use_signal(|| Value::Null);
     // Engine-cache lifecycle while the first-run speech model load
     // runs on a background thread; `Loading` turns a second click into
     // a note instead of a parallel load.
@@ -2110,6 +2413,15 @@ pub fn App() -> Element {
     // (the engine serializes inference through its inner mutexes).
     let semantic_engine = use_hook(|| {
         Arc::new(Mutex::new(None::<Arc<Mutex<SemanticEngine>>>))
+    });
+    // Lazily loaded AI tagging engine (DINO encoder or the semantic engine
+    // for the Gemma model), same slot pattern as the two above. The slot
+    // remembers which model it holds so a model switch in Settings reloads
+    // instead of silently reusing the old engine.
+    let tagging_engine = use_hook(|| {
+        Arc::new(Mutex::new(
+            None::<(String, Arc<Mutex<TaggingEngine>>)>,
+        ))
     });
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
     // Shortcut-dispatch state (Phase 3 Slice 6, Task 2), App-owned
@@ -2219,11 +2531,15 @@ pub fn App() -> Element {
                         face_index_version,
                         transcription_progress,
                         semantic_progress,
+                        tagging_progress,
                         semantic_index,
+                        ai_tag_index,
+                        ai_tag_tokens,
                         semantic_query,
                         similar_target,
                         semantic_embedding,
                         semantic_download,
+                        tagging_download,
                         transcript_version,
                         transcript_index,
                         transcript_tokens,
@@ -2987,6 +3303,119 @@ pub fn App() -> Element {
         status_for_semantic_cancel.set(t("app.semanticCancelled"));
     });
 
+    // AI tagging start (Home toolbar): the queue comes from the filtered
+    // items, the example set from manual-tagged videos' saved embeddings
+    // plus the registered example images (embedded once the engine is
+    // ready). The engine loads off the UI thread on first use (same
+    // EngineLoadState pattern as semantic/transcription), and a hub switch
+    // or cancel while loading/preparing drops the queued run.
+    let state_for_tagging = state.clone();
+    let sink_for_tagging = sink.clone();
+    let engine_for_tagging = tagging_engine.clone();
+    let settings_for_tagging = settings;
+    let hub_object_for_tagging = hub_object;
+    let hub_path_for_tagging = hub_path;
+    let semantic_index_for_tagging = semantic_index;
+    let loading_for_tagging = tagging_loading;
+    let mut progress_for_tagging = tagging_progress;
+    let mut status_for_tagging = status_note;
+    let on_tagging_run = EventHandler::new(move |queue: Vec<(String, std::path::PathBuf)>| {
+        if queue.is_empty() {
+            status_for_tagging.set(t("app.taggingNoTargets"));
+            return;
+        }
+        if progress_for_tagging.read().is_some() {
+            status_for_tagging.set(t("app.taggingRunning"));
+            return;
+        }
+        let hub_now = hub_object_for_tagging.read().clone().unwrap_or(Value::Null);
+        let Some(asset_dir) =
+            crate::home::hub_asset_folder(&hub_path_for_tagging.read(), &hub_now)
+        else {
+            status_for_tagging.set(t("app.taggingHubFolderUnknown"));
+            return;
+        };
+        let settings_now = settings_for_tagging.read().clone();
+        let threshold = crate::settings::tagging_threshold(&settings_now);
+        let images = hub_now
+            .get("images")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let examples = crate::home::manual_examples(images, &semantic_index_for_tagging.read());
+        let example_images = crate::home::collect_example_images(&asset_dir);
+        let generation = state_for_tagging.background_generation();
+        let model = crate::settings::tagging_model(&settings_now);
+        let cached = engine_for_tagging.lock().ok().and_then(|mut cache| {
+            match cache.as_ref() {
+                Some((cached_model, engine)) if cached_model == &model => Some(engine.clone()),
+                // A model switch in Settings invalidates the cached engine.
+                Some(_) => {
+                    *cache = None;
+                    None
+                }
+                None => None,
+            }
+        });
+        if let Some(engine) = cached {
+            start_tagging_run(
+                &state_for_tagging,
+                &sink_for_tagging,
+                &engine,
+                asset_dir,
+                queue,
+                examples,
+                example_images,
+                threshold,
+                generation,
+                &mut progress_for_tagging,
+                &mut status_for_tagging,
+            );
+            return;
+        }
+        let state_ready = state_for_tagging.clone();
+        let sink_ready = sink_for_tagging.clone();
+        let mut progress_ready = progress_for_tagging;
+        let mut status_ready = status_for_tagging;
+        let _ = start_tagging_engine_load(
+            engine_for_tagging.clone(),
+            loading_for_tagging,
+            settings_for_tagging,
+            status_for_tagging,
+            move |engine| {
+                if !state_ready.background_work_is_current(generation) {
+                    status_ready.set(t("app.taggingTargetChanged"));
+                    return;
+                }
+                start_tagging_run(
+                    &state_ready,
+                    &sink_ready,
+                    &engine,
+                    asset_dir,
+                    queue,
+                    examples,
+                    example_images,
+                    threshold,
+                    generation,
+                    &mut progress_ready,
+                    &mut status_ready,
+                );
+            },
+        );
+    });
+
+    // AI tagging cancel: invalidate the background generation (the worker
+    // stops at the next item boundary) and clear the progress row.
+    let state_for_tagging_cancel = state.clone();
+    let mut progress_for_tagging_cancel = tagging_progress;
+    let mut status_for_tagging_cancel = status_note;
+    let on_tagging_cancel = EventHandler::new(move |_: ()| {
+        state_for_tagging_cancel.cancel_background_work();
+        progress_for_tagging_cancel.set(None);
+        status_for_tagging_cancel.set(t("app.taggingCancelled"));
+    });
+
+
     // Tag mutation callback (Phase 3 Slice 3, Task 2): clone the hub
     // Signal value, apply the Task 1 helper per index (AddTag /
     // RemoveTag skip duplicates silently per item), set the Signal
@@ -3042,6 +3471,83 @@ pub fn App() -> Element {
             status_for_tag_mutate.set(format!(
                 "tag: save failed (change visible but unsaved): {error}"
             ));
+        }
+    });
+
+    // AI tag chip actions (details pane / rows): the sidecar half is the
+    // pure `apply_ai_tag_action` + one atomic save; a promotion also flows
+    // through the tag mutation callback above so the hub gets the manual
+    // tag and saves once. The index updates in place on success so the
+    // chips change without a hub reopen.
+    let mut ai_index_for_action = ai_tag_index;
+    let hub_path_for_action = hub_path;
+    let hub_for_action = hub_object;
+    let mut status_for_action = status_note;
+    let on_tag_mutate_for_action = on_tag_mutate;
+    let on_ai_tag_action = EventHandler::new(move |action: crate::home::AiTagAction| {
+        let hub_now = hub_for_action.read().clone().unwrap_or(Value::Null);
+        let Some(asset_dir) = crate::home::hub_asset_folder(&hub_path_for_action.read(), &hub_now)
+        else {
+            status_for_action.set(t("app.aiActionHubFolderUnknown"));
+            return;
+        };
+        match &action {
+            crate::home::AiTagAction::Dismiss { hash, tag }
+            | crate::home::AiTagAction::PromoteToManual { hash, tag, .. } => {
+                {
+                    let mut index = ai_index_for_action.write();
+                    let map = Arc::make_mut(&mut index);
+                    let mut entry = map.get(hash).cloned().unwrap_or_default();
+                    if !crate::home::apply_ai_tag_action(&mut entry, &action) {
+                        return;
+                    }
+                    match vha_core::ai_tags::save_ai_tags(&asset_dir, hash, &entry) {
+                        Ok(()) => {
+                            map.insert(hash.clone(), entry);
+                        }
+                        Err(error) => {
+                            status_for_action.set(t_args(
+                                "app.aiTagSaveFailed",
+                                &[("error", &error)],
+                            ));
+                            return;
+                        }
+                    }
+                }
+                if let crate::home::AiTagAction::PromoteToManual { index, tag, .. } = &action {
+                    // Set the success note first: a hub-save failure from the
+                    // mutation handler below must win over it.
+                    status_for_action.set(t_args("app.aiTagPromoted", &[("tag", tag)]));
+                    on_tag_mutate_for_action.call(TagMutation::AddTag {
+                        indices: vec![*index],
+                        tag: tag.clone(),
+                    });
+                } else {
+                    status_for_action.set(t_args("app.aiTagDismissed", &[("tag", tag)]));
+                }
+            }
+            crate::home::AiTagAction::RegisterExample { hash, tag } => {
+                let source = asset_dir.join("thumbnails").join(format!("{hash}.jpg"));
+                if !source.is_file() {
+                    status_for_action.set(t("app.aiExampleThumbnailMissing"));
+                    return;
+                }
+                let target = crate::home::example_target_path(&asset_dir, tag, hash);
+                let result = target
+                    .parent()
+                    .map(std::fs::create_dir_all)
+                    .unwrap_or(Ok(()))
+                    .and_then(|_| std::fs::copy(&source, &target).map(|_| ()));
+                match result {
+                    Ok(()) => {
+                        status_for_action.set(t_args("app.aiExampleRegistered", &[("tag", tag)]))
+                    }
+                    Err(error) => status_for_action.set(t_args(
+                        "app.aiExampleCopyFailed",
+                        &[("error", &error.to_string())],
+                    )),
+                }
+            }
         }
     });
 
@@ -3564,6 +4070,7 @@ pub fn App() -> Element {
     let importing_now = *importing.read();
     let transcription_progress_now = transcription_progress.read().clone();
     let semantic_progress_now = semantic_progress.read().clone();
+    let tagging_progress_now = tagging_progress.read().clone();
     let settings_now = settings.read().clone();
     // Shell theme from buttonSettings.darkMode.toggled: flips the
     // whole window immediately when the settings toggle saves.
@@ -3582,6 +4089,7 @@ pub fn App() -> Element {
     let manual_tags_on = crate::settings::get_tag_toggle(&settings_now, "manualTags", true);
     let auto_file_on = crate::settings::get_tag_toggle(&settings_now, "autoFileTags", true);
     let auto_folder_on = crate::settings::get_tag_toggle(&settings_now, "autoFolderTags", false);
+    let ai_tags_on = crate::settings::get_tag_toggle(&settings_now, "aiTags", true);
     let union_on = crate::settings::get_tag_toggle(&settings_now, "tagUnion", false);
     let intersection_on =
         crate::settings::get_tag_toggle(&settings_now, "tagIntersection", false);
@@ -4332,6 +4840,16 @@ pub fn App() -> Element {
                     }
                 }
             }
+            if let Some(progress) = tagging_progress_now.clone() {
+                div { class: "toolbar-row",
+                    p { class: "meta", "{crate::home::tagging_progress_text(&progress)}" }
+                    button {
+                        class: "btn",
+                        onclick: move |_| on_tagging_cancel.call(()),
+                        {t("app.taggingCancel")}
+                    }
+                }
+            }
             if let Some(err) = error_now.as_ref() {
                 div {
                     class: "error-box",
@@ -4362,6 +4880,8 @@ pub fn App() -> Element {
                                     union_on,
                                     intersection_on,
                                     exclusion_on,
+                                    ai_tags_on,
+                                    ai_tag_tokens,
                                     sort_mode,
                                     sort_shuffle_seed,
                                     folder_union,
@@ -4487,6 +5007,9 @@ pub fn App() -> Element {
                                 on_tag_mutate,
                                 on_meta_mutate,
                                 on_tag_filter_autoset,
+                                ai_tag_index,
+                                on_ai_tag_action,
+                                on_tagging_run,
                                 manual_tags_on,
                                 auto_file_on,
                                 auto_folder_on,
@@ -4539,6 +5062,7 @@ pub fn App() -> Element {
                             face_download,
                             asr_download,
                             semantic_download,
+                            tagging_download,
                             face_index,
                             face_person_filter,
                             tag_union,

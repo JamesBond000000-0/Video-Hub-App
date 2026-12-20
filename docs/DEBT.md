@@ -12,4 +12,6 @@ ponytail-debt スキルで再収集できる。
 | `apps/vha-desktop/src/export/nle.rs` (EDL) | EDL のソースインは常に 0（クリップのイン点を保持していない） | プレイリストにクリップのイン/アウト点を持たせたら |
 | `apps/vha-desktop/src/export/nle.rs` (EDL) | イベント番号は 999 で折り返す（CMX3600 の3桁固定列を守るため） | 999 超のプレイリストが NLE で問題になったら |
 | `apps/vha-desktop/src/window_state.rs` | 非 Windows は実測フレーム、Windows はスタイル由来の計算値（メニュー高は別扱い） | マルチモニタ・混在 DPI の実測がずれたら |
+| `apps/vha-desktop/src/home/ai_tags_ui.rs` (`example_dir_name`) | 例フォルダ名がタグ名を兼ねるため、Windows で禁止された文字は `_` に潰れる | その文字を含むタグの例を往復させる必要が出たら |
+| `apps/vha-desktop/src/home/ai_tags_ui.rs` (`manual_examples`) | 手動タグ付きでもセマンティック埋め込み未作成の動画は例に使われない | 例の再現率が足りないと分かったら |
 | `crates/vha-core/src/model_download.rs` (ASR) | 小型 JSON の SHA は固定リビジョンで計算した値。上流がリビジョンを変えたら更新が必要 | モデルのリビジョンを上げる時 |

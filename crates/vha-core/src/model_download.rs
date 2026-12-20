@@ -1,11 +1,11 @@
-//! One-click face, speech and semantic embedding model downloads:
-//! fetch the selected pack's files from their official sources
-//! (InsightFace GitHub releases for the buffalo packs, Hugging Face for
-//! LVFace-T, the Cohere Transcribe 2 Nano speech model and the
-//! EmbeddingGemma 2 embedding model) into their model folders, with
-//! progress events and cancellation. The models are never bundled
-//! with the app; this only automates the manual placement the README
-//! describes, at the user's explicit click.
+//! One-click face, speech, semantic embedding and AI tagging model
+//! downloads: fetch the selected pack's files from their official
+//! sources (InsightFace GitHub releases for the buffalo packs, Hugging
+//! Face for LVFace-T, the Cohere Transcribe 2 Nano speech model, the
+//! EmbeddingGemma 2 embedding model and the DINOv3 tagging model) into
+//! their model folders, with progress events and cancellation. The
+//! models are never bundled with the app; this only automates the
+//! manual placement the README describes, at the user's explicit click.
 
 use std::{
   fs,
@@ -761,6 +761,130 @@ pub fn download_semantic_model(
   result
 }
 
+/// Folder name of the AI tagging model under `tagging-models/`.
+const TAGGING_MODEL_NAME: &str = "dinov3-vits16";
+/// Pack label reported in progress events for the tagging model.
+const TAGGING_PACK_LABEL: &str = "tagging";
+/// Pinned Hugging Face revision (commit hash) of the AI tagging model
+/// repository. `main` moves, so every URL below resolves this exact
+/// revision and the sizes and digests belong to it.
+pub const TAGGING_MODEL_REVISION: &str = "48988dfe73065df8d6f5ccc0edc7c8bcf307de41";
+
+/// The AI tagging model files and their download URLs. The ONNX graph
+/// keeps its weights in the sibling `model.onnx_data` file, so both are
+/// downloaded under the names the graph references.
+static TAGGING_MODEL_FILES: [(&str, &str); 2] = [
+  (
+    "model.onnx",
+    "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/48988dfe73065df8d6f5ccc0edc7c8bcf307de41/onnx/model.onnx",
+  ),
+  (
+    "model.onnx_data",
+    "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/48988dfe73065df8d6f5ccc0edc7c8bcf307de41/onnx/model.onnx_data",
+  ),
+];
+
+/// Expected byte size of each tagging model file at
+/// [`TAGGING_MODEL_REVISION`]. A mismatch means the download is corrupt
+/// or the revision changed; the file is removed instead of being used.
+const TAGGING_MODEL_SIZES: [(&str, u64); 2] = [
+  ("model.onnx", 137_969),
+  ("model.onnx_data", 86_347_776),
+];
+
+/// Known SHA-256 values at [`TAGGING_MODEL_REVISION`], verified while
+/// each file streams in. Both ONNX files are LFS objects, so their
+/// digests are the object ids published by Hugging Face.
+const TAGGING_MODEL_SHA256: [(&str, &str); 2] = [
+  (
+    "model.onnx",
+    "bb75e9e30ff382ecdbd150266445ab41272be4acc85fd3563218dd89781e36da",
+  ),
+  (
+    "model.onnx_data",
+    "1eff0bb9f4fdef831ca61c8bc2b5c88d8cc21ef4756d3b483d9b9c15d8d5d27f",
+  ),
+];
+
+fn tagging_file_set() -> ModelFileSet {
+  ModelFileSet {
+    label: TAGGING_PACK_LABEL,
+    files: &TAGGING_MODEL_FILES,
+    sizes: &TAGGING_MODEL_SIZES,
+    digests: &TAGGING_MODEL_SHA256,
+  }
+}
+
+/// File name / URL pairs for the AI tagging model, in download order.
+pub fn tagging_model_files() -> &'static [(&'static str, &'static str)] {
+  &TAGGING_MODEL_FILES
+}
+
+/// Resolve the AI tagging model folder under explicit roots, the same
+/// way the speech model folder is resolved.
+fn tagging_model_dir_with(
+  portable: Option<PathBuf>,
+  config: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+  let base = match portable {
+    Some(dir) => dir,
+    None => config
+      .ok_or_else(|| "Cannot determine the operating system configuration directory".to_string())?
+      .join("video-hub-app-2"),
+  };
+  Ok(base.join("tagging-models").join(TAGGING_MODEL_NAME))
+}
+
+/// Where the AI tagging model files live:
+/// `<userData>/tagging-models/dinov3-vits16/`, with `userData` being
+/// `PORTABLE_EXECUTABLE_DIR` in a portable build and otherwise the app
+/// settings directory.
+pub fn tagging_model_dir() -> Result<PathBuf, String> {
+  tagging_model_dir_with(
+    std::env::var_os("PORTABLE_EXECUTABLE_DIR").map(PathBuf::from),
+    dirs::config_dir(),
+  )
+}
+
+fn download_tagging_files(
+  sink: &dyn EventSink,
+  dir: &Path,
+  cancel: &AtomicBool,
+) -> Result<(), String> {
+  download_model_files(sink, dir, cancel, &tagging_file_set())
+}
+
+/// Download the AI tagging model into [`tagging_model_dir()`], skipping
+/// files already present and emitting `face-download-progress` events
+/// (pack "tagging"). Shares the single-flight model-download slot with
+/// the other model packs. Designed to run on a background thread; pair
+/// with the VhaState begin/finish bookkeeping done here.
+pub fn download_tagging_model(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+) -> Result<(), String> {
+  let Some(cancel) = state.begin_model_download() else {
+    return Ok(());
+  };
+  let result =
+    tagging_model_dir().and_then(|dir| download_tagging_files(sink.as_ref(), &dir, &cancel));
+  state.finish_model_download();
+  if let Err(error) = &result {
+    let stage = if error == "cancelled" { "cancelled" } else { "error" };
+    emit_progress(
+      sink.as_ref(),
+      progress_payload(
+        TAGGING_PACK_LABEL,
+        stage,
+        0,
+        0,
+        if stage == "error" { error } else { "" },
+      ),
+    );
+  }
+  result
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1007,6 +1131,94 @@ mod tests {
     let sink = CollectingSink::default();
     download_semantic_files(&sink, &root, &AtomicBool::new(false)).expect("download");
     for (name, _) in semantic_model_files() {
+      assert!(model_file_ready(&root.join(name)), "{name} should be downloaded");
+    }
+    fs::remove_dir_all(root).expect("cleanup");
+  }
+
+  #[test]
+  fn tagging_model_dir_resolves_portable_and_settings_roots() {
+    let portable = std::env::temp_dir().join("vha-tagging-portable");
+    let config = std::env::temp_dir().join("vha-tagging-config");
+    let model = Path::new("tagging-models").join("dinov3-vits16");
+    assert_eq!(
+      tagging_model_dir_with(Some(portable.clone()), Some(config.clone())).expect("portable"),
+      portable.join(&model)
+    );
+    assert_eq!(
+      tagging_model_dir_with(None, Some(config.clone())).expect("settings dir"),
+      config.join("video-hub-app-2").join(&model)
+    );
+    assert!(tagging_model_dir_with(None, None).is_err());
+  }
+
+  #[test]
+  fn tagging_model_files_lists_pinned_hugging_face_urls() {
+    let files = tagging_model_files();
+    assert_eq!(
+      files.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+      vec!["model.onnx", "model.onnx_data"]
+    );
+    let prefix = format!(
+      "https://huggingface.co/onnx-community/dinov3-vits16-pretrain-lvd1689m-ONNX/resolve/{TAGGING_MODEL_REVISION}/"
+    );
+    for (name, url) in files {
+      assert!(
+        url.starts_with(&prefix),
+        "{url} should resolve the pinned revision {TAGGING_MODEL_REVISION}"
+      );
+      assert!(!url.contains("/resolve/main/"), "{url} must not follow main");
+      assert!(url.ends_with(&format!("/{name}")), "{url} should end with {name}");
+      assert!(
+        tagging_file_set().expected_size(name).is_some(),
+        "{name} should have a pinned size"
+      );
+      assert!(
+        tagging_file_set().expected_sha256(name).is_some(),
+        "{name} should have a pinned digest"
+      );
+    }
+    assert_eq!(
+      tagging_file_set().expected_size("model.onnx_data"),
+      Some(86_347_776)
+    );
+    assert_eq!(
+      tagging_file_set().expected_sha256("model.onnx_data"),
+      Some("1eff0bb9f4fdef831ca61c8bc2b5c88d8cc21ef4756d3b483d9b9c15d8d5d27f")
+    );
+  }
+
+  #[test]
+  fn tagging_download_skips_files_already_present() {
+    let root = std::env::temp_dir().join(format!("vha-tagging-skip-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create test dir");
+    for (name, _) in tagging_model_files() {
+      fs::write(root.join(name), b"already here").expect("seed file");
+    }
+    let sink = CollectingSink::default();
+    download_tagging_files(&sink, &root, &AtomicBool::new(false)).expect("skip everything");
+    let events = sink.events.lock().expect("sink lock");
+    assert_eq!(events.len(), 1, "no download events when every file exists");
+    assert_eq!(events[0].0, "face-download-progress");
+    assert_eq!(events[0].1[0]["stage"], json!("done"));
+    assert_eq!(events[0].1[0]["pack"], json!("tagging"));
+    drop(events);
+    fs::remove_dir_all(root).expect("cleanup");
+  }
+
+  /// Real end-to-end download of the AI tagging model from Hugging
+  /// Face. Ignored by default: needs network access and an ~82 MB
+  /// transfer. Run with:
+  /// cargo test --manifest-path crates/vha-core/Cargo.toml download_tagging_model_end_to_end -- --ignored
+  #[test]
+  #[ignore]
+  fn download_tagging_model_end_to_end() {
+    let root = std::env::temp_dir().join(format!("vha-tagging-dl-e2e-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let sink = CollectingSink::default();
+    download_tagging_files(&sink, &root, &AtomicBool::new(false)).expect("download");
+    for (name, _) in tagging_model_files() {
       assert!(model_file_ready(&root.join(name)), "{name} should be downloaded");
     }
     fs::remove_dir_all(root).expect("cleanup");

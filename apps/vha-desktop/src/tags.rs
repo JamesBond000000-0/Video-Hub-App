@@ -13,7 +13,13 @@ pub(crate) enum TagSource {
     Manual,
     AutoFile,
     AutoFolder,
+    /// AI-generated tag from the per-hash sidecar (score carried on the chip).
+    Ai,
 }
+
+/// Background of an AI tag chip: a violet no manual palette color uses,
+/// so AI tags never look like a user-chosen manual color.
+pub(crate) const AI_TAG_COLOR: &str = "#8b5cf6";
 
 /// One App-owned tag mutation (Phase 3 Slice 3, Task 2): the Home
 /// editor/batch gestures emit these; App applies the matching
@@ -39,23 +45,26 @@ pub(crate) enum TagSort {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TagChip {
     pub name: String,
     pub source: TagSource,
     pub color: String,
     pub removable: bool,
+    /// Confidence score of an AI chip; `None` for every other source.
+    pub score: Option<f64>,
 }
 
 /// Display chips for one item, mirroring `tag-display.pipe.ts`:
 /// manual tags sorted ascending (exact-case), then auto-file tokens
-/// in occurrence order, then folder tokens. Dedupe is case-sensitive
-/// across sources with first occurrence winning; `removable` is true
-/// only for manual chips. Manual color is `tag_colors[name]` when it
-/// is a non-empty string (empty falls back to the default, matching
-/// Angular's `getTagColor(tag) || Colors.manualTags`), else the
-/// default `#f5f5f5`; auto-file `#a8bffb`,
-/// auto-folder `#fec02f` (Angular `Colors`).
+/// in occurrence order, then folder tokens, then AI tags (name/score
+/// pairs from the sidecar index) when their source is shown. Dedupe is
+/// case-sensitive across sources with first occurrence winning;
+/// `removable` is true only for manual chips. Manual color is
+/// `tag_colors[name]` when it is a non-empty string (empty falls back
+/// to the default, matching Angular's `getTagColor(tag) || Colors.manualTags`),
+/// else the default `#f5f5f5`; auto-file `#a8bffb`, auto-folder
+/// `#fec02f` (Angular `Colors`), AI [`AI_TAG_COLOR`].
 #[allow(dead_code)]
 pub(crate) fn display_tags(
     manual: &[String],
@@ -65,6 +74,8 @@ pub(crate) fn display_tags(
     show_file: bool,
     show_folder: bool,
     tag_colors: &Value,
+    ai_tags: &[(String, f64)],
+    show_ai: bool,
 ) -> Vec<TagChip> {
     let mut out: Vec<TagChip> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -87,6 +98,7 @@ pub(crate) fn display_tags(
                 source: TagSource::Manual,
                 color,
                 removable: true,
+                score: None,
             });
         }
     }
@@ -101,6 +113,7 @@ pub(crate) fn display_tags(
                 source: TagSource::AutoFile,
                 color: "#a8bffb".to_string(),
                 removable: false,
+                score: None,
             });
         }
     }
@@ -115,6 +128,22 @@ pub(crate) fn display_tags(
                 source: TagSource::AutoFolder,
                 color: "#fec02f".to_string(),
                 removable: false,
+                score: None,
+            });
+        }
+    }
+    if show_ai {
+        for (name, score) in ai_tags {
+            if seen.contains(name) {
+                continue;
+            }
+            seen.push(name.clone());
+            out.push(TagChip {
+                name: name.clone(),
+                source: TagSource::Ai,
+                color: AI_TAG_COLOR.to_string(),
+                removable: false,
+                score: Some(*score),
             });
         }
     }
@@ -388,6 +417,7 @@ mod tests {
             source,
             color: color.to_string(),
             removable,
+            score: None,
         }
     }
 
@@ -489,6 +519,8 @@ mod tests {
             true,
             true,
             &colors,
+            &[],
+            false,
         );
         assert_eq!(
             chips,
@@ -509,7 +541,7 @@ mod tests {
     fn display_tags_toggles_off_sources() {
         let manual = vec!["rock".to_string()];
         // manual off: auto token "rock" is no longer shadowed.
-        let chips = display_tags(&manual, "rock music", "Movies", false, true, true, &Value::Null);
+        let chips = display_tags(&manual, "rock music", "Movies", false, true, true, &Value::Null, &[], false);
         assert_eq!(
             chips,
             vec![
@@ -519,7 +551,7 @@ mod tests {
             ]
         );
         // file off
-        let chips = display_tags(&manual, "rock music", "Movies", true, false, true, &Value::Null);
+        let chips = display_tags(&manual, "rock music", "Movies", true, false, true, &Value::Null, &[], false);
         assert_eq!(
             chips,
             vec![
@@ -528,7 +560,7 @@ mod tests {
             ]
         );
         // folder off + all off
-        let chips = display_tags(&manual, "rock music", "Movies", true, true, false, &Value::Null);
+        let chips = display_tags(&manual, "rock music", "Movies", true, true, false, &Value::Null, &[], false);
         assert_eq!(
             chips,
             vec![
@@ -536,7 +568,7 @@ mod tests {
                 chip("music", TagSource::AutoFile, "#a8bffb", false),
             ]
         );
-        let chips = display_tags(&manual, "rock music", "Movies", false, false, false, &Value::Null);
+        let chips = display_tags(&manual, "rock music", "Movies", false, false, false, &Value::Null, &[], false);
         assert!(chips.is_empty());
     }
 
@@ -551,6 +583,8 @@ mod tests {
             true,
             true,
             &Value::Null,
+            &[],
+            false,
         );
         // Manual sorted: Movies, Rock. File tokens are lowercase (case
         // differs from manual, so both survive). Folder tokens are
@@ -575,6 +609,8 @@ mod tests {
             true,
             false,
             &Value::Null,
+            &[],
+            false,
         );
         assert_eq!(chips, vec![chip("rock", TagSource::Manual, "#f5f5f5", true)]);
     }
@@ -585,7 +621,7 @@ mod tests {
         // string color is falsy and reads as absent.
         let colors = json!({ "zebra": "", "apple": "#FFADAD" });
         let manual = vec!["zebra".to_string(), "apple".to_string()];
-        let chips = display_tags(&manual, "", "", true, false, false, &colors);
+        let chips = display_tags(&manual, "", "", true, false, false, &colors, &[], false);
         assert_eq!(
             chips,
             vec![
@@ -595,7 +631,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn display_tags_ai_source_appends_distinct_scored_chips() {
+        let ai = vec![
+            ("cat".to_string(), 0.9),
+            ("rock".to_string(), 0.4),
+            ("dog".to_string(), 0.3),
+        ];
+        // Manual "rock" shadows the AI copy (first source wins); AI chips
+        // come last and carry their score and the AI color.
+        let chips = display_tags(
+            &["rock".to_string()],
+            "",
+            "",
+            true,
+            false,
+            false,
+            &Value::Null,
+            &ai,
+            true,
+        );
+        assert_eq!(
+            chips,
+            vec![
+                chip("rock", TagSource::Manual, "#f5f5f5", true),
+                TagChip {
+                    name: "cat".to_string(),
+                    source: TagSource::Ai,
+                    color: AI_TAG_COLOR.to_string(),
+                    removable: false,
+                    score: Some(0.9),
+                },
+                TagChip {
+                    name: "dog".to_string(),
+                    source: TagSource::Ai,
+                    color: AI_TAG_COLOR.to_string(),
+                    removable: false,
+                    score: Some(0.3),
+                },
+            ]
+        );
+        // Source off: no AI chips at all.
+        let chips = display_tags(
+            &[],
+            "",
+            "",
+            true,
+            true,
+            true,
+            &Value::Null,
+            &ai,
+            false,
+        );
+        assert!(chips.is_empty());
+        // The AI color is distinct from every manual/auto source color.
+        assert_ne!(AI_TAG_COLOR, "#f5f5f5");
+        assert_ne!(AI_TAG_COLOR, "#a8bffb");
+        assert_ne!(AI_TAG_COLOR, "#fec02f");
+    }
+
     // ---- tag_text_color ----
+
 
     #[test]
     fn tag_text_color_luminance_rule() {
