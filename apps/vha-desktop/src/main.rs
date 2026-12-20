@@ -217,7 +217,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Windows: leak the guard so the mutex handle is held for the
+    // whole process lifetime. Unix: keep it alive until `main`
+    // returns, where its drop removes the socket file (an abnormal
+    // exit leaves it behind and the next launch reclaims it).
+    #[cfg(windows)]
     std::mem::forget(instance_guard);
+    #[cfg(unix)]
+    let _instance_guard = instance_guard;
 
     // Shared core state. Failure before launch is fatal: log and exit
     // nonzero instead of panicking into a blank window.

@@ -41,9 +41,34 @@
 //! handler stashes the path and the existing cold-open future in
 //! `app.rs` pulls it at startup — that early-arrival case needs no
 //! bridge involvement and is preserved as-is.
+//!
+//! On Unix the same contract uses one Unix domain socket instead of
+//! a mutex plus a pipe: binding
+//! `$XDG_RUNTIME_DIR/vha-desktop-{user}.sock` (falling back to the
+//! temp directory, user reduced to ASCII alphanumerics) is the
+//! single-instance claim, a duplicate connects and writes its launch
+//! path as one line, and the primary's listener thread accepts
+//! connections and routes them through `handle_external_hub_path`
+//! exactly like the pipe thread. A socket left behind by an
+//! abnormal exit is detected (connect refused) and reclaimed; the
+//! socket is owner-only (0600) and removed when `main` returns.
+//!
+//! The Unix path is unit-tested on Linux in this repository, but the
+//! full desktop app has not been run on Linux or macOS.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+#[cfg(unix)]
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(unix)]
+use std::time::Duration;
 
 use vha_core::state::VhaState;
 
@@ -61,13 +86,25 @@ pub(crate) const MUTEX_NAME: &str = "Local\\VideoHubApp3";
 /// Named pipe a duplicate process forwards its launch path through.
 pub(crate) const PIPE_NAME: &str = r"\\.\pipe\VideoHubApp3";
 
-/// Token holding the mutex handle for the process lifetime. The
-/// handle is intentionally never closed (see the module doc); the
-/// field exists so the value returned by `CreateMutexW` has an
-/// owner and is leaked via `std::mem::forget` in `main`.
+/// Token holding the single-instance claim for the process lifetime.
+/// On Windows the mutex handle is intentionally never closed (see the
+/// module doc) and is leaked via `std::mem::forget` in `main`; on
+/// Unix the guard owns the socket path and removes it on drop.
 #[allow(dead_code)]
 pub(crate) struct SingleInstanceGuard {
+    #[cfg(windows)]
     handle: usize,
+    #[cfg(unix)]
+    socket_path: PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        // Best effort: an abnormal exit leaves the file behind and
+        // the next launch reclaims it as stale.
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
 }
 
 /// Win32 `ERROR_ALREADY_EXISTS` code (mirrors the windows-sys
@@ -106,13 +143,16 @@ fn classify_mutex_outcome(handle_is_null: bool, last_error: u32) -> MutexOutcome
 /// exit 0, while `Failed` must neither forward nor exit 0 (the
 /// launch file would be silently lost and the failure invisible).
 pub(crate) enum SingleInstance {
-    /// This process created the mutex and owns the slot.
+    /// This process claimed the slot (created the Windows mutex or
+    /// bound the Unix socket) and owns it.
     Primary(SingleInstanceGuard),
-    /// The mutex already existed (`ERROR_ALREADY_EXISTS`): a
+    /// Another instance owns the slot (Windows
+    /// `ERROR_ALREADY_EXISTS`; Unix socket already served): a
     /// primary instance is running.
     Duplicate,
-    /// `CreateMutexW` failed outright (no handle) with this
-    /// `GetLastError` code.
+    /// The platform claim failed outright (Windows `CreateMutexW`
+    /// with no handle; Unix bind/connect error) with this OS error
+    /// code.
     Failed(u32),
 }
 
@@ -226,11 +266,135 @@ pub(crate) fn try_acquire_single_instance() -> SingleInstance {
     }
 }
 
-#[cfg(not(windows))]
+/// Socket file name shared by every launch of this app for one user.
+/// The user part keeps only ASCII alphanumerics so the name is valid
+/// on every filesystem; an empty result falls back to `user`.
+#[cfg(unix)]
+fn socket_file_name(user: &str) -> String {
+    let normalized: String = user.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let normalized = if normalized.is_empty() {
+        "user".to_string()
+    } else {
+        normalized
+    };
+    format!("vha-desktop-{normalized}.sock")
+}
+
+/// Resolve the single-instance socket path: the per-login runtime
+/// directory when the session provides one, else the temp directory.
+#[cfg(unix)]
+fn socket_path_for(runtime_dir: Option<&Path>, temp_dir: &Path, user: &str) -> PathBuf {
+    runtime_dir.unwrap_or(temp_dir).join(socket_file_name(user))
+}
+
+#[cfg(unix)]
+fn unix_socket_path() -> PathBuf {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_default();
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    socket_path_for(runtime_dir.as_deref(), &std::env::temp_dir(), &user)
+}
+
+/// Outcome of one Unix socket bind attempt (the analogue of
+/// `MutexOutcome`): the first process to bind the path owns the slot.
+#[cfg(unix)]
+enum SocketClaim {
+    Primary(UnixListener),
+    Duplicate,
+    Failed(u32),
+}
+
+/// Whether a failed connect to an existing socket path means the
+/// socket is stale (its owner exited without unlinking it) rather
+/// than a live instance we must not compete with.
+#[cfg(unix)]
+fn is_stale_connect_error(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+    )
+}
+
+/// Bind the socket and restrict it to the owner. A set-permissions
+/// failure removes the just-created socket so it cannot linger as a
+/// stale entry, then reports the failure.
+#[cfg(unix)]
+fn bind_socket(path: &Path) -> std::io::Result<UnixListener> {
+    let listener = UnixListener::bind(path)?;
+    if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        drop(listener);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(listener)
+}
+
+#[cfg(unix)]
+fn error_code(error: &std::io::Error) -> u32 {
+    error.raw_os_error().unwrap_or(1) as u32
+}
+
+/// Claim the socket path. A successful bind is the claim;
+/// `AddrInUse` is either a live primary (connect succeeds) or a
+/// leftover socket from an abnormal exit (connect refused: unlink
+/// and rebind).
+///
+/// shortcut: two launches reclaiming the same stale socket at once
+/// can both bind (unlink and bind are not atomic) and both start;
+/// add an OS-level lock if that ever matters.
+#[cfg(unix)]
+fn claim_socket(path: &Path) -> SocketClaim {
+    match bind_socket(path) {
+        Ok(listener) => SocketClaim::Primary(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            match UnixStream::connect(path) {
+                Ok(_) => SocketClaim::Duplicate,
+                Err(connect_error) if is_stale_connect_error(connect_error.kind()) => {
+                    let _ = std::fs::remove_file(path);
+                    match bind_socket(path) {
+                        Ok(listener) => SocketClaim::Primary(listener),
+                        Err(error) => SocketClaim::Failed(error_code(&error)),
+                    }
+                }
+                // Cannot tell whether the owner is alive: treat it as
+                // a duplicate so two instances never start.
+                Err(_) => SocketClaim::Duplicate,
+            }
+        }
+        Err(error) => SocketClaim::Failed(error_code(&error)),
+    }
+}
+
+/// The bound listener handed from the claim to the listener thread.
+/// A process-wide slot is needed because `spawn_pipe_listener` only
+/// receives the state and sink (the Windows pipe server likewise
+/// creates its pipe inside the thread).
+#[cfg(unix)]
+static LISTENER_SLOT: std::sync::Mutex<Option<UnixListener>> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
 pub(crate) fn try_acquire_single_instance() -> SingleInstance {
-    // Non-Windows is unverified (entry condition 10): no named-mutex
-    // claim, always primary.
-    SingleInstance::Primary(SingleInstanceGuard { handle: 0 })
+    let path = unix_socket_path();
+    match claim_socket(&path) {
+        SocketClaim::Primary(listener) => {
+            let mut slot = LISTENER_SLOT
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(listener);
+            SingleInstance::Primary(SingleInstanceGuard { socket_path: path })
+        }
+        SocketClaim::Duplicate => SingleInstance::Duplicate,
+        SocketClaim::Failed(code) => SingleInstance::Failed(code),
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+pub(crate) fn try_acquire_single_instance() -> SingleInstance {
+    // Other targets are unverified: no platform claim, always primary.
+    SingleInstance::Primary(SingleInstanceGuard {})
 }
 
 /// Win32 `ERROR_MORE_DATA` code (mirrors the windows-sys constant; kept
@@ -423,6 +587,70 @@ fn run_pipe_server(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
     }
 }
 
+/// How long the Unix listener waits for a connected client to send
+/// data before it stops reading (same bound and reason as the pipe).
+#[cfg(unix)]
+const SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Read one forwarded payload from a connected Unix stream until the
+/// `\n` terminator, EOF or the size cap.
+#[cfg(unix)]
+fn read_socket_payload(stream: &mut UnixStream) -> Vec<u8> {
+    read_socket_payload_with_timeout(stream, SOCKET_READ_TIMEOUT)
+}
+
+/// Bounded variant of [`read_socket_payload`]: a client that connects
+/// but never sends cannot hold the listener thread past `timeout`.
+#[cfg(unix)]
+fn read_socket_payload_with_timeout(stream: &mut UnixStream, timeout: Duration) -> Vec<u8> {
+    let _ = stream.set_read_timeout(Some(timeout));
+    let mut payload = Vec::new();
+    let mut buffer = [0u8; 1024];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                payload.extend_from_slice(&buffer[..read]);
+                if payload.contains(&b'\n') || payload.len() >= MAX_PIPE_PAYLOAD {
+                    break;
+                }
+            }
+            // Timeout or reset: keep what arrived so far.
+            Err(_) => break,
+        }
+    }
+    payload
+}
+
+/// Socket server loop (primary process): one connection per launch,
+/// forever. A failed accept is logged and retried after a short
+/// pause, like the pipe server.
+#[cfg(unix)]
+fn run_socket_server(
+    listener: UnixListener,
+    state: Arc<VhaState>,
+    sink: Arc<dyn vha_core::EventSink>,
+) {
+    for connection in listener.incoming() {
+        match connection {
+            Ok(mut stream) => {
+                let payload = read_socket_payload(&mut stream);
+                if let Some(path) = decode_forward_payload(&payload) {
+                    vha_core::handlers::handle_external_hub_path(
+                        &state,
+                        &sink,
+                        PathBuf::from(path),
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!("vha-desktop: Unix socket accept failed: {error}; retrying");
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+}
+
 /// Spawn the pipe listener thread in the primary process. The
 /// thread is detached (its `JoinHandle` is dropped): it runs for
 /// the process lifetime, accepting one forwarded launch per
@@ -433,7 +661,22 @@ fn run_pipe_server(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
 pub(crate) fn spawn_pipe_listener(state: Arc<VhaState>, sink: Arc<dyn vha_core::EventSink>) {
     #[cfg(windows)]
     std::thread::spawn(move || run_pipe_server(state, sink));
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let listener = LISTENER_SLOT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        match listener {
+            Some(listener) => {
+                std::thread::spawn(move || run_socket_server(listener, state, sink));
+            }
+            None => eprintln!(
+                "vha-desktop: no Unix socket listener was claimed; launch forwarding is unavailable"
+            ),
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (state, sink);
     }
@@ -522,7 +765,20 @@ pub fn forward_launch_file(path: &str) -> bool {
         }
         false
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        if path.trim().is_empty() {
+            return false;
+        }
+        let payload = encode_forward_payload(path);
+        let Ok(mut stream) = UnixStream::connect(unix_socket_path()) else {
+            return false;
+        };
+        // The stream is unbuffered; dropping it after the write
+        // closes the connection and the listener sees EOF.
+        stream.write_all(&payload).is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = path;
         false
@@ -795,5 +1051,111 @@ mod tests {
             DisconnectNamedPipe(server);
             CloseHandle(server);
         }
+    }
+
+    #[cfg(unix)]
+    fn unique_socket_path(label: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "vha-si-test-{}-{label}-{}.sock",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_file_name_keeps_only_ascii_alphanumerics() {
+        assert_eq!(socket_file_name("alice"), "vha-desktop-alice.sock");
+        assert_eq!(socket_file_name("a b.c-1"), "vha-desktop-abc1.sock");
+        assert_eq!(socket_file_name("山田 太郎"), "vha-desktop-user.sock");
+        assert_eq!(socket_file_name(""), "vha-desktop-user.sock");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_path_prefers_the_runtime_directory() {
+        let temp = Path::new("/tmp");
+        assert_eq!(
+            socket_path_for(Some(Path::new("/run/user/1000")), temp, "alice"),
+            PathBuf::from("/run/user/1000/vha-desktop-alice.sock")
+        );
+        assert_eq!(
+            socket_path_for(None, temp, "alice"),
+            PathBuf::from("/tmp/vha-desktop-alice.sock")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_connect_errors_are_refused_or_missing() {
+        assert!(is_stale_connect_error(
+            std::io::ErrorKind::ConnectionRefused
+        ));
+        assert!(is_stale_connect_error(std::io::ErrorKind::NotFound));
+        assert!(!is_stale_connect_error(
+            std::io::ErrorKind::PermissionDenied
+        ));
+        assert!(!is_stale_connect_error(std::io::ErrorKind::WouldBlock));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bound_socket_is_owner_only() {
+        let path = unique_socket_path("mode");
+        let listener = bind_socket(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claim_is_primary_then_duplicate_while_the_listener_lives() {
+        let path = unique_socket_path("claim");
+        let listener = match claim_socket(&path) {
+            SocketClaim::Primary(listener) => listener,
+            _ => panic!("first claim must be primary"),
+        };
+        assert!(matches!(claim_socket(&path), SocketClaim::Duplicate));
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_socket_from_an_abnormal_exit_is_reclaimed() {
+        let path = unique_socket_path("stale");
+        // Bind then drop without unlinking: the file stays behind
+        // and connects are refused, like a crashed primary.
+        drop(bind_socket(&path).unwrap());
+        assert!(path.exists());
+        let listener = match claim_socket(&path) {
+            SocketClaim::Primary(listener) => listener,
+            _ => panic!("a stale socket must be reclaimed"),
+        };
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_payload_round_trips_and_respects_the_timeout() {
+        let (mut reader, mut writer) = UnixStream::pair().unwrap();
+        let expected = r"/home/alice/私のハブ.vha2";
+        writer.write_all(&encode_forward_payload(expected)).unwrap();
+        drop(writer);
+        let payload = read_socket_payload_with_timeout(&mut reader, Duration::from_secs(2));
+        assert_eq!(decode_forward_payload(&payload).as_deref(), Some(expected));
+
+        // A silent client stops at the timeout instead of blocking.
+        let (mut reader, writer) = UnixStream::pair().unwrap();
+        let start = std::time::Instant::now();
+        let payload = read_socket_payload_with_timeout(&mut reader, Duration::from_millis(100));
+        assert!(payload.is_empty());
+        assert!(start.elapsed() < Duration::from_secs(2));
+        drop(writer);
     }
 }
