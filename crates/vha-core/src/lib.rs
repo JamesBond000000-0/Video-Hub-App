@@ -2,6 +2,7 @@
 //! be shared and tested independently of the desktop shell. Modules are
 //! added incrementally as they move out of `src-tauri`.
 
+pub mod ai_tags;
 pub mod events;
 pub mod face;
 pub mod face_batch;
