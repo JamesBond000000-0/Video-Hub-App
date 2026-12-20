@@ -62,6 +62,13 @@ pub enum CoreEvent {
   /// `[hash, message]` one item failed indexing, or the run aborted
   /// (empty hash on cancel or hub switch).
   SemanticError,
+  /// `[done, total, fileName]` AI tagging queue progress.
+  TaggingProgress,
+  /// `[hash]` one thumbnail's AI tags were saved.
+  TaggingDone,
+  /// `[hash, message]` one item failed tagging, or the run aborted
+  /// (empty hash on cancel or hub switch).
+  TaggingError,
   /// `[path]` the media scan is watching this directory.
   StartedWatchingThisDir,
   /// `[path]` the media scan found all files in this directory.
@@ -103,6 +110,9 @@ impl CoreEvent {
       CoreEvent::SemanticProgress => "semantic-progress",
       CoreEvent::SemanticDone => "semantic-done",
       CoreEvent::SemanticError => "semantic-error",
+      CoreEvent::TaggingProgress => "tagging-progress",
+      CoreEvent::TaggingDone => "tagging-done",
+      CoreEvent::TaggingError => "tagging-error",
       CoreEvent::StartedWatchingThisDir => "started-watching-this-dir",
       CoreEvent::AllFilesFoundInDir => "all-files-found-in-dir",
       CoreEvent::NewVideoMeta => "new-video-meta",
@@ -140,6 +150,9 @@ impl CoreEvent {
       "semantic-progress" => Some(CoreEvent::SemanticProgress),
       "semantic-done" => Some(CoreEvent::SemanticDone),
       "semantic-error" => Some(CoreEvent::SemanticError),
+      "tagging-progress" => Some(CoreEvent::TaggingProgress),
+      "tagging-done" => Some(CoreEvent::TaggingDone),
+      "tagging-error" => Some(CoreEvent::TaggingError),
       "started-watching-this-dir" => Some(CoreEvent::StartedWatchingThisDir),
       "all-files-found-in-dir" => Some(CoreEvent::AllFilesFoundInDir),
       "new-video-meta" => Some(CoreEvent::NewVideoMeta),
@@ -156,7 +169,7 @@ mod tests {
 
   /// Every variant, written out in full so a new variant must be added
   /// here and round-trip through its wire name.
-  const ALL: [CoreEvent; 30] = [
+  const ALL: [CoreEvent; 33] = [
     CoreEvent::ShowMsgDialog,
     CoreEvent::ImportProgressUpdate,
     CoreEvent::OpenHubFileFromOs,
@@ -182,6 +195,9 @@ mod tests {
     CoreEvent::SemanticProgress,
     CoreEvent::SemanticDone,
     CoreEvent::SemanticError,
+    CoreEvent::TaggingProgress,
+    CoreEvent::TaggingDone,
+    CoreEvent::TaggingError,
     CoreEvent::StartedWatchingThisDir,
     CoreEvent::AllFilesFoundInDir,
     CoreEvent::NewVideoMeta,

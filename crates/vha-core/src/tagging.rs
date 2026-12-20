@@ -8,14 +8,21 @@
 //! 224, ImageNet mean/std normalization, channels-first layout.
 
 use std::{
-  path::Path,
-  sync::{Mutex, MutexGuard},
+  collections::HashMap,
+  fs,
+  path::{Path, PathBuf},
+  sync::{Arc, Mutex, MutexGuard},
 };
 
 use ort::{session::Session, value::Tensor};
 use serde_json::Value;
 
-use crate::face_infer::OrtSessionFactory;
+use crate::{
+  EventSink,
+  ai_tags,
+  face_infer::OrtSessionFactory,
+  state::VhaState,
+};
 
 /// Side of the square input the DINO vision encoder expects.
 pub const DINO_INPUT_SIZE: u32 = 224;
@@ -205,6 +212,153 @@ impl TaggingEngine {
       Self::Gemma(engine) => engine.embed_thumbnail(jpeg),
     }
   }
+
+  /// Canonical name of the loaded model, recorded in saved AI tags.
+  pub fn model_name(&self) -> &'static str {
+    match self {
+      Self::Dino(_) => DINO_MODEL_NAME,
+      Self::Gemma(_) => GEMMA_MODEL_NAME,
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Batch worker
+// ---------------------------------------------------------------------------
+
+fn unix_now() -> u64 {
+  std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|elapsed| elapsed.as_secs())
+    .unwrap_or(0)
+}
+
+/// The item loop of a tagging run, separated from the thread and the
+/// engine so it can be tested with a fake embedder: `embed` turns one
+/// thumbnail's JPEG bytes into a vector. Emits `tagging-progress` before
+/// each item, `tagging-done` after its AI tags are saved, and
+/// `tagging-error` when it fails (the queue continues). When `generation`
+/// is stale (cancel or hub switch) the run stops at the next item
+/// boundary with an abort event.
+#[allow(clippy::too_many_arguments)]
+fn run_tagging_job(
+  state: &VhaState,
+  sink: &dyn EventSink,
+  asset_dir: &Path,
+  items: Vec<(String, PathBuf)>,
+  model: &str,
+  examples: &HashMap<String, Vec<Vec<f32>>>,
+  threshold: f64,
+  generation: u64,
+  embed: &mut dyn FnMut(&[u8]) -> Result<Vec<f32>, String>,
+) {
+  let total = items.len();
+  for (done, (hash, thumbnail)) in items.into_iter().enumerate() {
+    if !state.background_work_is_current(generation) {
+      eprintln!("AI tagging cancelled (background generation changed)");
+      // A terminal event: the progress row belongs to this run, and
+      // nothing else would clear it when the run stops early. The empty
+      // hash marks a run-level abort (no single item failed).
+      sink.emit(
+        "tagging-error",
+        vec![
+          Value::String(String::new()),
+          Value::String("AI タグ付けを中止しました".to_string()),
+        ],
+      );
+      return;
+    }
+    let file_name = thumbnail
+      .file_name()
+      .map(|name| name.to_string_lossy().into_owned())
+      .unwrap_or_default();
+    sink.emit(
+      "tagging-progress",
+      vec![
+        Value::from(done as u64),
+        Value::from(total as u64),
+        Value::String(file_name),
+      ],
+    );
+    let result = fs::read(&thumbnail)
+      .map_err(|error| {
+        format!(
+          "サムネイルを読み込めません {}: {error}",
+          thumbnail.display()
+        )
+      })
+      .and_then(|jpeg| embed(&jpeg))
+      .and_then(|embedding| {
+        let classified = ai_tags::classify(&embedding, examples, threshold);
+        let mut entry = ai_tags::load_ai_tags(asset_dir, &hash)?.unwrap_or_default();
+        ai_tags::merge_dismissed(&mut entry, classified);
+        entry.model = model.to_string();
+        entry.created_at = unix_now();
+        ai_tags::save_ai_tags(asset_dir, &hash, &entry)
+      });
+    match result {
+      Ok(()) => sink.emit("tagging-done", vec![Value::String(hash)]),
+      Err(error) => {
+        eprintln!("AI tagging failed for {hash}: {error}");
+        sink.emit(
+          "tagging-error",
+          vec![Value::String(hash), Value::String(error)],
+        );
+      }
+    }
+  }
+}
+
+/// Run the queue `(hash, thumbnail full path)` on a worker thread, one
+/// thumbnail at a time, classifying each embedding against `examples` and
+/// saving the merged AI tags. Emits:
+///
+/// - `tagging-progress [done, total, fileName]` before each item,
+/// - `tagging-done [hash]` after its tags are saved,
+/// - `tagging-error [hash, message]` when it fails (the queue continues
+///   with the next item).
+///
+/// The job stops between items when the background generation changes.
+pub fn start_tagging_job(
+  state: &Arc<VhaState>,
+  sink: &Arc<dyn EventSink>,
+  engine: &Arc<Mutex<TaggingEngine>>,
+  asset_dir: PathBuf,
+  items: Vec<(String, PathBuf)>,
+  examples: HashMap<String, Vec<Vec<f32>>>,
+  threshold: f64,
+) -> Result<(), String> {
+  let generation = state.background_generation();
+  let model = {
+    let engine = engine
+      .lock()
+      .map_err(|_| "AI タグ付けエンジンの状態が不正です".to_string())?;
+    engine.model_name().to_string()
+  };
+  let state = Arc::clone(state);
+  let sink = Arc::clone(sink);
+  let engine = Arc::clone(engine);
+  std::thread::spawn(move || {
+    let _sleep_guard = crate::sleep::SleepGuard::acquire();
+    let mut embed = |jpeg: &[u8]| -> Result<Vec<f32>, String> {
+      let engine = engine
+        .lock()
+        .map_err(|_| "AI タグ付けエンジンの状態が不正です".to_string())?;
+      engine.embed_thumbnail(jpeg)
+    };
+    run_tagging_job(
+      &state,
+      sink.as_ref(),
+      &asset_dir,
+      items,
+      &model,
+      &examples,
+      threshold,
+      generation,
+      &mut embed,
+    );
+  });
+  Ok(())
 }
 
 #[cfg(test)]
@@ -369,5 +523,199 @@ mod tests {
       same > different,
       "the same image should rank above a different one"
     );
+  }
+
+  // -- batch worker ---------------------------------------------------------
+
+  #[derive(Default)]
+  struct RecordingSink {
+    events: Mutex<Vec<(String, Vec<Value>)>>,
+  }
+
+  impl EventSink for RecordingSink {
+    fn emit(&self, channel: &str, args: Vec<Value>) {
+      self
+        .events
+        .lock()
+        .expect("recorded events")
+        .push((channel.to_string(), args));
+    }
+  }
+
+  fn event_names(sink: &RecordingSink) -> Vec<String> {
+    sink
+      .events
+      .lock()
+      .expect("events")
+      .iter()
+      .map(|(channel, _)| channel.clone())
+      .collect()
+  }
+
+  fn upload(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, bytes).expect("write thumbnail");
+    path
+  }
+
+  fn seeded_entry(tags: Vec<ai_tags::AiTag>, dismissed: Vec<&str>) -> ai_tags::AiTagEntry {
+    ai_tags::AiTagEntry {
+      model: "old-model".to_string(),
+      created_at: 1,
+      tags,
+      dismissed: dismissed.into_iter().map(str::to_string).collect(),
+    }
+  }
+
+  #[test]
+  fn tagging_job_saves_classified_tags_and_respects_dismissed() {
+    let dir = temp_dir("job");
+    let red = upload(&dir, "red.jpg", b"red");
+    let blue = upload(&dir, "blue.jpg", b"blue");
+    // Existing sidecars: a lower-score tag that must keep its max, and a
+    // dismissed tag that must never come back.
+    ai_tags::save_ai_tags(
+      &dir,
+      "red",
+      &seeded_entry(vec![ai_tags::AiTag { name: "cat".into(), score: 0.4 }], vec![]),
+    )
+    .expect("seed red");
+    ai_tags::save_ai_tags(
+      &dir,
+      "blue",
+      &seeded_entry(vec![ai_tags::AiTag { name: "cat".into(), score: 0.4 }], vec!["dog"]),
+    )
+    .expect("seed blue");
+
+    let state = VhaState::new().expect("state");
+    let sink = RecordingSink::default();
+    let mut examples = HashMap::new();
+    examples.insert("cat".to_string(), vec![vec![1.0, 0.0]]);
+    examples.insert("dog".to_string(), vec![vec![0.0, 1.0]]);
+    let generation = state.background_generation();
+    let mut embed = |jpeg: &[u8]| -> Result<Vec<f32>, String> {
+      match jpeg {
+        b"red" => Ok(vec![1.0, 0.0]),
+        b"blue" => Ok(vec![0.0, 1.0]),
+        other => Err(format!("unexpected thumbnail {other:?}")),
+      }
+    };
+    run_tagging_job(
+      &state,
+      &sink,
+      &dir,
+      vec![("red".to_string(), red), ("blue".to_string(), blue)],
+      "test-model",
+      &examples,
+      0.5,
+      generation,
+      &mut embed,
+    );
+
+    assert_eq!(
+      event_names(&sink),
+      vec!["tagging-progress", "tagging-done", "tagging-progress", "tagging-done"]
+    );
+    {
+      let events = sink.events.lock().expect("events");
+      assert_eq!(
+        events[0].1,
+        vec![
+          Value::from(0u64),
+          Value::from(2u64),
+          Value::String("red.jpg".into())
+        ]
+      );
+      assert_eq!(events[1].1, vec![Value::String("red".into())]);
+      assert_eq!(events[2].1[0], Value::from(1u64));
+      assert_eq!(events[2].1[1], Value::from(2u64));
+      assert_eq!(events[2].1[2], Value::String("blue.jpg".into()));
+      assert_eq!(events[3].1, vec![Value::String("blue".into())]);
+    }
+
+    let red_entry = ai_tags::load_ai_tags(&dir, "red").expect("load red").expect("saved");
+    assert_eq!(red_entry.model, "test-model");
+    assert!(red_entry.created_at > 0);
+    assert_eq!(
+      red_entry.tags,
+      vec![ai_tags::AiTag { name: "cat".into(), score: 1.0 }]
+    );
+    let blue_entry = ai_tags::load_ai_tags(&dir, "blue").expect("load blue").expect("saved");
+    assert_eq!(blue_entry.model, "test-model");
+    assert_eq!(
+      blue_entry.tags,
+      vec![ai_tags::AiTag { name: "cat".into(), score: 0.4 }],
+      "a classified tag below threshold keeps the stored score"
+    );
+    assert_eq!(blue_entry.dismissed, vec!["dog".to_string()]);
+    fs::remove_dir_all(&dir).expect("cleanup");
+  }
+
+  #[test]
+  fn tagging_job_reports_a_missing_thumbnail_as_an_item_error() {
+    let dir = temp_dir("job-error");
+    let state = VhaState::new().expect("state");
+    let sink = RecordingSink::default();
+    let generation = state.background_generation();
+    let mut embed = |_: &[u8]| -> Result<Vec<f32>, String> {
+      panic!("a missing thumbnail must fail before embedding");
+    };
+    run_tagging_job(
+      &state,
+      &sink,
+      &dir,
+      vec![("missing".to_string(), dir.join("missing.jpg"))],
+      "test-model",
+      &HashMap::new(),
+      0.5,
+      generation,
+      &mut embed,
+    );
+
+    assert_eq!(event_names(&sink), vec!["tagging-progress", "tagging-error"]);
+    let events = sink.events.lock().expect("events");
+    assert_eq!(events[1].1[0], Value::String("missing".into()));
+    assert!(
+      events[1].1[1]
+        .as_str()
+        .is_some_and(|message| message.contains("missing.jpg"))
+    );
+    drop(events);
+    assert!(ai_tags::load_ai_tags(&dir, "missing").expect("load").is_none());
+    fs::remove_dir_all(&dir).expect("cleanup");
+  }
+
+  #[test]
+  fn tagging_job_aborts_with_empty_hash_when_generation_changed() {
+    let dir = temp_dir("job-cancel");
+    let state = VhaState::new().expect("state");
+    let sink = RecordingSink::default();
+    let generation = state.background_generation();
+    state.cancel_background_work();
+    let mut embed = |_: &[u8]| -> Result<Vec<f32>, String> {
+      panic!("no thumbnail may be embedded after a cancel");
+    };
+    run_tagging_job(
+      &state,
+      &sink,
+      &dir,
+      vec![("a".to_string(), dir.join("thumb.jpg"))],
+      "test-model",
+      &HashMap::new(),
+      0.5,
+      generation,
+      &mut embed,
+    );
+    let events = sink.events.lock().expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "tagging-error");
+    assert_eq!(events[0].1[0], Value::String(String::new()));
+    assert!(
+      events[0].1[1]
+        .as_str()
+        .is_some_and(|message| !message.is_empty())
+    );
+    assert!(!ai_tags::ai_tags_dir(&dir).exists(), "nothing may be saved");
+    fs::remove_dir_all(&dir).expect("cleanup");
   }
 }

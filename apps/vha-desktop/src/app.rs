@@ -319,6 +319,7 @@ fn handle_event(
     mut face_index_version: Signal<u64>,
     mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
     mut semantic_progress: Signal<Option<crate::home::SemanticProgress>>,
+    mut tagging_progress: Signal<Option<crate::home::SemanticProgress>>,
     mut semantic_index: Signal<Arc<std::collections::HashMap<String, SemanticEntry>>>,
     mut semantic_query: Signal<String>,
     mut similar_target: Signal<Option<String>>,
@@ -906,6 +907,44 @@ fn handle_event(
             }
             let progress = semantic_progress.read().clone();
             semantic_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::Error { hash },
+            ));
+        }
+        // args: [done, total, fileName]; the item at `done` is starting.
+        // The tagging row shares the queue-progress shape with the
+        // semantic row; its own UI and label arrive with the tagging
+        // slice.
+        CoreEvent::TaggingProgress => {
+            let progress = tagging_progress.read().clone();
+            tagging_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::Started {
+                    done: arg_u64(&args, 0),
+                    total: arg_u64(&args, 1),
+                    file_name: arg_text(&args, 2),
+                },
+            ));
+        }
+        // args: [hash]; one thumbnail's AI tags were saved.
+        CoreEvent::TaggingDone => {
+            let progress = tagging_progress.read().clone();
+            tagging_progress.set(crate::home::semantic_event_applied(
+                &progress,
+                &crate::home::SemanticEvent::ItemDone,
+            ));
+        }
+        // args: [hash, message]; an item error only steps the row (the
+        // tagging UI slice surfaces its message). An empty hash is a
+        // run-level abort (cancel or hub switch): no item owns the row,
+        // so it is cleared and the message shown.
+        CoreEvent::TaggingError => {
+            let hash = arg_text(&args, 0);
+            if hash.is_empty() {
+                status_note.set(arg_text(&args, 1));
+            }
+            let progress = tagging_progress.read().clone();
+            tagging_progress.set(crate::home::semantic_event_applied(
                 &progress,
                 &crate::home::SemanticEvent::Error { hash },
             ));
@@ -2057,6 +2096,10 @@ pub fn App() -> Element {
     // Semantic index progress row (None = no run); the worker lives in
     // core.
     let semantic_progress = use_signal(|| None::<crate::home::SemanticProgress>);
+    // AI tagging progress row (None = no run), the same queue shape as
+    // the semantic row until the tagging UI slice gives it its own
+    // label and controls.
+    let tagging_progress = use_signal(|| None::<crate::home::SemanticProgress>);
     // Semantic search state (Slice 4): the hub's embedding index (Arc,
     // like `transcript_index`), the text query and its debounced cached
     // embedding, the similar-to target set from the context menu, and
@@ -2219,6 +2262,7 @@ pub fn App() -> Element {
                         face_index_version,
                         transcription_progress,
                         semantic_progress,
+                        tagging_progress,
                         semantic_index,
                         semantic_query,
                         similar_target,
