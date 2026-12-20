@@ -59,6 +59,7 @@ use crate::tags::{
     TagMutation, display_tags, item_matches_tag_filters, manual_tag_suggestion,
 };
 
+mod ai_tags_ui;
 mod bins_panel;
 mod duplicates_panel;
 mod export_ui;
@@ -70,6 +71,13 @@ mod semantic_ui;
 mod smart_bins_panel;
 mod tiles;
 
+use self::ai_tags_ui::{
+    ai_tag_pairs, ai_tags_for, ai_tags_match_index,
+};
+pub(crate) use self::ai_tags_ui::{
+    AiTagAction, apply_ai_tag_action, collect_example_images, example_target_path,
+    manual_examples, merge_example_embeddings, refresh_ai_tag_index, tagging_progress_text,
+};
 use self::bins_panel::BinsPanel;
 use self::duplicates_panel::DuplicatesPanel;
 pub(crate) use self::export_ui::{
@@ -846,6 +854,8 @@ pub fn matches_tag_filters_for_item(
         auto_file_on,
         auto_folder_on,
         tag_colors,
+        &[],
+        false,
     );
     item_matches_tag_filters(&display, union, intersection, exclusion)
 }
@@ -1117,6 +1127,12 @@ pub struct FilterProps {
     pub intersection_on: bool,
     /// `buttonSettings.tagExclusion.toggled` (default false).
     pub exclusion_on: bool,
+    /// `buttonSettings.aiTags.toggled` (default true): shows AI chips in
+    /// the details pane, rows, tiles and tray.
+    pub ai_tags_on: bool,
+    /// App-owned AI tag name filter (every token must be one of the
+    /// item's AI tags; exact case).
+    pub ai_tag_tokens: Signal<Vec<String>>,
     // Query pipeline props (Phase 3 Slice 7, Task 2): App-owned
     // Signals (sort mode + shuffle seed, seven token sets, six
     // range bounds, connected sources, the three search-variant
@@ -1470,6 +1486,15 @@ pub fn HomeView(
     auto_file_on: bool,
     /// `buttonSettings.autoFolderTags.toggled` (default false).
     auto_folder_on: bool,
+    /// App-owned AI tag sidecar index (hash -> entry): rebuilt on hub
+    /// open, refreshed per tagged item, and read by the chip/filter UI.
+    ai_tag_index: Signal<Arc<std::collections::HashMap<String, vha_core::ai_tags::AiTagEntry>>>,
+    /// One AI chip action (dismiss / promote / example) applied by the
+    /// App to the sidecar (and the hub for a promotion).
+    on_ai_tag_action: EventHandler<AiTagAction>,
+    /// Queue an AI tagging run (toolbar button): `(hash, thumbnail
+    /// file)` pairs for the filtered items.
+    on_tagging_run: EventHandler<Vec<(String, PathBuf)>>,
     /// App-owned folder navigation path (`""` = root, else a core
     /// `partialPath` like `"/sub/inner"`).
     folder_path: Signal<String>,
@@ -1732,6 +1757,10 @@ pub fn HomeView(
     let union_now = filters.tag_union.read().clone();
     let intersection_now = filters.tag_intersection.read().clone();
     let exclusion_now = filters.tag_exclusion.read().clone();
+    // AI tag index + name filter for the chip renderers and the pipeline
+    // (the Arc clone shares the map; per-item lookups do not copy it).
+    let ai_index_now = ai_tag_index.read().clone();
+    let ai_tag_tokens_now = filters.ai_tag_tokens.read().clone();
     let tag_colors = hub_object
         .get("tagColors")
         .cloned()
@@ -1764,6 +1793,7 @@ pub fn HomeView(
                     &intersection_now,
                     &exclusion_now,
                 )
+                && ai_tags_match_index(&ai_index_now, &item.hash, &ai_tag_tokens_now)
         })
         .cloned()
         .collect();
@@ -1989,6 +2019,10 @@ pub fn HomeView(
     // count stays pre-folder-collapse: folder synthetics never
     // change it.
     let filtered_count = filtered.len();
+    // AI tagging button input: the filtered items snapshot. The queue is
+    // built on click (it stats every thumbnail, so it must not run per
+    // render); the Arc keeps the handler capture a pointer clone.
+    let tagging_items = Arc::new(filtered.clone());
     let mode = *view_mode.read();
     let show_folders_now = *show_folders.read();
     let folder_active = folder_stage_active(show_folders_now, mode);
@@ -2099,6 +2133,8 @@ pub fn HomeView(
                 auto_file_on,
                 auto_folder_on,
                 &tag_colors,
+                &ai_tag_pairs(&ai_tags_for(&ai_index_now, &item.hash)),
+                filters.ai_tags_on,
             )
         })
         .unwrap_or_default();
@@ -3024,6 +3060,22 @@ pub fn HomeView(
                     },
                     {t("home.semantic.button")}
                 }
+                button {
+                    class: "btn",
+                    title: t("home.tagging.title"),
+                    onclick: {
+                        let queue_items = tagging_items.clone();
+                        let queue_hub = hub_object.clone();
+                        let queue_hub_path = hub_path;
+                        move |_| {
+                            let queue = hub_asset_folder(&queue_hub_path.read(), &queue_hub)
+                                .map(|folder| semantic_queue(queue_items.as_slice(), &folder))
+                                .unwrap_or_default();
+                            on_tagging_run.call(queue);
+                        }
+                    },
+                    {t("home.tagging.button")}
+                }
             }
             if !union_now.is_empty()
                 || !intersection_now.is_empty()
@@ -3104,6 +3156,71 @@ pub fn HomeView(
             // (controlled by their settings toggles via
             // `on_query_toggle`).
             div { class: "filter-panel",
+                // Tag source toggles: manual / automatic (file + folder) /
+                // AI chips. The same buttonSettings keys the Settings screen
+                // edits, persisted through on_query_toggle.
+                div { style: "display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 6px;",
+                    span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.tagSources")} }
+                    label { style: "font-size: 12px;",
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "manualTags",
+                            checked: manual_tags_on,
+                            onclick: {
+                                let toggle = filters.on_query_toggle;
+                                let next = !manual_tags_on;
+                                move |_| toggle.call(("manualTags", next))
+                            },
+                        }
+                        " " {t("home.filters.tagSourceManual")}
+                    }
+                    label { style: "font-size: 12px;",
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "autoTags",
+                            checked: auto_file_on || auto_folder_on,
+                            onclick: {
+                                let toggle = filters.on_query_toggle;
+                                let next = !(auto_file_on || auto_folder_on);
+                                move |_| {
+                                    toggle.call(("autoFileTags", next));
+                                    toggle.call(("autoFolderTags", next));
+                                }
+                            },
+                        }
+                        " " {t("home.filters.tagSourceAuto")}
+                    }
+                    label { style: "font-size: 12px;",
+                        input {
+                            r#type: "checkbox",
+                            "aria-label": "aiTags",
+                            checked: filters.ai_tags_on,
+                            onclick: {
+                                let toggle = filters.on_query_toggle;
+                                let mut ai_tokens = filters.ai_tag_tokens;
+                                let next = !filters.ai_tags_on;
+                                move |_| {
+                                    toggle.call(("aiTags", next));
+                                    if !next {
+                                        ai_tokens.set(Vec::new());
+                                    }
+                                }
+                            },
+                        }
+                        " " {t("home.filters.tagSourceAi")}
+                    }
+                }
+                if filters.ai_tags_on {
+                    TagFilterRow {
+                        label: t("home.filters.aiTags"),
+                        input_id: "aiTags",
+                        placeholder: t("home.filters.aiTagsPlaceholder"),
+                        clear_aria: "clear aiTags",
+                        set: filters.ai_tag_tokens,
+                        toggle_on: true,
+                        mounted_inputs: search_inputs_mounted,
+                    }
+                }
                 if filters.sort_order_on {
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 6px;",
                         label {
@@ -3676,11 +3793,13 @@ pub fn HomeView(
                                             selection_indices.contains(&item.index);
                                         let title = if item.clean_name.is_empty() { item.file_name.clone() } else { item.clean_name.clone() };
                                         // `showTags` shortcut: the displayed tag
-                                        // names under the tile caption (thumb
+                                        // chips under the tile caption (thumb
                                         // grid only; the fixed row budget above
                                         // reserves the extra line while on).
-                                        let tile_tags = if display.show_tags_on && is_thumb_grid {
-                                            let chips = display_tags(
+                                        // Each chip keeps its source color, so
+                                        // AI tags read violet like in the pane.
+                                        let tile_chips = if display.show_tags_on && is_thumb_grid {
+                                            display_tags(
                                                 &item.tags,
                                                 &item.clean_name,
                                                 &item.partial_path,
@@ -3688,14 +3807,11 @@ pub fn HomeView(
                                                 auto_file_on,
                                                 auto_folder_on,
                                                 &tag_colors,
-                                            );
-                                            chips
-                                                .into_iter()
-                                                .map(|chip| chip.name)
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
+                                                &ai_tag_pairs(&ai_tags_for(&ai_index_now, &item.hash)),
+                                                filters.ai_tags_on,
+                                            )
                                         } else {
-                                            String::new()
+                                            Vec::new()
                                         };
                                         // Files-row labels (Task 3): mapped
                                         // display strings with derived
@@ -4470,6 +4586,8 @@ pub fn HomeView(
                                                             auto_file_on,
                                                             auto_folder_on,
                                                             &tag_colors,
+                                                            &ai_tag_pairs(&ai_tags_for(&ai_index_now, &item.hash)),
+                                                            filters.ai_tags_on,
                                                         );
                                                         let row_tag_suggestion = manual_tag_suggestion(
                                                             &all_manual_tags,
@@ -4513,6 +4631,7 @@ pub fn HomeView(
                                                                         on_meta_mutate,
                                                                         on_tag_mutate,
                                                                         on_tag_filter_autoset,
+                                                                        on_ai_tag_action,
                                                                         on_open,
                                                                         compact: true,
                                                                         manual_tags_on,
@@ -4540,7 +4659,14 @@ pub fn HomeView(
                                                         p {
                                                             class: "meta",
                                                             style: "margin:0; font-size: var(--fs-xs); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color: var(--text-muted);",
-                                                            "{tile_tags}"
+                                                            for chip in tile_chips {
+                                                                span {
+                                                                    key: "{chip.name}",
+                                                                    title: "{chip.name}",
+                                                                    style: "color: {chip.color}; margin-right: 4px;",
+                                                                    "{chip.name}"
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -4629,6 +4755,7 @@ pub fn HomeView(
                                 on_meta_mutate,
                                 on_tag_mutate,
                                 on_tag_filter_autoset,
+                                on_ai_tag_action,
                                 on_open,
                                 compact: false,
                                 manual_tags_on,

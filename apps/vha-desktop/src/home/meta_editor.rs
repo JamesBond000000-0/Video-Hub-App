@@ -5,6 +5,7 @@ use dioxus::prelude::*;
 use crate::i18n::{t, t_args};
 use crate::tags::{TagChip, TagMutation, TagSort, TagSource, tag_text_color};
 
+use super::ai_tags_ui::AiTagAction;
 use super::tiles::show_duration_row;
 use super::{
     GridItem, MetaMutation, bitrate_label, editor_display, format_duration,
@@ -95,6 +96,9 @@ pub(super) fn MetaEditor(
     on_meta_mutate: EventHandler<MetaMutation>,
     on_tag_mutate: EventHandler<TagMutation>,
     on_tag_filter_autoset: EventHandler<TagSort>,
+    /// AI chip actions (dismiss / promote to manual / register example):
+    /// the App applies them to the sidecar (and the hub for a promotion).
+    on_ai_tag_action: EventHandler<AiTagAction>,
     on_open: EventHandler<(usize, Option<usize>)>,
     /// Row compact-spacing variant (Slice 11, Task 2): `true`
     /// only in Details/Details2 rows — `<p>` margins reset
@@ -416,10 +420,16 @@ pub(super) fn MetaEditor(
                     for chip in chips {
                         {
                             let is_manual = chip.source == TagSource::Manual;
-                            let chip_title = if is_manual {
-                                t("home.meta.chipTitleManual")
-                            } else {
-                                t("home.meta.chipTitleAuto")
+                            let is_ai = chip.source == TagSource::Ai;
+                            let chip_title = match chip.source {
+                                TagSource::Manual => t("home.meta.chipTitleManual"),
+                                TagSource::AutoFile | TagSource::AutoFolder => {
+                                    t("home.meta.chipTitleAuto")
+                                }
+                                TagSource::Ai => t_args(
+                                    "home.meta.chipTitleAi",
+                                    &[("score", &format!("{:.2}", chip.score.unwrap_or(0.0)))],
+                                ),
                             };
                             let removable = chip.removable;
                             let chip_bg = chip.color.clone();
@@ -430,6 +440,7 @@ pub(super) fn MetaEditor(
                             let palette_name = chip.name.clone();
                             let remove_name = chip.name.clone();
                             let displayed_index = item.index;
+                            let displayed_hash = item.hash.clone();
                             let chip_batch = batch_on;
                             let chip_selection = selection_indices.clone();
                             let chip_mutate = on_tag_mutate;
@@ -441,6 +452,13 @@ pub(super) fn MetaEditor(
                             let mut context_pos = picker_pos;
                             let mut palette_picker = picker_tag;
                             let mut palette_pos = picker_pos;
+                            let chip_ai_action = on_ai_tag_action;
+                            let dismiss_tag = chip.name.clone();
+                            let dismiss_hash = displayed_hash.clone();
+                            let promote_tag = chip.name.clone();
+                            let promote_hash = displayed_hash.clone();
+                            let example_tag = chip.name.clone();
+                            let example_hash = displayed_hash.clone();
                             rsx! {
                                 span {
                                     key: "{chip_name}",
@@ -451,6 +469,11 @@ pub(super) fn MetaEditor(
                                     style: format!("background: {chip_bg}; color: {chip_fg};"),
                                     onclick: move |e: MouseEvent| {
                                         e.stop_propagation();
+                                        // AI chips have no filter gesture: the
+                                        // chip's own buttons edit the sidecar.
+                                        if is_ai {
+                                            return;
+                                        }
                                         let modifiers = e.modifiers();
                                         // Gesture precedence: batch > Alt-remove-batch >
                                         // Shift-exclusion > plain. In batch mode the
@@ -499,6 +522,48 @@ pub(super) fn MetaEditor(
                                         }
                                     },
                                     "{chip_name}"
+                                    if is_ai {
+                                        button {
+                                            title: t("home.meta.aiDismiss"),
+                                            "aria-label": t("home.meta.aiDismiss"),
+                                            class: "btn btn-ghost",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                chip_ai_action.call(AiTagAction::Dismiss {
+                                                    hash: dismiss_hash.clone(),
+                                                    tag: dismiss_tag.clone(),
+                                                });
+                                            },
+                                            "×"
+                                        }
+                                        button {
+                                            title: t("home.meta.aiPromote"),
+                                            "aria-label": t("home.meta.aiPromote"),
+                                            class: "btn btn-ghost",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                chip_ai_action.call(AiTagAction::PromoteToManual {
+                                                    index: displayed_index,
+                                                    hash: promote_hash.clone(),
+                                                    tag: promote_tag.clone(),
+                                                });
+                                            },
+                                            {t("home.meta.aiPromoteShort")}
+                                        }
+                                        button {
+                                            title: t("home.meta.aiExample"),
+                                            "aria-label": t("home.meta.aiExample"),
+                                            class: "btn btn-ghost",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                chip_ai_action.call(AiTagAction::RegisterExample {
+                                                    hash: example_hash.clone(),
+                                                    tag: example_tag.clone(),
+                                                });
+                                            },
+                                            {t("home.meta.aiExampleShort")}
+                                        }
+                                    }
                                     if removable {
                                         button {
                                             title: t("home.meta.removeTag"),

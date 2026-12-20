@@ -240,6 +240,43 @@ pub fn semantic_enabled(settings: &Value) -> bool {
     app_state_bool(settings, "semanticSearchEnabled", false)
 }
 
+/// AI tagging model (`appState.taggingModel`): the canonical model name
+/// (`dinov3-vits16` or the Gemma embedding model). Unknown/empty values
+/// resolve to the DINO default, exactly like the core selector.
+pub fn tagging_model(settings: &Value) -> String {
+    vha_core::tagging::normalize_model_name(&app_state_str(settings, "taggingModel")).to_string()
+}
+
+pub fn set_tagging_model(settings: &mut Value, model: &str) {
+    set_app_state_str(
+        settings,
+        "taggingModel",
+        vha_core::tagging::normalize_model_name(model),
+    );
+}
+
+/// Default AI tag threshold: a tag must score at least this cosine to be
+/// kept. The same value core classifies with.
+pub const TAGGING_THRESHOLD_DEFAULT: f64 = 0.5;
+
+/// AI tag threshold (`appState.taggingThreshold`, clamped to `0.0..=1.0`;
+/// non-finite/absent values read the default).
+pub fn tagging_threshold(settings: &Value) -> f64 {
+    app_state_f64(settings, "taggingThreshold")
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.0, 1.0))
+        .unwrap_or(TAGGING_THRESHOLD_DEFAULT)
+}
+
+pub fn set_tagging_threshold(settings: &mut Value, threshold: f64) {
+    let threshold = if threshold.is_finite() {
+        threshold.clamp(0.0, 1.0)
+    } else {
+        TAGGING_THRESHOLD_DEFAULT
+    };
+    set_app_state_f64(settings, "taggingThreshold", threshold);
+}
+
 pub fn set_semantic_enabled(settings: &mut Value, enabled: bool) {
     set_app_state_bool(settings, "semanticSearchEnabled", enabled);
 }
@@ -729,6 +766,12 @@ pub fn is_asr_download(payload: &Value) -> bool {
 /// embedding model (pack "semantic") instead of a face pack.
 pub fn is_semantic_download(payload: &Value) -> bool {
     payload.get("pack").and_then(Value::as_str) == Some("semantic")
+}
+
+/// Whether one `face-download-progress` payload belongs to the AI tagging
+/// model (pack "tagging").
+pub fn is_tagging_download(payload: &Value) -> bool {
+    payload.get("pack").and_then(Value::as_str) == Some("tagging")
 }
 
 /// Hub-pointer upkeep (Angular home.component.ts:779-783): record
@@ -1308,6 +1351,9 @@ pub fn SettingsView(
     /// Last semantic embedding model download payload (pack
     /// "semantic", same channel).
     semantic_download: Signal<Value>,
+    /// Last AI tagging model download payload (pack "tagging", same
+    /// channel).
+    tagging_download: Signal<Value>,
     /// Last slim `face-index-returning` payload (App-owned): the
     /// model-mismatch note and the stats line read it RAW.
     face_index: Signal<Value>,
@@ -1802,6 +1848,58 @@ pub fn SettingsView(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    // --- AI tagging settings section state ---
+    // Model choice and threshold live in settings.json (`appState.
+    // taggingModel` / `taggingThreshold`); the selected model's files are
+    // checked on disk each render and its download progress comes from the
+    // matching App-owned Signal (the Gemma choice shares the semantic
+    // model and pack, the DINO default has its own "tagging" pack).
+    let tagging_model_now = tagging_model(&settings_now);
+    let tagging_threshold_now = tagging_threshold(&settings_now);
+    let tagging_uses_gemma = vha_core::tagging::normalize_model_name(&tagging_model_now)
+        == vha_core::tagging::GEMMA_MODEL_NAME;
+    let tagging_model_dir_now = if tagging_uses_gemma {
+        semantic_model_dir_now.clone()
+    } else {
+        vha_core::model_download::tagging_model_dir().ok()
+    };
+    let tagging_files_now: Vec<(String, bool)> = if tagging_uses_gemma {
+        semantic_files_now.clone()
+    } else {
+        tagging_model_dir_now
+            .as_ref()
+            .map(|dir| {
+                vha_core::model_download::tagging_model_files()
+                    .iter()
+                    .map(|(name, _)| {
+                        (
+                            name.to_string(),
+                            vha_core::model_download::model_file_ready(&dir.join(name)),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let tagging_ready_now =
+        !tagging_files_now.is_empty() && tagging_files_now.iter().all(|(_, present)| *present);
+    let tagging_download_now = if tagging_uses_gemma {
+        semantic_download_now.clone()
+    } else {
+        tagging_download.read().clone()
+    };
+    let tagging_stage = face_download_stage(&tagging_download_now).to_string();
+    let tagging_in_progress = face_download_is_in_progress(&tagging_stage);
+    let tagging_terminal = face_download_is_terminal(&tagging_stage);
+    let tagging_received = download_u64(&tagging_download_now, "received");
+    let tagging_total = download_u64(&tagging_download_now, "total");
+    let tagging_percent = face_download_percent(tagging_received, tagging_total);
+    let tagging_text = face_download_progress_text(tagging_received, tagging_total);
+    let tagging_message = tagging_download_now
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     // Scan now: enabled && ready (Angular) AND not mismatched
     // (Persons-menu parity). Recluster: enabled AND not mismatched.
     let scan_now_disabled = face_inputs_disabled || !face_enabled || !model_ready || face_mismatch;
@@ -1890,6 +1988,9 @@ pub fn SettingsView(
     let state_semantic_download = state.clone();
     let sink_semantic_download = sink.clone();
     let state_semantic_cancel = state.clone();
+    let state_tagging_download = state.clone();
+    let sink_tagging_download = sink.clone();
+    let state_tagging_cancel = state.clone();
     let state_scan_now = state.clone();
     let sink_scan_now = sink.clone();
     let state_recluster_btn = state.clone();
@@ -3025,6 +3126,145 @@ pub fn SettingsView(
                                 });
                             },
                             {t("settings.downloadSemantic")}
+                        }
+                    }
+                }
+            }
+            // AI tagging: model choice, threshold, and the selected model's
+            // on-disk status + download (DINO has its own pack; the Gemma
+            // choice shares the semantic model). The execution provider is
+            // shared with the face settings section.
+            h3 { {t("settings.aiTagging")} }
+            div { class: "section",
+                label { {t("settings.aiTaggingModel")} " "
+                    select {
+                        "aria-label": "AI tagging model",
+                        disabled: load_failed,
+                        onchange: {
+                            let snap = snapshot.clone();
+                            let state = state.clone();
+                            move |e: FormEvent| {
+                                let model = e.value();
+                                commit_edit(
+                                    &snap, &state, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    |s| set_tagging_model(s, &model),
+                                );
+                            }
+                        },
+                        for (value, label) in [
+                            (vha_core::tagging::DINO_MODEL_NAME, t("settings.aiTaggingModelDino")),
+                            (vha_core::tagging::GEMMA_MODEL_NAME, t("settings.aiTaggingModelGemma")),
+                        ] {
+                            option {
+                                value: "{value}",
+                                selected: tagging_model_now == value,
+                                "{label}"
+                            }
+                        }
+                    }
+                }
+                label { style: "display: block; margin-top: 6px;",
+                    {t("settings.aiTaggingThreshold")} " "
+                    input {
+                        r#type: "number",
+                        min: "0",
+                        max: "1",
+                        step: "0.05",
+                        "aria-label": "AI tagging threshold",
+                        value: "{tagging_threshold_now}",
+                        disabled: load_failed,
+                        onchange: {
+                            let snap = snapshot.clone();
+                            let state = state.clone();
+                            move |e: FormEvent| {
+                                let Ok(value) = e.value().trim().parse::<f64>() else {
+                                    return;
+                                };
+                                commit_edit(
+                                    &snap, &state, &mut settings,
+                                    &mut error_dialog, &mut status_note,
+                                    |s| set_tagging_threshold(s, value),
+                                );
+                            }
+                        },
+                    }
+                }
+                p { class: "meta", {t("settings.aiTaggingHint")} }
+                p { class: "meta", {t("settings.aiTaggingProviderShared")} }
+                div { class: "section",
+                    if let Some(dir) = tagging_model_dir_now.clone() {
+                        div { {t("settings.modelDir")} " " }
+                        div { style: "word-break: break-all;", "{dir.display()}" }
+                    } else {
+                        div { {t("settings.modelDirUnknown")} }
+                    }
+                    for (file_name, present) in tagging_files_now.clone() {
+                        {
+                            let mark = if present { "✓" } else { "✗" };
+                            rsx! {
+                                div { "{mark} {file_name}" }
+                            }
+                        }
+                    }
+                    if tagging_ready_now {
+                        p { {t("settings.modelFilesReady")} }
+                    }
+                    if tagging_in_progress {
+                        div { class: "toolbar-row",
+                            if tagging_total > 0 {
+                                progress { value: "{tagging_percent}", max: "100" }
+                                span { " {tagging_text}" }
+                            } else {
+                                progress {}
+                                span { " {tagging_text}" }
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    state_tagging_cancel.0.cancel_model_download();
+                                },
+                                {t("common.cancel")}
+                            }
+                        }
+                    } else if tagging_terminal {
+                        if tagging_stage == "done" {
+                            p { {t("common.downloadDone")} }
+                        } else if tagging_stage == "cancelled" {
+                            p { {t("common.downloadCancelled")} }
+                        } else if !tagging_message.is_empty() {
+                            p { class: "text-danger", "✗ {tagging_message}" }
+                        }
+                    }
+                    if !tagging_ready_now && !tagging_in_progress {
+                        button {
+                            class: "btn",
+                            disabled: load_failed,
+                            onclick: move |_| {
+                                let state = state_tagging_download.clone();
+                                let sink = sink_tagging_download.clone();
+                                if state.0.model_download_in_progress() {
+                                    status_note.set(
+                                        t("settings.otherDownloadInProgress"),
+                                    );
+                                    return;
+                                }
+                                status_note.set(
+                                    t("settings.downloadingTagging"),
+                                );
+                                let gemma = tagging_uses_gemma;
+                                std::thread::spawn(move || {
+                                    let result = if gemma {
+                                        vha_core::model_download::download_semantic_model(&state.0, &sink)
+                                    } else {
+                                        vha_core::model_download::download_tagging_model(&state.0, &sink)
+                                    };
+                                    if let Err(error) = result {
+                                        eprintln!("AI tagging model download failed: {error}");
+                                    }
+                                });
+                            },
+                            {t("settings.downloadTagging")}
                         }
                     }
                 }
@@ -4275,5 +4515,70 @@ mod tests {
         assert!(!is_semantic_download(&json!({ "pack": "quality" })));
         assert!(!is_semantic_download(&json!({})));
         assert!(!is_semantic_download(&Value::Null));
+    }
+
+    #[test]
+    fn tagging_model_defaults_to_dino_and_normalizes() {
+        let empty = json!({});
+        assert_eq!(tagging_model(&empty), vha_core::tagging::DINO_MODEL_NAME);
+        assert_eq!(
+            tagging_model(&json!({ "appState": { "taggingModel": "gemma" } })),
+            vha_core::tagging::GEMMA_MODEL_NAME
+        );
+        assert_eq!(
+            tagging_model(&json!({ "appState": { "taggingModel": "unknown" } })),
+            vha_core::tagging::DINO_MODEL_NAME
+        );
+
+        let mut settings = json!({ "appState": { "hubName": "demo" }, "other": 1 });
+        set_tagging_model(&mut settings, "EmbeddingGemma-2");
+        assert_eq!(tagging_model(&settings), vha_core::tagging::GEMMA_MODEL_NAME);
+        assert_eq!(settings["appState"]["hubName"], json!("demo"));
+        assert_eq!(settings["other"], json!(1));
+        set_tagging_model(&mut settings, "dinov3-vits16");
+        assert_eq!(tagging_model(&settings), vha_core::tagging::DINO_MODEL_NAME);
+    }
+
+    #[test]
+    fn tagging_threshold_defaults_and_clamps() {
+        assert_eq!(tagging_threshold(&json!({})), TAGGING_THRESHOLD_DEFAULT);
+        assert_eq!(
+            tagging_threshold(&json!({ "appState": { "taggingThreshold": 0.73 } })),
+            0.73
+        );
+        // Out of range values clamp, non-numbers read the default.
+        assert_eq!(
+            tagging_threshold(&json!({ "appState": { "taggingThreshold": -2.0 } })),
+            0.0
+        );
+        assert_eq!(
+            tagging_threshold(&json!({ "appState": { "taggingThreshold": 7.0 } })),
+            1.0
+        );
+        assert_eq!(
+            tagging_threshold(&json!({ "appState": { "taggingThreshold": "high" } })),
+            TAGGING_THRESHOLD_DEFAULT
+        );
+
+        let mut settings = json!({ "appState": { "hubName": "demo" } });
+        set_tagging_threshold(&mut settings, 0.8);
+        assert_eq!(settings["appState"]["taggingThreshold"], json!(0.8));
+        assert_eq!(settings["appState"]["hubName"], json!("demo"));
+        // The setter clamps and stores the default for non-finite input.
+        set_tagging_threshold(&mut settings, 3.0);
+        assert_eq!(tagging_threshold(&settings), 1.0);
+        set_tagging_threshold(&mut settings, f64::NAN);
+        assert_eq!(tagging_threshold(&settings), TAGGING_THRESHOLD_DEFAULT);
+    }
+
+    #[test]
+    fn tagging_download_routing_reads_the_pack() {
+        assert!(is_tagging_download(
+            &json!({ "pack": "tagging", "stage": "downloading" })
+        ));
+        assert!(!is_tagging_download(&json!({ "pack": "semantic" })));
+        assert!(!is_tagging_download(&json!({ "pack": "asr" })));
+        assert!(!is_tagging_download(&json!({})));
+        assert!(!is_tagging_download(&Value::Null));
     }
 }
