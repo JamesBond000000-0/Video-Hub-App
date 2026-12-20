@@ -1,15 +1,13 @@
-//! Metadata lookup (first slice): guess a file's media kind, choose
-//! the provider order, query TMDb / TVDB and cache short-lived
-//! results. Every provider returns the common [`Candidate`] shape, so
-//! adding one means adding an enum arm and a parser.
+//! Metadata lookup: guess a file's media kind, choose the provider
+//! order, build the search query from a file name, query TMDb / TVDB
+//! and cache short-lived results. Every provider returns the common
+//! [`Candidate`] shape, so adding one means adding an enum arm and a
+//! parser. [`plan_lookup_apply`] turns one chosen candidate into the
+//! metadata the details-pane lookup dialog applies.
 //!
-//! No UI yet: the settings screen gets the API-key fields and the
-//! details pane a search action in the next slice. API keys come from
-//! settings (`settings::tmdb_api_key` / `settings::tvdb_api_key`) and
-//! are only ever sent in request headers or bodies — never logged or
-//! embedded in error text.
-
-#![allow(dead_code)] // no caller yet; the UI wiring is the next slice
+//! API keys come from settings (`settings::tmdb_api_key` /
+//! `settings::tvdb_api_key`) and are only ever sent in request headers
+//! or bodies — never logged or embedded in error text.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -118,6 +116,239 @@ pub struct Candidate {
     pub overview: String,
     pub poster_url: Option<String>,
     pub genres: Vec<String>,
+    /// Billed cast names, empty when the provider result carries none
+    /// (the search endpoints do not, today).
+    pub cast: Vec<String>,
+}
+
+/// Stable provider name used in `series.json` external references and
+/// in the extended-property id keys.
+pub fn provider_name(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Tmdb => "tmdb",
+        ProviderKind::Tvdb => "tvdb",
+    }
+}
+
+/// Extended-property key holding one provider's catalogue id.
+pub fn provider_id_key(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::Tmdb => "tmdbId",
+        ProviderKind::Tvdb => "tvdbId",
+    }
+}
+
+// ---------------------------------------------------------------------
+// Search query from a file name.
+// ---------------------------------------------------------------------
+
+/// The file name without a known video extension (`Mr. Robot` keeps its
+/// dotted title because `Robot` is not a video extension).
+fn strip_video_extension(file_name: &str) -> &str {
+    match file_extension(file_name) {
+        Some(extension) if VIDEO_EXTENSIONS.contains(&extension.as_str()) => file_name
+            .rsplit_once('.')
+            .map(|(stem, _)| stem)
+            .unwrap_or(file_name),
+        _ => file_name,
+    }
+}
+
+/// Drop one trailing release-group suffix: the last `-` segment is a
+/// plain alphanumeric token and the token before it carries a digit (a
+/// codec, episode or year marker), so `Show.S01E02.1080p-GROUP` loses
+/// `GROUP` while `Spider-Man` keeps its hyphen.
+fn strip_group_suffix(stem: &str) -> &str {
+    let Some((prefix, suffix)) = stem.rsplit_once('-') else {
+        return stem;
+    };
+    let looks_like_group = !suffix.is_empty()
+        && suffix.chars().all(|c| c.is_ascii_alphanumeric())
+        && prefix
+            .split(|c: char| c == '.' || c == '_' || c == '-' || c.is_whitespace())
+            .rfind(|token| !token.is_empty())
+            .is_some_and(|token| token.chars().any(|c| c.is_ascii_digit()));
+    if looks_like_group { prefix } else { stem }
+}
+
+/// Remove `[...]` / `{...}` segments (fan-sub group names and similar
+/// annotations); unmatched closers are ignored.
+fn strip_bracket_groups(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for character in text.chars() {
+        match character {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(character),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Surrounding brackets/parentheses of one token.
+fn trim_token(token: &str) -> &str {
+    token.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | '{' | '}'))
+}
+
+/// Four-digit year token in the plausible range.
+fn token_is_year(token: &str) -> bool {
+    token.len() == 4
+        && token.chars().all(|c| c.is_ascii_digit())
+        && token
+            .parse::<i64>()
+            .is_ok_and(|year| (1900..=2099).contains(&year))
+}
+
+/// Resolution tokens: `1080p` / `720i` / `1920x1080` / `4K` / `UHD`.
+fn token_is_resolution(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "4k" | "8k" | "uhd" | "hd" | "sd" | "fhd" | "qhd"
+    ) {
+        return true;
+    }
+    if let Some((width, height)) = lower.split_once('x') {
+        return width.len() >= 3
+            && height.len() >= 3
+            && width.chars().all(|c| c.is_ascii_digit())
+            && height.chars().all(|c| c.is_ascii_digit());
+    }
+    let digits = lower.trim_end_matches(['p', 'i']);
+    (lower.ends_with('p') || lower.ends_with('i'))
+        && (3..=4).contains(&digits.len())
+        && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Default search text for a file name: extension, year, resolution and
+/// release-group tokens removed, separators turned into spaces
+/// (`Inception.2010.1080p.BluRay.x264-GROUP.mkv` -> `Inception BluRay
+/// x264`). May be empty for a name made only of those tokens; the
+/// caller falls back to the hub's clean name.
+pub fn search_query_from_file_name(file_name: &str) -> String {
+    let stem = strip_video_extension(file_name);
+    let stem = strip_group_suffix(stem);
+    let cleaned = strip_bracket_groups(stem);
+    let mut tokens: Vec<&str> = Vec::new();
+    for token in cleaned.split(|c: char| c == '.' || c == '_' || c.is_whitespace()) {
+        let token = trim_token(token).trim_matches('-');
+        if token.is_empty() || token_is_year(token) || token_is_resolution(token) {
+            continue;
+        }
+        tokens.push(token);
+    }
+    tokens.join(" ")
+}
+
+// ---------------------------------------------------------------------
+// Applying one candidate.
+// ---------------------------------------------------------------------
+
+/// What one candidate apply gesture writes: the hub element's clean name
+/// and year, the genre tags, the extended properties, and (for TV/anime)
+/// the series identity plus season/episode numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LookupApplyPlan {
+    pub clean_name: String,
+    pub year: Option<i64>,
+    pub genres: Vec<String>,
+    pub properties: Vec<(String, String)>,
+    pub series: Option<crate::series::SeriesRef>,
+    pub season: i64,
+    pub episode: Option<i64>,
+}
+
+/// Plan for one chosen candidate. Genre tags are trimmed, non-empty and
+/// deduplicated in provider order; the provider id comes first, then a
+/// non-empty overview and cast. TV/anime kinds get a series reference,
+/// season 1 and an unknown episode (the search results carry no episode
+/// numbers; a later detail lookup can refine them).
+pub fn plan_lookup_apply(candidate: &Candidate, detected: MediaKind) -> LookupApplyPlan {
+    let mut genres: Vec<String> = Vec::new();
+    for genre in &candidate.genres {
+        let genre = genre.trim();
+        if !genre.is_empty() && !genres.iter().any(|existing| existing == genre) {
+            genres.push(genre.to_string());
+        }
+    }
+    let mut properties = vec![(
+        provider_id_key(candidate.provider).to_string(),
+        candidate.id.clone(),
+    )];
+    let overview = candidate.overview.trim();
+    if !overview.is_empty() {
+        properties.push(("overview".to_string(), overview.to_string()));
+    }
+    if !candidate.cast.is_empty() {
+        properties.push(("cast".to_string(), candidate.cast.join(", ")));
+    }
+    let series = matches!(detected, MediaKind::Tv | MediaKind::Anime).then(|| {
+        crate::series::SeriesRef {
+            provider: provider_name(candidate.provider).to_string(),
+            id: candidate.id.clone(),
+        }
+    });
+    LookupApplyPlan {
+        clean_name: candidate.title.trim().to_string(),
+        year: candidate.year,
+        genres,
+        properties,
+        series,
+        season: 1,
+        episode: None,
+    }
+}
+
+/// Search every provider for `kind` in its preferred order and merge the
+/// results (one provider failing does not hide the other's hits; when
+/// nothing came back the first error is the result). Duplicate
+/// provider/id hits keep the first occurrence.
+pub async fn search_all_providers(
+    tmdb_api_key: &str,
+    tvdb_api_key: &str,
+    query: &str,
+    kind: MediaKind,
+) -> Result<Vec<Candidate>, String> {
+    let mut candidates = Vec::new();
+    let mut errors = Vec::new();
+    for provider in providers_for(kind) {
+        let result = match provider {
+            ProviderKind::Tmdb => tmdb_search(tmdb_api_key, query, None).await,
+            ProviderKind::Tvdb => {
+                let mut client = TvdbClient::new(tvdb_api_key);
+                client.search(query).await
+            }
+        };
+        match result {
+            Ok(found) => candidates.extend(found),
+            Err(error) => errors.push(error),
+        }
+    }
+    if candidates.is_empty() {
+        if let Some(error) = errors.into_iter().next() {
+            return Err(error);
+        }
+    }
+    Ok(dedupe_candidates(candidates))
+}
+
+/// Keep the first candidate per (provider, id).
+fn dedupe_candidates(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let mut seen: Vec<(ProviderKind, String)> = Vec::new();
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            let key = (candidate.provider, candidate.id.clone());
+            if seen.contains(&key) {
+                false
+            } else {
+                seen.push(key);
+                true
+            }
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------
@@ -360,6 +591,7 @@ fn parse_tmdb_results(json: &Value, kind: MediaKind) -> Vec<Candidate> {
                 overview: string_at(item, "overview"),
                 poster_url: tmdb_poster_url(item.get("poster_path").and_then(Value::as_str)),
                 genres,
+                cast: Vec::new(),
             })
         })
         .collect()
@@ -603,6 +835,7 @@ fn parse_tvdb_results(json: &Value, kind: MediaKind) -> Vec<Candidate> {
                     .filter(|url| !url.is_empty())
                     .map(str::to_string),
                 genres: string_list(item.get("genres")),
+                cast: Vec::new(),
             })
         })
         .collect()
@@ -622,6 +855,7 @@ mod tests {
             overview: String::new(),
             poster_url: None,
             genres: Vec::new(),
+            cast: Vec::new(),
         }
     }
 
@@ -896,6 +1130,102 @@ mod tests {
             settings.pointer("/appState/language").and_then(Value::as_str),
             Some("ja")
         );
+    }
+
+    #[test]
+    fn search_query_drops_extension_year_resolution_and_group() {
+        assert_eq!(
+            search_query_from_file_name("Inception.2010.1080p.BluRay.x264-GROUP.mkv"),
+            "Inception BluRay x264"
+        );
+        assert_eq!(
+            search_query_from_file_name("Show.S01E02.720p.WEB-DL.mkv"),
+            "Show S01E02 WEB-DL"
+        );
+        assert_eq!(
+            search_query_from_file_name("[Group] Some Anime - 第3話 [1080p].mkv"),
+            "Some Anime 第3話"
+        );
+        assert_eq!(
+            search_query_from_file_name("Some.Movie.1920x1080.4K.mp4"),
+            "Some Movie"
+        );
+        assert_eq!(
+            search_query_from_file_name("Spirited_Away_(2001)_.mkv"),
+            "Spirited Away"
+        );
+        // A dotted title is not mistaken for an extension.
+        assert_eq!(search_query_from_file_name("Mr. Robot"), "Mr Robot");
+        // A hyphen inside the title survives: no digit precedes it.
+        assert_eq!(search_query_from_file_name("Spider-Man.2002.mkv"), "Spider-Man");
+    }
+
+    #[test]
+    fn search_query_may_be_empty_for_a_metadata_only_name() {
+        assert_eq!(search_query_from_file_name("2010.1080p.mkv"), "");
+    }
+
+    #[test]
+    fn apply_plan_sets_metadata_and_series_for_tv() {
+        let mut candidate = sample_candidate();
+        candidate.title = " インセプション ".to_string();
+        candidate.overview = "夢の中へ侵入する。".to_string();
+        candidate.genres = vec!["SF".to_string(), " SF ".to_string(), String::new(), "アクション".to_string()];
+        candidate.cast = vec!["Aさん".to_string(), "Bさん".to_string()];
+        let plan = plan_lookup_apply(&candidate, MediaKind::Movie);
+        assert_eq!(plan.clean_name, "インセプション");
+        assert_eq!(plan.year, Some(2020));
+        assert_eq!(plan.genres, vec!["SF", "アクション"]);
+        assert_eq!(
+            plan.properties,
+            vec![
+                ("tmdbId".to_string(), "1".to_string()),
+                ("overview".to_string(), "夢の中へ侵入する。".to_string()),
+                ("cast".to_string(), "Aさん, Bさん".to_string()),
+            ]
+        );
+        assert_eq!(plan.series, None);
+        assert_eq!(plan.season, 1);
+        assert_eq!(plan.episode, None);
+
+        let tv_plan = plan_lookup_apply(&candidate, MediaKind::Anime);
+        assert_eq!(
+            tv_plan.series,
+            Some(crate::series::SeriesRef {
+                provider: "tmdb".to_string(),
+                id: "1".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn apply_plan_skips_empty_optional_properties() {
+        let candidate = sample_candidate();
+        let plan = plan_lookup_apply(&candidate, MediaKind::Movie);
+        assert_eq!(plan.properties, vec![("tmdbId".to_string(), "1".to_string())]);
+        assert_eq!(plan.genres, Vec::<String>::new());
+    }
+
+    #[test]
+    fn dedupe_keeps_the_first_provider_id_pair() {
+        let mut first = sample_candidate();
+        first.title = "first".to_string();
+        let mut duplicate = sample_candidate();
+        duplicate.title = "duplicate".to_string();
+        let mut other_provider = sample_candidate();
+        other_provider.provider = ProviderKind::Tvdb;
+        let mut other_id = sample_candidate();
+        other_id.id = "2".to_string();
+        let deduped = dedupe_candidates(vec![
+            first,
+            duplicate,
+            other_provider,
+            other_id,
+        ]);
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped[0].title, "first");
+        assert_eq!(deduped[1].provider, ProviderKind::Tvdb);
+        assert_eq!(deduped[2].id, "2");
     }
 
     /// Manual probe against the real TMDb API; run only on request:

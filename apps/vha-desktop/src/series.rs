@@ -6,10 +6,6 @@
 //! overwritten after a failed load (the caller keeps saving blocked in
 //! that state).
 
-// Stage 1: no UI consumes the model yet; drop this once the series
-// screen is wired.
-#![allow(dead_code)]
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
