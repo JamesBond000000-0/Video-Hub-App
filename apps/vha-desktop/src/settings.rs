@@ -178,25 +178,20 @@ pub fn app_state_f64(settings: &Value, key: &str) -> Option<f64> {
 }
 
 /// Saved TMDb API key (`appState.tmdbApiKey`, "" when unset). Read by
-/// the metadata lookup caller; the settings screen edits it in the
-/// next slice.
-#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
+/// the metadata lookup caller and the settings screen's key field.
 pub fn tmdb_api_key(settings: &Value) -> String {
     app_state_str(settings, "tmdbApiKey")
 }
 
-#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
 pub fn set_tmdb_api_key(settings: &mut Value, key: &str) {
     set_app_state_str(settings, "tmdbApiKey", key);
 }
 
 /// Saved TVDB API key (`appState.tvdbApiKey`, "" when unset).
-#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
 pub fn tvdb_api_key(settings: &Value) -> String {
     app_state_str(settings, "tvdbApiKey")
 }
 
-#[allow(dead_code)] // no caller yet: the metadata UI is the next slice
 pub fn set_tvdb_api_key(settings: &mut Value, key: &str) {
     set_app_state_str(settings, "tvdbApiKey", key);
 }
@@ -1401,6 +1396,10 @@ pub fn SettingsView(
     let mut player_draft = use_signal(|| app_state_str(&settings_now, "preferredVideoPlayer"));
     let mut args_draft = use_signal(|| app_state_str(&settings_now, "videoPlayerArgs"));
     let mut extensions_draft = use_signal(|| app_state_str(&settings_now, "addtionalExtensions"));
+    // Metadata search keys: password fields, so the saved key is
+    // seeded but never rendered as plain text.
+    let mut tmdb_key_draft = use_signal(|| tmdb_api_key(&settings_now));
+    let mut tvdb_key_draft = use_signal(|| tvdb_api_key(&settings_now));
 
     // Path resolution (Slice B): special folders persist in
     // settings.json through the usual `commit_edit`; path mappings are
@@ -1863,6 +1862,10 @@ pub fn SettingsView(
     let state_args = state.clone();
     let snap_apply = snapshot.clone();
     let state_apply = state.clone();
+    let snap_tmdb = snapshot.clone();
+    let state_tmdb = state.clone();
+    let snap_tvdb = snapshot.clone();
+    let state_tvdb = state.clone();
     // Face-section handler clones (hub_object / previous / status /
     // settings / dialog / filter Signals are Copy handles; the
     // Shared wrappers + sink clone per handler like the ones above).
@@ -3313,6 +3316,52 @@ pub fn SettingsView(
                     }
                 }
             }
+            // Metadata search keys: password inputs (the key is
+            // masked, never shown as plain text) committed on change
+            // through the appState helpers. Each field keeps a local
+            // draft like the other text fields, so typing is not
+            // fought by rerenders.
+            h3 { {t("settings.metadataSearch")} }
+            div { class: "section",
+                label { {t("settings.tmdbApiKey")} " " }
+                input {
+                    r#type: "password",
+                    "aria-label": "tmdbApiKey",
+                    value: "{tmdb_key_draft.read()}",
+                    disabled: load_failed,
+                    class: "field field--md",
+                    oninput: move |e: FormEvent| tmdb_key_draft.set(e.value()),
+                    onchange: move |e: FormEvent| {
+                        let value = e.value();
+                        commit_edit(
+                            &snap_tmdb, &state_tmdb, &mut settings,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_tmdb_api_key(s, &value),
+                        );
+                    },
+                }
+                p { class: "meta", "TMDb: https://www.themoviedb.org/settings/api" }
+            }
+            div { class: "section",
+                label { {t("settings.tvdbApiKey")} " " }
+                input {
+                    r#type: "password",
+                    "aria-label": "tvdbApiKey",
+                    value: "{tvdb_key_draft.read()}",
+                    disabled: load_failed,
+                    class: "field field--md",
+                    oninput: move |e: FormEvent| tvdb_key_draft.set(e.value()),
+                    onchange: move |e: FormEvent| {
+                        let value = e.value();
+                        commit_edit(
+                            &snap_tvdb, &state_tvdb, &mut settings,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_tvdb_api_key(s, &value),
+                        );
+                    },
+                }
+                p { class: "meta", "TVDB: https://thetvdb.com/api-information" }
+            }
             // Seek/preview toggles (Phase 3 Slice 12): one row per
             // `SEEK_TOGGLE_SPECS` entry — `openAtTimestamp`
             // (default false; the App gates preferred-player
@@ -3510,6 +3559,24 @@ mod tests {
         let mut broken = json!({ "appState": 7 });
         set_app_state_f64(&mut broken, "faceMatchThreshold", 0.4);
         assert_eq!(broken["appState"]["faceMatchThreshold"], json!(0.4));
+    }
+
+    #[test]
+    fn api_keys_round_trip_and_preserve_sibling_app_state() {
+        let mut settings = json!({ "appState": { "language": "ja" } });
+        assert_eq!(tmdb_api_key(&settings), "");
+        assert_eq!(tvdb_api_key(&settings), "");
+        set_tmdb_api_key(&mut settings, "fake-tmdb-key");
+        set_tvdb_api_key(&mut settings, "fake-tvdb-key");
+        assert_eq!(tmdb_api_key(&settings), "fake-tmdb-key");
+        assert_eq!(tvdb_api_key(&settings), "fake-tvdb-key");
+        assert_eq!(settings["appState"]["language"], json!("ja"));
+        // An empty value clears the saved key.
+        set_tmdb_api_key(&mut settings, "");
+        assert_eq!(tmdb_api_key(&settings), "");
+        // Non-string values read as unset.
+        let broken = json!({ "appState": { "tmdbApiKey": 7 } });
+        assert_eq!(tmdb_api_key(&broken), "");
     }
 
     #[test]

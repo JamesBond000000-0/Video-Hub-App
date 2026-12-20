@@ -57,6 +57,136 @@ pub(crate) fn nfo_for_image(image: &Value) -> String {
     nfo
 }
 
+/// Metadata read back from one NFO document (the fields
+/// [`nfo_for_image`] writes).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct NfoMetadata {
+    title: Option<String>,
+    plot: Option<String>,
+    runtime: Option<u64>,
+    tags: Vec<String>,
+    rating: Option<f64>,
+    year: Option<i64>,
+}
+
+/// Read the metadata tags from one Kodi-compatible NFO document.
+///
+/// A deliberately small tag scanner, not an XML parser: only plain
+/// `<name>text</name>` elements are understood (attributes, CDATA,
+/// comments and namespaces are out of scope), surrounding whitespace
+/// is trimmed, and the five named XML entities are decoded. Elements
+/// holding nested markup are skipped. A repeated single-valued tag
+/// keeps its last value; every `<tag>` is collected. Returns `None`
+/// when the document contains no known tag at all.
+#[allow(dead_code)] // no caller yet: NFO import is a later slice
+pub(crate) fn parse_nfo(xml: &str) -> Option<NfoMetadata> {
+    let mut metadata = NfoMetadata::default();
+    let mut found = false;
+    let mut rest = xml;
+    while let Some(open) = rest.find('<') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('>') else {
+            // Unterminated tag: nothing more can be read.
+            break;
+        };
+        let name = after_open[..close].trim();
+        rest = &after_open[close + 1..];
+        // Closing tags, declarations, comments and self-closing tags
+        // carry no value.
+        if name.starts_with('/')
+            || name.starts_with('?')
+            || name.starts_with('!')
+            || name.ends_with('/')
+        {
+            continue;
+        }
+        // Attribute forms and empty names are out of scope: skip the
+        // opening tag only, so nested content is still scanned.
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            continue;
+        }
+        let close_tag = format!("</{name}>");
+        let Some(end) = rest.find(&close_tag) else {
+            // Unclosed element: skip the opening tag.
+            continue;
+        };
+        let text = &rest[..end];
+        // Nested markup (CDATA included) is out of scope: skip the
+        // opening tag only and keep scanning inside.
+        if text.contains('<') {
+            continue;
+        }
+        rest = &rest[end + close_tag.len()..];
+        let text = xml_unescape(text.trim());
+        match name {
+            "title" => {
+                found = true;
+                metadata.title = Some(text);
+            }
+            "plot" => {
+                found = true;
+                metadata.plot = Some(text);
+            }
+            "runtime" => {
+                found = true;
+                metadata.runtime = text.parse().ok();
+            }
+            "tag" => {
+                found = true;
+                metadata.tags.push(text);
+            }
+            "rating" | "userrating" => {
+                found = true;
+                metadata.rating = text.parse().ok();
+            }
+            "year" => {
+                found = true;
+                metadata.year = text.parse().ok();
+            }
+            _ => {}
+        }
+    }
+    found.then_some(metadata)
+}
+
+/// Decode the five named XML entities in one pass, so a double-escaped
+/// text (`&amp;lt;`) decodes exactly once. Numeric character
+/// references (`&#39;`) are left as written (out of scope).
+fn xml_unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let entity = &rest[amp..];
+        let decoded = [
+            ("&amp;", "&"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&quot;", "\""),
+            ("&apos;", "'"),
+        ]
+        .iter()
+        .find_map(|(pattern, replacement)| {
+            entity
+                .starts_with(pattern)
+                .then_some((*replacement, pattern.len()))
+        });
+        match decoded {
+            Some((replacement, len)) => {
+                out.push_str(replacement);
+                rest = &entity[len..];
+            }
+            None => {
+                // Unknown entity: keep the ampersand as written.
+                out.push('&');
+                rest = &entity[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `<partialPath>/<file stem>.nfo`: the file name's extension is
 /// replaced and the partial path keeps its own separators.
 pub(crate) fn nfo_relative_path(partial_path: &str, file_name: &str) -> PathBuf {
@@ -278,5 +408,76 @@ mod tests {
             nfo_relative_path("", "b.mkv"),
             std::path::PathBuf::from("b.nfo")
         );
+    }
+
+    #[test]
+    fn parse_nfo_round_trips_the_export() {
+        let image = json!({
+            "fileName": "a.mp4", "cleanName": "Title & Co", "notes": "line <one> & two",
+            "duration": 125.0, "tags": ["tag1", {"name": "tag2"}], "stars": 3.5, "year": 2020
+        });
+        let parsed = parse_nfo(&nfo_for_image(&image)).expect("the export parses");
+        assert_eq!(parsed.title.as_deref(), Some("Title & Co"));
+        assert_eq!(parsed.plot.as_deref(), Some("line <one> & two"));
+        assert_eq!(parsed.runtime, Some(2));
+        assert_eq!(parsed.tags, vec!["tag1".to_string(), "tag2".to_string()]);
+        assert_eq!(parsed.rating, Some(3.5));
+        assert_eq!(parsed.year, Some(2020));
+    }
+
+    #[test]
+    fn parse_nfo_decodes_the_five_entities_exactly_once() {
+        let parsed = parse_nfo(
+            "<title>A &amp; B &lt; C &gt; D &quot; E &apos; F</title>",
+        )
+        .unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("A & B < C > D \" E ' F"));
+        // Double-escaped text decodes once, not twice.
+        let parsed = parse_nfo("<plot>&amp;lt;</plot>").unwrap();
+        assert_eq!(parsed.plot.as_deref(), Some("&lt;"));
+        // Unknown entities keep their ampersand.
+        let parsed = parse_nfo("<plot>a &unknown; b</plot>").unwrap();
+        assert_eq!(parsed.plot.as_deref(), Some("a &unknown; b"));
+    }
+
+    #[test]
+    fn parse_nfo_without_known_tags_is_none() {
+        assert_eq!(parse_nfo(""), None);
+        assert_eq!(parse_nfo("plain text"), None);
+        assert_eq!(parse_nfo("<movie></movie>"), None);
+        // Broken XML: an unclosed tag contributes nothing.
+        assert_eq!(parse_nfo("<movie><title>unclosed"), None);
+        // Nested markup and CDATA are out of scope (skipped).
+        assert_eq!(parse_nfo("<title><b>x</b></title>"), None);
+        assert_eq!(parse_nfo("<title><![CDATA[x]]></title>"), None);
+    }
+
+    #[test]
+    fn parse_nfo_collects_every_tag() {
+        let parsed =
+            parse_nfo("<movie><tag>one</tag><tag>two</tag><tag>three</tag></movie>")
+                .unwrap();
+        assert_eq!(parsed.tags, vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn parse_nfo_reads_runtime_as_whole_minutes() {
+        assert_eq!(
+            parse_nfo("<runtime>125</runtime>").unwrap().runtime,
+            Some(125)
+        );
+        assert_eq!(
+            parse_nfo("<runtime> 90 </runtime>").unwrap().runtime,
+            Some(90)
+        );
+        assert_eq!(parse_nfo("<runtime>abc</runtime>").unwrap().runtime, None);
+        assert_eq!(parse_nfo("<runtime>-5</runtime>").unwrap().runtime, None);
+    }
+
+    #[test]
+    fn parse_nfo_skips_attributes_and_keeps_the_document_scanning() {
+        let xml = "<movie id=\"7\"><title>Inside</title></movie>";
+        let parsed = parse_nfo(xml).unwrap();
+        assert_eq!(parsed.title.as_deref(), Some("Inside"));
     }
 }
