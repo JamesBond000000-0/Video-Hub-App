@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::i18n::{t, t_args};
 use crate::metadata_lookup::{
     Candidate, MediaKind, ProviderKind, ProviderMode, TvdbClient, default_search_title,
-    detect_media_kind, parse_episode_numbers_in_path, plan_lookup_apply, providers_for_mode,
+    detect_media_kind_in_path, parse_episode_numbers_in_path, plan_lookup_apply, providers_for_mode,
     search_providers,
 };
 use crate::series::{
@@ -295,7 +295,7 @@ pub(super) fn LookupPanel(
     on_tag_mutate: EventHandler<TagMutation>,
     on_extended_properties_set: EventHandler<(String, String, Option<String>)>,
 ) -> Element {
-    let kind = detect_media_kind(&item.file_name, &item.tags);
+    let kind = detect_media_kind_in_path(&item.partial_path, &item.file_name, &item.tags);
     let kind_label_text = media_kind_label(kind);
     // API-key availability gates the provider choice: the settings
     // screen is the only place to enter a key.

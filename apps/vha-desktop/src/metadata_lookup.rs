@@ -301,6 +301,25 @@ pub fn detect_media_kind(file_name: &str, tags: &[String]) -> MediaKind {
     MediaKind::Movie
 }
 
+/// [`detect_media_kind`] with the folder path as an extra hint: a file
+/// whose own name carries no episode marker but whose folders carry
+/// season/episode numbers (`Show/S03/06.mp4`) is a TV episode, not a
+/// movie. Everything else keeps the file-name verdict.
+pub fn detect_media_kind_in_path(
+    partial_path: &str,
+    file_name: &str,
+    tags: &[String],
+) -> MediaKind {
+    match detect_media_kind(file_name, tags) {
+        MediaKind::Movie
+            if parse_episode_numbers_in_path(partial_path, file_name).is_some() =>
+        {
+            MediaKind::Tv
+        }
+        kind => kind,
+    }
+}
+
 /// Metadata provider a [`Candidate`] came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
@@ -1478,6 +1497,34 @@ mod tests {
         );
         assert_eq!(detect_media_kind("cover.jpg", &[]), MediaKind::Unknown);
         assert_eq!(detect_media_kind("subtitle.srt", &[]), MediaKind::Unknown);
+    }
+
+    #[test]
+    fn detect_in_path_upgrades_a_bare_episode_file_in_a_season_folder() {
+        // The file name alone is ambiguous, the folder makes it a TV
+        // episode.
+        assert_eq!(
+            detect_media_kind_in_path("/Detect Show/S03", "06.mp4", &[]),
+            MediaKind::Tv
+        );
+        assert_eq!(
+            detect_media_kind_in_path("/第2期", "第3話.mp4", &[]),
+            MediaKind::Tv
+        );
+        // A year/resolution is not a season hint: still a movie.
+        assert_eq!(
+            detect_media_kind_in_path(
+                "/Plain Movie 2010",
+                "Plain Movie 2010 1080p.mp4",
+                &[]
+            ),
+            MediaKind::Movie
+        );
+        // Anime tags keep the anime kind.
+        assert_eq!(
+            detect_media_kind_in_path("/Show/S03", "06.mp4", &tags(&["anime"])),
+            MediaKind::Anime
+        );
     }
 
     #[test]
