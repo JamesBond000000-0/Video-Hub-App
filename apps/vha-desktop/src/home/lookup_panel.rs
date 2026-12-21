@@ -8,8 +8,9 @@ use serde_json::Value;
 
 use crate::i18n::{t, t_args};
 use crate::metadata_lookup::{
-    Candidate, MediaKind, ProviderKind, ProviderMode, detect_media_kind, plan_lookup_apply,
-    providers_for_mode, search_providers, search_query_from_file_name,
+    Candidate, MediaKind, ProviderKind, ProviderMode, TvdbClient, detect_media_kind,
+    parse_episode_numbers, plan_lookup_apply, providers_for_mode, search_providers,
+    search_query_from_file_name,
 };
 use crate::series::{
     EpisodeRef, Series, SeriesFile, find_by_external, new_series_id, unique_name as series_unique_name,
@@ -126,9 +127,41 @@ fn run_lookup_search(
     });
 }
 
+/// Look up one episode's TVDB title in the background and store it as the
+/// `episodeTitle` extended property; a failed lookup leaves it unset.
+fn fetch_episode_title(
+    series_id: String,
+    api_key: String,
+    season: i64,
+    episode: i64,
+    hash: String,
+    set_property: EventHandler<(String, String, Option<String>)>,
+) {
+    if api_key.trim().is_empty() {
+        return;
+    }
+    spawn(async move {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let result = lookup_runtime().block_on(async {
+                let mut client = TvdbClient::new(api_key);
+                client.episodes(&series_id).await
+            });
+            let _ = tx.send(result);
+        });
+        if let Ok(Ok(episodes)) = rx.await {
+            if let Some(title) = episodes.get(&(season, episode)) {
+                set_property.call((hash, "episodeTitle".to_string(), Some(title.clone())));
+            }
+        }
+    });
+}
+
 /// Apply one candidate: clean name + year through the metadata mutation
 /// (one hub save), genres through the tag path, overview/cast/provider id
-/// as extended properties, and a TV/anime series upsert.
+/// as extended properties, and a TV/anime series upsert. A season/episode
+/// the candidate result lacks comes from the file name, and a TVDB series
+/// then also stores the matching episode title.
 fn apply_lookup_candidate(
     candidate: Candidate,
     item_index: usize,
@@ -136,6 +169,7 @@ fn apply_lookup_candidate(
     item_file_name: String,
     kind: MediaKind,
     hub_path: String,
+    tvdb_api_key: String,
     series: Signal<SeriesFile>,
     series_load_failed: bool,
     on_meta_mutate: EventHandler<MetaMutation>,
@@ -145,6 +179,13 @@ fn apply_lookup_candidate(
     series_note: Signal<String>,
 ) {
     let plan = plan_lookup_apply(&candidate, kind);
+    // File-name hints fill in what the candidate result does not carry.
+    let (season, episode) = match (parse_episode_numbers(&item_file_name), plan.episode) {
+        (_, Some(episode)) => (plan.season, Some(episode)),
+        (Some((season, episode)), None) => (season, episode),
+        (None, None) => (plan.season, None),
+    };
+    let title_hash = item_hash.clone();
     on_meta_mutate.call(MetaMutation::SetLookupMetadata {
         index: item_index,
         clean_name: plan.clean_name.clone(),
@@ -165,8 +206,6 @@ fn apply_lookup_candidate(
     }
     if let Some(external) = &plan.series {
         let title = candidate.title.clone();
-        let season = plan.season;
-        let episode = plan.episode;
         let external = external.clone();
         apply_series_change(
             move |file| {
@@ -201,6 +240,18 @@ fn apply_lookup_candidate(
             series_load_failed,
             series_note,
         );
+        if candidate.provider == ProviderKind::Tvdb {
+            if let Some(number) = episode {
+                fetch_episode_title(
+                    candidate.id.clone(),
+                    tvdb_api_key,
+                    season,
+                    number,
+                    title_hash,
+                    on_extended_properties_set,
+                );
+            }
+        }
     }
     note.set(t("home.lookup.applied"));
 }
@@ -241,6 +292,7 @@ pub(super) fn LookupPanel(
     let tvdb_available = !tvdb_api_key(&settings_now).trim().is_empty();
     let saved_mode =
         ProviderMode::from_setting(&crate::settings::metadata_provider(&settings_now));
+    let tvdb_key_for_apply = tvdb_api_key(&settings_now);
     let initial_mode = match saved_mode {
         ProviderMode::Tmdb if !tmdb_available => ProviderMode::Auto,
         ProviderMode::Tvdb if !tvdb_available => ProviderMode::Auto,
@@ -461,6 +513,7 @@ pub(super) fn LookupPanel(
                                     apply_file_name.clone(),
                                     kind,
                                     hub_path.read().clone(),
+                                    tvdb_key_for_apply.clone(),
                                     series,
                                     series_load_failed_now,
                                     on_meta_mutate,

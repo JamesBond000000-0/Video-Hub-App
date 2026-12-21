@@ -661,6 +661,58 @@ mod tests {
     }
 
     #[test]
+    fn tree_rows_follow_parsed_season_and_episode_numbers() {
+        use crate::metadata_lookup::parse_episode_numbers;
+        use crate::series::upsert_episode;
+
+        let mut entry = Series {
+            id: "s".into(),
+            name: "Show".into(),
+            external: None,
+            seasons: Vec::new(),
+        };
+        // Saved out of order: the tree must sort by the parsed numbers.
+        for file_name in ["Show.S02E05.mkv", "Show.S01E10.mkv", "Show.S01E02.mkv"] {
+            let (season, number) =
+                parse_episode_numbers(file_name).expect("the file name carries numbers");
+            upsert_episode(
+                &mut entry,
+                season,
+                EpisodeRef {
+                    hash: file_name.into(),
+                    hub_path: "C:\\hub".into(),
+                    file_name: file_name.into(),
+                    number,
+                    added_at: 0,
+                },
+            );
+        }
+        let file = SeriesFile {
+            version: 1,
+            series: vec![entry],
+        };
+        let rows: Vec<String> = series_tree_rows(&file)
+            .iter()
+            .map(|row| match &row.kind {
+                SeriesTreeRowKind::Series => "series".to_string(),
+                SeriesTreeRowKind::Season { number } => format!("season {number}"),
+                SeriesTreeRowKind::Episode { season, hash } => format!("{season}/{hash}"),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                "series",
+                "season 1",
+                "1/Show.S01E02.mkv",
+                "1/Show.S01E10.mkv",
+                "season 2",
+                "2/Show.S02E05.mkv",
+            ]
+        );
+    }
+
+    #[test]
     fn delete_confirm_names_the_series_and_keeps_media() {
         assert_eq!(
             series_delete_confirm("冬のアニメ", 3),

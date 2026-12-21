@@ -50,15 +50,112 @@ fn file_extension(file_name: &str) -> Option<String> {
 /// Season/episode hints: `S01E02`, `1x02`, `Episode 3` / `Ep. 3`,
 /// `Season 1`, `第3話` / `第2期`. The `1x02` arm uses word boundaries so
 /// resolution-shaped names (`1920x1080`) never match (a start inside the
-/// digits is not a boundary).
+/// digits is not a boundary). The named groups are read by
+/// [`parse_episode_numbers`]; detection only asks whether any arm matches.
 fn episode_pattern() -> &'static regex::Regex {
     static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
         regex::Regex::new(
-            r"(?i)s\d{1,2}\s*e\d{1,3}|\b\d{1,2}x\d{2}\b|\b(?:episode|ep)\s*\.?\s*\d+|\bseason\s*\d+|第\s*\d+\s*(?:話|期)",
+            r"(?i)s(?P<season>\d{1,2})\s*e(?P<episode>\d{1,3})|\b(?P<cross_season>\d{1,2})x(?P<cross_episode>\d{2})\b|\b(?:episode|ep)\s*\.?\s*(?P<ep_number>\d+)|\bseason\s*(?P<season_only>\d+)|第\s*(?P<jp_number>\d+)\s*(?P<jp_marker>話|期)",
         )
         .expect("episode pattern is valid")
     })
+}
+
+/// Decimal digits as a number, accepting full-width digits (`１２`): the
+/// regex `\d` matches them but `str::parse` would not. `None` for a
+/// non-digit or an overflow.
+fn parse_digits(text: &str) -> Option<i64> {
+    text.chars().try_fold(0i64, |value, character| {
+        let digit = match character {
+            '0'..='9' => character as i64 - '0' as i64,
+            '０'..='９' => character as i64 - '０' as i64,
+            _ => return None,
+        };
+        value.checked_mul(10)?.checked_add(digit)
+    })
+}
+
+/// Keep the strongest episode hint: lower rank wins, an earlier match
+/// wins at the same rank.
+fn keep_episode_hint(
+    best: &mut Option<(u8, Option<i64>, i64)>,
+    rank: u8,
+    season: Option<i64>,
+    episode: i64,
+) {
+    if best.is_none_or(|(best_rank, _, _)| rank < best_rank) {
+        *best = Some((rank, season, episode));
+    }
+}
+
+/// Keep the strongest season-only hint (same rule).
+fn keep_season_hint(best: &mut Option<(u8, i64)>, rank: u8, season: i64) {
+    if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+        *best = Some((rank, season));
+    }
+}
+
+/// Season and episode numbers named by a file name: `(season, episode)`
+/// for `S01E02`, `1x02`, `Ep. 3` / `Episode 3` or `第3話`, and
+/// `(season, None)` for a bare `Season 1` / `第2期`. The strongest hint
+/// wins (`SxxEyy` first, then `1x02`, `Ep`/`Episode`, `第N話`), and a
+/// season-only hint fills the season of an episode hint that has none
+/// (`作品 第2期 第3話` -> season 2, episode 3; `第3話` alone -> season 1).
+/// `None` when the name carries no hint; a year (`2010`) or a resolution
+/// (`1920x1080`) is not one.
+pub fn parse_episode_numbers(file_name: &str) -> Option<(i64, Option<i64>)> {
+    let mut best_episode: Option<(u8, Option<i64>, i64)> = None;
+    let mut best_season: Option<(u8, i64)> = None;
+    for captures in episode_pattern().captures_iter(file_name) {
+        if let (Some(season), Some(episode)) =
+            (captures.name("season"), captures.name("episode"))
+        {
+            let (Some(season), Some(episode)) =
+                (parse_digits(season.as_str()), parse_digits(episode.as_str()))
+            else {
+                continue;
+            };
+            keep_episode_hint(&mut best_episode, 0, Some(season), episode);
+        } else if let (Some(season), Some(episode)) = (
+            captures.name("cross_season"),
+            captures.name("cross_episode"),
+        ) {
+            let (Some(season), Some(episode)) =
+                (parse_digits(season.as_str()), parse_digits(episode.as_str()))
+            else {
+                continue;
+            };
+            keep_episode_hint(&mut best_episode, 1, Some(season), episode);
+        } else if let Some(number) = captures.name("ep_number") {
+            if let Some(number) = parse_digits(number.as_str()) {
+                keep_episode_hint(&mut best_episode, 2, None, number);
+            }
+        } else if let Some(number) = captures.name("season_only") {
+            if let Some(number) = parse_digits(number.as_str()) {
+                keep_season_hint(&mut best_season, 4, number);
+            }
+        } else if let Some(number) = captures.name("jp_number") {
+            let Some(number) = parse_digits(number.as_str()) else {
+                continue;
+            };
+            if captures
+                .name("jp_marker")
+                .is_some_and(|marker| marker.as_str() == "期")
+            {
+                keep_season_hint(&mut best_season, 5, number);
+            } else {
+                keep_episode_hint(&mut best_episode, 3, None, number);
+            }
+        }
+    }
+    match best_episode {
+        Some((_, Some(season), episode)) => Some((season, Some(episode))),
+        Some((_, None, episode)) => {
+            Some((best_season.map_or(1, |(_, season)| season), Some(episode)))
+        }
+        None => best_season.map(|(_, season)| (season, None)),
+    }
 }
 
 /// Guess the media kind from the file name (extension + episode
@@ -699,6 +796,9 @@ const TVDB_API_BASE: &str = "https://api4.thetvdb.com/v4";
 /// Cached login token lifetime; a 401 also forces a fresh login, so a
 /// shorter server-side expiry only costs one extra round trip.
 const TOKEN_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+/// Upper bound on episode-list pages fetched for one series.
+/// shortcut: the first 50 pages only, raise it if a series can have more.
+const MAX_EPISODE_PAGES: u32 = 50;
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -810,6 +910,39 @@ impl TvdbClient {
         cache_store(&TVDB_CACHE, query, candidates.clone());
         Ok(candidates)
     }
+
+    /// Episode titles of one series in its default season order, keyed by
+    /// `(season, number)`. Pages through `/series/{id}/episodes/default`
+    /// until an empty page or no next link (a request that carries no
+    /// links keeps paging until the empty page, bounded by
+    /// [`MAX_EPISODE_PAGES`]).
+    pub async fn episodes(
+        &mut self,
+        series_id: &str,
+    ) -> Result<HashMap<(i64, i64), String>, String> {
+        if series_id.is_empty() || !series_id.chars().all(|c| c.is_ascii_digit()) {
+            return Err("TVDB のシリーズ ID が不正です".to_string());
+        }
+        let url = format!("{TVDB_API_BASE}/series/{series_id}/episodes/default");
+        let mut episodes = HashMap::new();
+        for page in 0..MAX_EPISODE_PAGES {
+            let page = page.to_string();
+            let json = self
+                .authorized_get(&url, &[("page", page.as_str())])
+                .await?;
+            let mut page_episodes = parse_tvdb_episodes(&json);
+            let empty = page_episodes.is_empty();
+            episodes.extend(page_episodes.drain());
+            let has_next = json
+                .pointer("/links/next")
+                .and_then(Value::as_str)
+                .is_none_or(|next| !next.is_empty());
+            if empty || !has_next {
+                break;
+            }
+        }
+        Ok(episodes)
+    }
 }
 
 /// TVDB search ids: the numeric `tvdb_id` when present, else the
@@ -888,6 +1021,26 @@ fn parse_tvdb_results(json: &Value, kind: MediaKind) -> Vec<Candidate> {
             })
         })
         .collect()
+}
+
+/// Parse `data.episodes` of one series-episodes response into
+/// `(season, number) -> title`; episodes without a season, number or
+/// non-blank title are skipped.
+fn parse_tvdb_episodes(json: &Value) -> HashMap<(i64, i64), String> {
+    json.pointer("/data/episodes")
+        .and_then(Value::as_array)
+        .map(|episodes| {
+            episodes
+                .iter()
+                .filter_map(|episode| {
+                    let season = episode.get("seasonNumber").and_then(Value::as_i64)?;
+                    let number = episode.get("number").and_then(Value::as_i64)?;
+                    let title = episode.get("name").and_then(Value::as_str)?.trim();
+                    (!title.is_empty()).then(|| ((season, number), title.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -974,6 +1127,59 @@ mod tests {
         );
         assert_eq!(detect_media_kind("cover.jpg", &[]), MediaKind::Unknown);
         assert_eq!(detect_media_kind("subtitle.srt", &[]), MediaKind::Unknown);
+    }
+
+    #[test]
+    fn parse_episode_numbers_reads_every_supported_pattern() {
+        assert_eq!(parse_episode_numbers("Show.S01E02.1080p.mkv"), Some((1, Some(2))));
+        assert_eq!(parse_episode_numbers("show.s1e2.mkv"), Some((1, Some(2))));
+        assert_eq!(parse_episode_numbers("Show 1x02.mkv"), Some((1, Some(2))));
+        assert_eq!(parse_episode_numbers("番組 第3話.mp4"), Some((1, Some(3))));
+        assert_eq!(parse_episode_numbers("Show Ep. 3.mkv"), Some((1, Some(3))));
+        assert_eq!(parse_episode_numbers("Show Episode 3.mp4"), Some((1, Some(3))));
+        assert_eq!(parse_episode_numbers("Show Season 2.mp4"), Some((2, None)));
+        assert_eq!(parse_episode_numbers("作品 第2期.mkv"), Some((2, None)));
+        assert_eq!(parse_episode_numbers("no numbers here.mkv"), None);
+    }
+
+    #[test]
+    fn parse_episode_numbers_prefers_sxxeyy_and_combines_season_hints() {
+        // SxxEyy beats every other arm wherever it appears.
+        assert_eq!(
+            parse_episode_numbers("Show.1x02.S03E07.mkv"),
+            Some((3, Some(7)))
+        );
+        assert_eq!(
+            parse_episode_numbers("Show Ep. 4 S02E09.mkv"),
+            Some((2, Some(9)))
+        );
+        // A season-only hint fills an episode hint without a season.
+        assert_eq!(parse_episode_numbers("作品 第2期 第3話.mkv"), Some((2, Some(3))));
+        assert_eq!(parse_episode_numbers("Show Season 4 Ep 2.mkv"), Some((4, Some(2))));
+        // An explicit season is never overridden by a season-only hint.
+        assert_eq!(
+            parse_episode_numbers("Show Season 4 S01E05.mkv"),
+            Some((1, Some(5)))
+        );
+    }
+
+    #[test]
+    fn parse_episode_numbers_ignores_years_and_resolutions() {
+        assert_eq!(parse_episode_numbers("Some.Movie.1920x1080.mkv"), None);
+        assert_eq!(parse_episode_numbers("Some.Movie.2010.1080p.mkv"), None);
+        assert_eq!(parse_episode_numbers("Spirited.Away.2001.mkv"), None);
+        // The year next to a real hint does not disturb it.
+        assert_eq!(
+            parse_episode_numbers("Show.2010.S01E02.720p.mkv"),
+            Some((1, Some(2)))
+        );
+    }
+
+    #[test]
+    fn parse_episode_numbers_reads_full_width_digits() {
+        assert_eq!(parse_episode_numbers("番組 第３話.mp4"), Some((1, Some(3))));
+        assert_eq!(parse_episode_numbers("作品 第２期 第５話.mkv"), Some((2, Some(5))));
+        assert_eq!(parse_episode_numbers("Show.S０１E０２.mkv"), Some((1, Some(2))));
     }
 
     #[test]
@@ -1146,6 +1352,40 @@ mod tests {
 
         let movies = parse_tvdb_results(&json, MediaKind::Movie);
         assert_eq!(movies[0].kind, MediaKind::Movie);
+    }
+
+    const TVDB_EPISODES_JSON: &str = r#"{
+        "status": "success",
+        "data": {
+            "series": { "id": 121361, "name": "ゲーム・オブ・スローンズ" },
+            "episodes": [
+                { "id": 1, "seasonNumber": 1, "number": 1, "name": "冬の始まり" },
+                { "id": 2, "seasonNumber": 1, "number": 2, "name": " 王の道 " },
+                { "id": 3, "seasonNumber": 2, "number": null, "name": "番号なし" },
+                { "id": 4, "seasonNumber": 2, "number": 3, "name": "   " },
+                { "id": 5, "seasonNumber": 0, "number": 7, "name": "スペシャル" }
+            ]
+        }
+    }"#;
+
+    #[test]
+    fn tvdb_episode_json_maps_season_number_to_title() {
+        let json: Value = serde_json::from_str(TVDB_EPISODES_JSON).unwrap();
+        let episodes = parse_tvdb_episodes(&json);
+        assert_eq!(episodes.len(), 3);
+        assert_eq!(
+            episodes.get(&(1, 1)).map(String::as_str),
+            Some("冬の始まり")
+        );
+        assert_eq!(episodes.get(&(1, 2)).map(String::as_str), Some("王の道"));
+        assert_eq!(
+            episodes.get(&(0, 7)).map(String::as_str),
+            Some("スペシャル")
+        );
+        // A missing number, a blank title or a missing episodes array
+        // contributes nothing.
+        assert_eq!(parse_tvdb_episodes(&json!({ "data": {} })), HashMap::new());
+        assert_eq!(parse_tvdb_episodes(&json!({ "status": "success" })), HashMap::new());
     }
 
     #[test]
@@ -1346,6 +1586,26 @@ mod tests {
             let results = client.search("Inception").await.expect("TVDB search succeeds");
             eprintln!("TVDB returned {} candidates", results.len());
             assert!(!results.is_empty());
+        });
+    }
+
+    /// Manual probe against the real TVDB API; run only on request:
+    /// `$env:TVDB_API_KEY = ...; cargo test --manifest-path apps/vha-desktop/Cargo.toml tvdb_episodes_manual_probe -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual probe: needs TVDB_API_KEY and network access"]
+    fn tvdb_episodes_manual_probe() {
+        let Ok(api_key) = std::env::var("TVDB_API_KEY") else {
+            eprintln!("TVDB_API_KEY is not set; skipping the manual probe");
+            return;
+        };
+        block_on(async {
+            let mut client = TvdbClient::new(api_key);
+            let episodes = client
+                .episodes("121361")
+                .await
+                .expect("TVDB episodes succeed");
+            eprintln!("TVDB returned {} episodes", episodes.len());
+            assert!(!episodes.is_empty());
         });
     }
 }
