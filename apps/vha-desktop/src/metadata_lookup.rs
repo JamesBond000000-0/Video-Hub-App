@@ -104,6 +104,55 @@ pub fn providers_for(kind: MediaKind) -> &'static [ProviderKind] {
     }
 }
 
+/// How the lookup dialog chooses providers: automatically by media
+/// kind or one explicit provider. Stored in settings as a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderMode {
+    Auto,
+    Tmdb,
+    Tvdb,
+}
+
+impl ProviderMode {
+    /// Parse a settings value; anything unknown means auto.
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "tmdb" => Self::Tmdb,
+            "tvdb" => Self::Tvdb,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Providers one mode searches for a kind, keeping only those the user
+/// has an API key for. Empty when the chosen provider has no key.
+pub fn providers_for_mode(
+    mode: ProviderMode,
+    kind: MediaKind,
+    tmdb_available: bool,
+    tvdb_available: bool,
+) -> Vec<ProviderKind> {
+    let available = |provider: ProviderKind| match provider {
+        ProviderKind::Tmdb => tmdb_available,
+        ProviderKind::Tvdb => tvdb_available,
+    };
+    match mode {
+        ProviderMode::Auto => providers_for(kind)
+            .iter()
+            .copied()
+            .filter(|provider| available(*provider))
+            .collect(),
+        ProviderMode::Tmdb => available(ProviderKind::Tmdb)
+            .then_some(ProviderKind::Tmdb)
+            .into_iter()
+            .collect(),
+        ProviderMode::Tvdb => available(ProviderKind::Tvdb)
+            .then_some(ProviderKind::Tvdb)
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// One search hit, normalized across providers so the UI can show a
 /// single result list.
 #[derive(Clone, Debug, PartialEq)]
@@ -301,19 +350,19 @@ pub fn plan_lookup_apply(candidate: &Candidate, detected: MediaKind) -> LookupAp
     }
 }
 
-/// Search every provider for `kind` in its preferred order and merge the
-/// results (one provider failing does not hide the other's hits; when
-/// nothing came back the first error is the result). Duplicate
-/// provider/id hits keep the first occurrence.
-pub async fn search_all_providers(
+/// Search the given providers in order and merge the results (one
+/// provider failing does not hide the other's hits; when nothing came
+/// back the first error is the result). Duplicate provider/id hits keep
+/// the first occurrence.
+pub async fn search_providers(
+    providers: &[ProviderKind],
     tmdb_api_key: &str,
     tvdb_api_key: &str,
     query: &str,
-    kind: MediaKind,
 ) -> Result<Vec<Candidate>, String> {
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
-    for provider in providers_for(kind) {
+    for provider in providers {
         let result = match provider {
             ProviderKind::Tmdb => tmdb_search(tmdb_api_key, query, None).await,
             ProviderKind::Tvdb => {
@@ -939,6 +988,45 @@ mod tests {
             &[ProviderKind::Tvdb, ProviderKind::Tmdb]
         );
         assert_eq!(providers_for(MediaKind::Unknown), &[ProviderKind::Tmdb]);
+    }
+
+    #[test]
+    fn provider_mode_parses_settings_and_unknown_means_auto() {
+        assert_eq!(ProviderMode::from_setting("auto"), ProviderMode::Auto);
+        assert_eq!(ProviderMode::from_setting("tmdb"), ProviderMode::Tmdb);
+        assert_eq!(ProviderMode::from_setting("tvdb"), ProviderMode::Tvdb);
+        assert_eq!(ProviderMode::from_setting(""), ProviderMode::Auto);
+        assert_eq!(ProviderMode::from_setting("other"), ProviderMode::Auto);
+    }
+
+    #[test]
+    fn provider_mode_keeps_only_available_providers() {
+        // Auto keeps the kind order and drops key-less providers.
+        assert_eq!(
+            providers_for_mode(ProviderMode::Auto, MediaKind::Tv, true, true),
+            vec![ProviderKind::Tmdb, ProviderKind::Tvdb]
+        );
+        assert_eq!(
+            providers_for_mode(ProviderMode::Auto, MediaKind::Anime, true, false),
+            vec![ProviderKind::Tmdb]
+        );
+        assert_eq!(
+            providers_for_mode(ProviderMode::Auto, MediaKind::Movie, false, true),
+            Vec::<ProviderKind>::new()
+        );
+        // An explicit provider without a key searches nothing.
+        assert_eq!(
+            providers_for_mode(ProviderMode::Tmdb, MediaKind::Tv, true, true),
+            vec![ProviderKind::Tmdb]
+        );
+        assert_eq!(
+            providers_for_mode(ProviderMode::Tvdb, MediaKind::Tv, true, false),
+            Vec::<ProviderKind>::new()
+        );
+        assert_eq!(
+            providers_for_mode(ProviderMode::Tvdb, MediaKind::Movie, true, true),
+            vec![ProviderKind::Tvdb]
+        );
     }
 
     const TMDB_MOVIE_JSON: &str = r#"{

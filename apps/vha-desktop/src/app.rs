@@ -3479,6 +3479,17 @@ pub fn App() -> Element {
         screen.set(Screen::Persons);
     });
 
+    // Settings back row: the same transition as the toggleSettings
+    // shortcut (remembered previous screen, Home when none). The Esc
+    // key in the root dispatcher uses the same transition.
+    let on_settings_back = EventHandler::new(move |_: ()| {
+        let current = *screen.read();
+        let previous = *previous_screen.read();
+        let (target, next_previous) = toggle_settings_transition(current, previous);
+        previous_screen.set(next_previous);
+        screen.set(target);
+    });
+
     // Persons screen callbacks: Esc/back navigates Home; a plain
     // card click applies the person filter and navigates Home.
     let on_navigate_home = EventHandler::new(move |_: ()| {
@@ -3914,6 +3925,23 @@ pub fn App() -> Element {
                     }
                     return;
                 }
+                // Esc leaves Settings through the same transition as
+                // the back row. Dialogs on other screens keep their own
+                // Esc handlers (they stop propagation before this root
+                // sees the key), and an armed shortcut capture above
+                // already consumed this keydown.
+                if e.key() == Key::Escape
+                    && *screen_for_dispatch.read() == Screen::Settings
+                    && error_dialog_for_dispatch.read().is_none()
+                {
+                    let current = *screen_for_dispatch.read();
+                    let previous = *previous_for_dispatch.read();
+                    let (target, next_previous) = toggle_settings_transition(current, previous);
+                    previous_for_dispatch.set(next_previous);
+                    screen_for_dispatch.set(target);
+                    e.prevent_default();
+                    return;
+                }
                 // Only character keys can resolve to a shortcut;
                 // plain Esc/Enter/Tab (and every other non-character
                 // key) return here untouched so the element handlers
@@ -4295,7 +4323,7 @@ pub fn App() -> Element {
             // would leave `display:none` in place forever.
             header {
                 class: "app-header",
-                style: if hide_top_on { "display:none;" } else { "display:flex;" },
+                style: if hide_top_on { "display:none;" } else { "display:flex; flex-wrap:wrap;" },
                 span { class: "title-lg", "Video Hub App 3" }
                 button {
                     class: "btn btn-ghost",
@@ -4595,6 +4623,7 @@ pub fn App() -> Element {
                             snapshot: crate::settings::SharedSnapshot(snapshot.clone()),
                             error_dialog,
                             status_note,
+                            on_back: on_settings_back,
                         }
                     },
                 }

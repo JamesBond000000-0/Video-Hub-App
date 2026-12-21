@@ -2,13 +2,14 @@
 //! providers, list the candidates and apply one to the hub element, its
 //! genre tags, its extended properties and the series store.
 
+use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::i18n::{t, t_args};
 use crate::metadata_lookup::{
-    Candidate, MediaKind, ProviderKind, detect_media_kind, plan_lookup_apply, providers_for,
-    search_all_providers, search_query_from_file_name,
+    Candidate, MediaKind, ProviderKind, ProviderMode, detect_media_kind, plan_lookup_apply,
+    providers_for_mode, search_providers, search_query_from_file_name,
 };
 use crate::series::{
     EpisodeRef, Series, SeriesFile, find_by_external, new_series_id, unique_name as series_unique_name,
@@ -69,9 +70,10 @@ fn lookup_runtime() -> &'static tokio::runtime::Runtime {
 /// Start one provider search off the UI thread: the blocking thread runs
 /// the async clients on [`lookup_runtime`] and sends the result back
 /// through a oneshot channel the UI future awaits. Repeated clicks while
-/// a search runs are ignored.
+/// a search runs are ignored, and an empty provider list is a note, not a
+/// request.
 fn run_lookup_search(
-    kind: MediaKind,
+    providers: Vec<ProviderKind>,
     query: String,
     settings: Value,
     mut searching: Signal<bool>,
@@ -87,6 +89,10 @@ fn run_lookup_search(
         note.set(t("home.lookup.emptyQuery"));
         return;
     }
+    if providers.is_empty() {
+        note.set(t("home.lookup.providerNoKey"));
+        return;
+    }
     let tmdb_key = tmdb_api_key(&settings);
     let tvdb_key = tvdb_api_key(&settings);
     searching.set(true);
@@ -95,8 +101,8 @@ fn run_lookup_search(
     spawn(async move {
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
-            let result = lookup_runtime().block_on(search_all_providers(
-                &tmdb_key, &tvdb_key, &query, kind,
+            let result = lookup_runtime().block_on(search_providers(
+                &providers, &tmdb_key, &tvdb_key, &query,
             ));
             let _ = tx.send(result);
         });
@@ -199,10 +205,20 @@ fn apply_lookup_candidate(
     note.set(t("home.lookup.applied"));
 }
 
+/// Close the dialog and hand keyboard focus back to the app shell: the
+/// dialog unmounts, so without this the webview drops focus to `<body>`.
+fn close_lookup(mut open: Signal<Option<usize>>) {
+    open.set(None);
+    spawn(async move {
+        let _ = document::eval("document.querySelector('.app')?.focus();").await;
+    });
+}
+
 /// Lookup dialog for one hub item. The query starts as the file name with
 /// its year/resolution/group/extension removed (falling back to the clean
-/// name), the kind is detected from the name + tags, and the providers run
-/// in `providers_for` order.
+/// name), the kind is detected from the name + tags, and the provider
+/// choice starts from the settings default (auto when that provider has
+/// no API key). Unavailable providers are disabled with the reason shown.
 #[component]
 pub(super) fn LookupPanel(
     item: GridItem,
@@ -217,13 +233,32 @@ pub(super) fn LookupPanel(
     on_extended_properties_set: EventHandler<(String, String, Option<String>)>,
 ) -> Element {
     let kind = detect_media_kind(&item.file_name, &item.tags);
-    let provider_order: Vec<ProviderKind> = providers_for(kind).to_vec();
-    let provider_label_text = provider_order
-        .iter()
-        .map(|provider| provider_label(*provider))
-        .collect::<Vec<_>>()
-        .join(" / ");
     let kind_label_text = media_kind_label(kind);
+    // API-key availability gates the provider choice: the settings
+    // screen is the only place to enter a key.
+    let settings_now = settings.read().clone();
+    let tmdb_available = !tmdb_api_key(&settings_now).trim().is_empty();
+    let tvdb_available = !tvdb_api_key(&settings_now).trim().is_empty();
+    let saved_mode =
+        ProviderMode::from_setting(&crate::settings::metadata_provider(&settings_now));
+    let initial_mode = match saved_mode {
+        ProviderMode::Tmdb if !tmdb_available => ProviderMode::Auto,
+        ProviderMode::Tvdb if !tvdb_available => ProviderMode::Auto,
+        mode => mode,
+    };
+    let mut provider_mode = use_signal(|| initial_mode);
+    let provider_mode_now = *provider_mode.read();
+    let active_providers =
+        providers_for_mode(provider_mode_now, kind, tmdb_available, tvdb_available);
+    let provider_label_text = if active_providers.is_empty() {
+        t("home.lookup.provider.none")
+    } else {
+        active_providers
+            .iter()
+            .map(|provider| provider_label(*provider))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
     let mut query = use_signal(|| default_search_query(&item.file_name, &item.clean_name));
     let searching = use_signal(|| false);
     let candidates = use_signal(Vec::<Candidate>::new);
@@ -242,27 +277,29 @@ pub(super) fn LookupPanel(
     let item_hash = item.hash.clone();
     let item_file_name = item.file_name.clone();
 
-    let mut backdrop_close = open;
-    let mut esc_close = open;
-    let mut close_button = open;
+    let backdrop_close = open;
+    let esc_close = open;
+    let close_button = open;
+    // Each rsx handler moves its own copy (the Vec is not Copy).
+    let providers_for_enter = active_providers.clone();
+    let providers_for_button = active_providers.clone();
 
     rsx! {
         div {
             style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
-            onclick: move |_| backdrop_close.set(None),
+            onclick: move |_| close_lookup(backdrop_close),
             div {
+                id: "lookup-dialog",
                 class: "popover",
                 role: "dialog",
                 "aria-modal": "true",
                 "aria-label": t("home.lookup.title"),
-                tabindex: "0",
-                autofocus: true,
                 style: "width: min(720px, calc(100vw - 48px)); max-height: calc(100vh - 64px); overflow: auto; box-shadow: var(--shadow-2);",
                 onclick: move |e: MouseEvent| e.stop_propagation(),
                 onkeydown: move |e: KeyboardEvent| {
                     if e.key() == Key::Escape {
                         e.stop_propagation();
-                        esc_close.set(None);
+                        close_lookup(esc_close);
                     }
                 },
                 h2 { style: "margin-top: 0;", {t("home.lookup.title")} }
@@ -273,13 +310,14 @@ pub(super) fn LookupPanel(
                         style: "flex: 1; min-width: 0;",
                         "aria-label": t("home.lookup.query"),
                         placeholder: t("home.lookup.query"),
+                        autofocus: true,
                         value: "{query_now}",
                         oninput: move |e: FormEvent| query.set(e.value()),
                         onkeydown: move |e: KeyboardEvent| {
                             if e.key() == Key::Enter {
                                 e.prevent_default();
                                 run_lookup_search(
-                                    kind,
+                                    providers_for_enter.clone(),
                                     query.read().clone(),
                                     settings.read().clone(),
                                     searching,
@@ -294,7 +332,7 @@ pub(super) fn LookupPanel(
                         class: "btn",
                         disabled: searching_now,
                         onclick: move |_| run_lookup_search(
-                            kind,
+                            providers_for_button.clone(),
                             query.read().clone(),
                             settings.read().clone(),
                             searching,
@@ -306,12 +344,52 @@ pub(super) fn LookupPanel(
                     }
                 }
                 p { class: "meta", {t_args("home.lookup.kind", &[("kind", &kind_label_text)])} }
-                p { class: "meta", {t_args("home.lookup.providers", &[("providers", &provider_label_text)])} }
-                if !note_now.is_empty() {
-                    p { class: "playlist-note", "{note_now}" }
+                div { style: "display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px;",
+                    label { r#for: "lookup-provider", {t("home.lookup.providerLabel")} }
+                    select {
+                        id: "lookup-provider",
+                        class: "field",
+                        style: "max-width: 100%;",
+                        onchange: move |e: FormEvent| {
+                            provider_mode.set(ProviderMode::from_setting(&e.value()));
+                        },
+                        option {
+                            value: "auto",
+                            selected: provider_mode_now == ProviderMode::Auto,
+                            {t("home.lookup.provider.auto")}
+                        }
+                        option {
+                            value: "tmdb",
+                            disabled: !tmdb_available,
+                            selected: provider_mode_now == ProviderMode::Tmdb,
+                            {t("home.lookup.provider.tmdb")}
+                        }
+                        option {
+                            value: "tvdb",
+                            disabled: !tvdb_available,
+                            selected: provider_mode_now == ProviderMode::Tvdb,
+                            {t("home.lookup.provider.tvdb")}
+                        }
+                    }
                 }
-                if !series_note_now.is_empty() {
-                    p { class: "playlist-note", "{series_note_now}" }
+                if !tmdb_available {
+                    p { class: "meta",
+                        {t_args("home.lookup.providerMissingKey", &[("provider", &t("home.lookup.provider.tmdb"))])}
+                    }
+                }
+                if !tvdb_available {
+                    p { class: "meta",
+                        {t_args("home.lookup.providerMissingKey", &[("provider", &t("home.lookup.provider.tvdb"))])}
+                    }
+                }
+                p { class: "meta", {t_args("home.lookup.providers", &[("providers", &provider_label_text)])} }
+                div { role: "status",
+                    if !note_now.is_empty() {
+                        p { class: "playlist-note", "{note_now}" }
+                    }
+                    if !series_note_now.is_empty() {
+                        p { class: "playlist-note", "{series_note_now}" }
+                    }
                 }
                 for (index, candidate) in candidates_now.iter().enumerate() {
                     {
@@ -360,7 +438,7 @@ pub(super) fn LookupPanel(
                 div { style: "display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;",
                     button {
                         class: "btn",
-                        onclick: move |_| close_button.set(None),
+                        onclick: move |_| close_lookup(close_button),
                         {t("home.lookup.close")}
                     }
                     button {
@@ -404,6 +482,7 @@ pub(super) fn LookupPanel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn kind_and_provider_labels_fall_back_to_the_keys_when_untranslated() {
@@ -420,5 +499,122 @@ mod tests {
             default_search_query("Inception.2010.1080p.mkv", "Inception"),
             "Inception"
         );
+    }
+
+    /// One hub item; only the fields the dialog reads are meaningful.
+    fn grid_item() -> GridItem {
+        GridItem {
+            index: 0,
+            hash: "hash".to_string(),
+            file_name: "Show.S01E02.1080p.mkv".to_string(),
+            clean_name: "Show".to_string(),
+            partial_path: String::new(),
+            input_source: 0,
+            duration: 0.0,
+            screens: 0,
+            default_screen: None,
+            width: 0,
+            height: 0,
+            stars: 0.0,
+            bitrate: 0.0,
+            times_played: 0,
+            file_size: 0,
+            last_played: 0,
+            tags: Vec::new(),
+            is_photo: false,
+            birthtime: 0.0,
+            mtime: 0.0,
+            fps: 0.0,
+            playlist: None,
+            year: None,
+            res_bucket: 0.0,
+            notes: String::new(),
+            duration_display: String::new(),
+            file_size_display: String::new(),
+            resolution: String::new(),
+        }
+    }
+
+    /// Wraps `LookupPanel` in a real component scope: its props are
+    /// Signals, which must come from `use_signal` during a render.
+    #[component]
+    fn LookupHarness(tmdb_key: String, tvdb_key: String, default_provider: String) -> Element {
+        let hub_path = use_signal(|| "C:\\hub.vha2".to_string());
+        let settings = use_signal(move || {
+            json!({
+                "appState": {
+                    "tmdbApiKey": tmdb_key,
+                    "tvdbApiKey": tvdb_key,
+                    "metadataProvider": default_provider,
+                }
+            })
+        });
+        let series = use_signal(SeriesFile::default);
+        let series_load_failed = use_signal(|| false);
+        let open = use_signal(|| Some(0usize));
+        rsx! {
+            LookupPanel {
+                item: grid_item(),
+                hub_path,
+                settings,
+                series,
+                series_load_failed,
+                open,
+                on_meta_mutate: EventHandler::new(|_: MetaMutation| {}),
+                on_tag_mutate: EventHandler::new(|_: TagMutation| {}),
+                on_extended_properties_set: EventHandler::new(
+                    |_: (String, String, Option<String>)| {},
+                ),
+            }
+        }
+    }
+
+    /// The opening tag of the element carrying `needle`.
+    fn tag_with<'a>(html: &'a str, needle: &str) -> &'a str {
+        let at = html
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}: {html}"));
+        let start = html[..at].rfind('<').expect("tag start");
+        let end = start + html[start..].find('>').expect("tag end");
+        &html[start..=end]
+    }
+
+    #[test]
+    fn lookup_dialog_renders_provider_choice_and_disables_keyless_providers() {
+        // TMDb key only: TVDB stays listed but cannot be chosen.
+        let tmdb_only = dioxus_ssr::render_element(rsx! {
+            LookupHarness {
+                tmdb_key: "fake-tmdb".to_string(),
+                tvdb_key: String::new(),
+                default_provider: "auto".to_string(),
+            }
+        });
+        assert!(tag_with(&tmdb_only, r#"id="lookup-provider""#).starts_with("<select"));
+        assert!(tmdb_only.contains(r#"for="lookup-provider""#), "{tmdb_only}");
+        assert!(!tag_with(&tmdb_only, r#"value="auto""#).contains("disabled"));
+        assert!(!tag_with(&tmdb_only, r#"value="tmdb""#).contains("disabled"));
+        assert!(tag_with(&tmdb_only, r#"value="tvdb""#).contains("disabled"));
+
+        // Both keys: TVDB becomes selectable and the saved default
+        // preselects it.
+        let both = dioxus_ssr::render_element(rsx! {
+            LookupHarness {
+                tmdb_key: "fake-tmdb".to_string(),
+                tvdb_key: "fake-tvdb".to_string(),
+                default_provider: "tvdb".to_string(),
+            }
+        });
+        assert!(!tag_with(&both, r#"value="tvdb""#).contains("disabled"));
+        assert!(tag_with(&both, r#"value="tvdb""#).contains("selected"));
+
+        // A saved default without its key falls back to auto.
+        let fallback = dioxus_ssr::render_element(rsx! {
+            LookupHarness {
+                tmdb_key: "fake-tmdb".to_string(),
+                tvdb_key: String::new(),
+                default_provider: "tvdb".to_string(),
+            }
+        });
+        assert!(tag_with(&fallback, r#"value="auto""#).contains("selected"));
     }
 }
