@@ -1,13 +1,14 @@
 //! Metadata lookup: guess a file's media kind, choose the provider
-//! order, build the search query from a file name, query TMDb / TVDB
-//! and cache short-lived results. Every provider returns the common
-//! [`Candidate`] shape, so adding one means adding an enum arm and a
-//! parser. [`plan_lookup_apply`] turns one chosen candidate into the
-//! metadata the details-pane lookup dialog applies.
+//! order, build the search query from a file name, query TMDb / TVDB /
+//! Annict and cache short-lived results. Every provider returns the
+//! common [`Candidate`] shape, so adding one means adding an enum arm
+//! and a parser. [`plan_lookup_apply`] turns one chosen candidate into
+//! the metadata the details-pane lookup dialog applies.
 //!
 //! API keys come from settings (`settings::tmdb_api_key` /
-//! `settings::tvdb_api_key`) and are only ever sent in request headers
-//! or bodies — never logged or embedded in error text.
+//! `settings::tvdb_api_key` / `settings::annict_token`) and are only
+//! ever sent in request headers or bodies — never logged or embedded
+//! in error text.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -305,16 +306,19 @@ pub fn detect_media_kind(file_name: &str, tags: &[String]) -> MediaKind {
 pub enum ProviderKind {
     Tmdb,
     Tvdb,
+    Annict,
 }
 
-/// Providers to try for one media kind, best first. An anime-specific
-/// provider would only be added to [`ProviderKind`] and placed at the
-/// front of the Anime list.
+/// Providers to try for one media kind, best first.
 pub fn providers_for(kind: MediaKind) -> &'static [ProviderKind] {
     match kind {
         MediaKind::Movie => &[ProviderKind::Tmdb],
         MediaKind::Tv => &[ProviderKind::Tmdb, ProviderKind::Tvdb],
-        MediaKind::Anime => &[ProviderKind::Tvdb, ProviderKind::Tmdb],
+        MediaKind::Anime => &[
+            ProviderKind::Annict,
+            ProviderKind::Tvdb,
+            ProviderKind::Tmdb,
+        ],
         MediaKind::Unknown => &[ProviderKind::Tmdb],
     }
 }
@@ -326,6 +330,7 @@ pub enum ProviderMode {
     Auto,
     Tmdb,
     Tvdb,
+    Annict,
 }
 
 impl ProviderMode {
@@ -334,6 +339,7 @@ impl ProviderMode {
         match value {
             "tmdb" => Self::Tmdb,
             "tvdb" => Self::Tvdb,
+            "annict" => Self::Annict,
             _ => Self::Auto,
         }
     }
@@ -346,10 +352,12 @@ pub fn providers_for_mode(
     kind: MediaKind,
     tmdb_available: bool,
     tvdb_available: bool,
+    annict_available: bool,
 ) -> Vec<ProviderKind> {
     let available = |provider: ProviderKind| match provider {
         ProviderKind::Tmdb => tmdb_available,
         ProviderKind::Tvdb => tvdb_available,
+        ProviderKind::Annict => annict_available,
     };
     match mode {
         ProviderMode::Auto => providers_for(kind)
@@ -363,6 +371,10 @@ pub fn providers_for_mode(
             .collect(),
         ProviderMode::Tvdb => available(ProviderKind::Tvdb)
             .then_some(ProviderKind::Tvdb)
+            .into_iter()
+            .collect(),
+        ProviderMode::Annict => available(ProviderKind::Annict)
+            .then_some(ProviderKind::Annict)
             .into_iter()
             .collect(),
     }
@@ -391,6 +403,7 @@ pub fn provider_name(provider: ProviderKind) -> &'static str {
     match provider {
         ProviderKind::Tmdb => "tmdb",
         ProviderKind::Tvdb => "tvdb",
+        ProviderKind::Annict => "annict",
     }
 }
 
@@ -399,6 +412,7 @@ pub fn provider_id_key(provider: ProviderKind) -> &'static str {
     match provider {
         ProviderKind::Tmdb => "tmdbId",
         ProviderKind::Tvdb => "tvdbId",
+        ProviderKind::Annict => "annictId",
     }
 }
 
@@ -600,6 +614,7 @@ pub async fn search_providers(
     providers: &[ProviderKind],
     tmdb_api_key: &str,
     tvdb_api_key: &str,
+    annict_token: &str,
     query: &str,
 ) -> Result<Vec<Candidate>, String> {
     let mut candidates = Vec::new();
@@ -610,6 +625,11 @@ pub async fn search_providers(
             ProviderKind::Tvdb => {
                 let mut client = TvdbClient::new(tvdb_api_key);
                 client.search(query).await
+            }
+            ProviderKind::Annict => {
+                AnnictClient::new(annict_token)
+                    .search(&[query.to_string()], MediaKind::Anime)
+                    .await
             }
         };
         match result {
@@ -659,16 +679,30 @@ fn http_client() -> &'static reqwest::Client {
 
 const MAX_RATE_LIMIT_RETRIES: u32 = 3;
 const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
+/// Upper bound on a server-sent `Retry-After` wait, so a broken header
+/// cannot hold the search for hours.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// Exponential backoff for rate-limited requests: 500ms, 1s, 2s.
 fn retry_delay(attempt: u32) -> Duration {
     RETRY_BASE_DELAY * (1u32 << attempt.min(8))
 }
 
+/// Wait before a rate-limit retry: the server's `Retry-After` seconds
+/// when it sent a valid one (capped at [`MAX_RETRY_AFTER`]), else the
+/// exponential backoff.
+fn rate_limit_wait(retry_after: Option<&str>, attempt: u32) -> Duration {
+    retry_after
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|seconds| Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+        .unwrap_or_else(|| retry_delay(attempt))
+}
+
 /// Send a request, retrying at most [`MAX_RATE_LIMIT_RETRIES`] times
-/// with exponential backoff when the provider answers 429. Requests
-/// run one at a time per caller (each search awaits the previous one),
-/// so the backoff also spaces the whole client.
+/// after the server's `Retry-After` (or exponential backoff) when the
+/// provider answers 429. Requests run one at a time per caller (each
+/// search awaits the previous one), so the wait also spaces the whole
+/// client.
 async fn send_with_retry<F>(build: F) -> Result<reqwest::Response, reqwest::Error>
 where
     F: Fn() -> reqwest::RequestBuilder,
@@ -681,7 +715,12 @@ where
         {
             return Ok(response);
         }
-        tokio::time::sleep(retry_delay(attempt)).await;
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        tokio::time::sleep(rate_limit_wait(retry_after.as_deref(), attempt)).await;
         attempt += 1;
     }
 }
@@ -1188,6 +1227,173 @@ fn parse_tvdb_episodes(json: &Value) -> HashMap<(i64, i64), String> {
         .unwrap_or_default()
 }
 
+// ---------------------------------------------------------------------
+// Annict (GraphQL, anime only)
+// ---------------------------------------------------------------------
+
+const ANNICT_GRAPHQL_URL: &str = "https://api.annict.com/graphql";
+/// Results requested per search (the dialog shows a short list).
+const ANNICT_RESULT_LIMIT: u32 = 10;
+
+/// The search query: each `titles` element matches title / title_kana
+/// as a partial match (kana search works). Only the fields mapped into
+/// [`Candidate`] are requested.
+const ANNICT_SEARCH_QUERY: &str = r#"query SearchWorks($titles: [String!], $first: Int) {
+  searchWorks(titles: $titles, first: $first) {
+    nodes {
+      annictId
+      title
+      seasonYear
+      image {
+        recommendedImageUrl
+      }
+    }
+  }
+}"#;
+
+/// GraphQL request body for one work search. Split out from the client
+/// so the request shape is testable without a network.
+fn annict_search_body(titles: &[String]) -> Value {
+    json!({
+        "query": ANNICT_SEARCH_QUERY,
+        "variables": {
+            "titles": titles,
+            "first": ANNICT_RESULT_LIMIT,
+        }
+    })
+}
+
+/// Error text for a GraphQL `errors` response: the API can answer HTTP
+/// 200 with errors instead of data, so both parts are checked. `None`
+/// when there are no errors; an entry without a `message` falls back to
+/// its raw JSON text.
+fn graphql_error_text(json: &Value) -> Option<String> {
+    let errors = json.get("errors").and_then(Value::as_array)?;
+    if errors.is_empty() {
+        return None;
+    }
+    let messages: Vec<String> = errors
+        .iter()
+        .map(|error| {
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| error.to_string())
+        })
+        .collect();
+    Some(messages.join(" / "))
+}
+
+/// Annict id as text (the API sends a number).
+fn annict_id(work: &Value) -> String {
+    match work.get("annictId") {
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Parse one GraphQL search response (`data.searchWorks.nodes`).
+/// Missing or null fields degrade: a work without an id or title is
+/// dropped, an absent year or poster stays `None`.
+fn parse_annict_works(json: &Value) -> Vec<Candidate> {
+    let Some(nodes) = json
+        .pointer("/data/searchWorks/nodes")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    nodes
+        .iter()
+        .filter_map(|work| {
+            let id = annict_id(work);
+            let title = string_at(work, "title");
+            if id.is_empty() || title.is_empty() {
+                return None;
+            }
+            Some(Candidate {
+                provider: ProviderKind::Annict,
+                id,
+                title,
+                year: work.get("seasonYear").and_then(year_value),
+                kind: MediaKind::Anime,
+                // The work search result carries neither a synopsis
+                // nor genres.
+                overview: String::new(),
+                poster_url: work
+                    .pointer("/image/recommendedImageUrl")
+                    .and_then(Value::as_str)
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_string),
+                genres: Vec::new(),
+                cast: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+static ANNICT_CACHE: LazyLock<Mutex<QueryCache>> =
+    LazyLock::new(|| Mutex::new(QueryCache::default()));
+
+/// Annict client: a personal access token sent as a Bearer credential.
+/// The token is never logged or embedded in error text.
+pub struct AnnictClient {
+    token: String,
+}
+
+impl AnnictClient {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self {
+            token: token.into(),
+        }
+    }
+
+    /// Search works by title (kana included). Every hit is an anime
+    /// candidate; `kind` does not narrow the query because Annict
+    /// carries anime only.
+    pub async fn search(
+        &self,
+        titles: &[String],
+        _kind: MediaKind,
+    ) -> Result<Vec<Candidate>, String> {
+        if self.token.trim().is_empty() {
+            return Err(
+                "Annict のアクセストークンが未設定です。設定画面でアクセストークンを設定してください。"
+                    .to_string(),
+            );
+        }
+        let titles: Vec<String> = titles
+            .iter()
+            .map(|title| title.trim().to_string())
+            .filter(|title| !title.is_empty())
+            .collect();
+        if titles.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cache_key = titles.join("|");
+        if let Some(cached) = cache_lookup(&ANNICT_CACHE, &cache_key) {
+            return Ok(cached);
+        }
+        let body = annict_search_body(&titles);
+        let response = send_with_retry(|| {
+            http_client()
+                .post(ANNICT_GRAPHQL_URL)
+                .bearer_auth(&self.token)
+                .json(&body)
+        })
+        .await
+        .map_err(|error| connection_error("Annict", &error))?;
+        let json = ensure_success(response, "Annict").await?;
+        if let Some(errors) = graphql_error_text(&json) {
+            return Err(format!("Annict の検索でエラーが返りました: {errors}"));
+        }
+        let candidates = parse_annict_works(&json);
+        cache_store(&ANNICT_CACHE, &cache_key, candidates.clone());
+        Ok(candidates)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1399,7 +1605,11 @@ mod tests {
         );
         assert_eq!(
             providers_for(MediaKind::Anime),
-            &[ProviderKind::Tvdb, ProviderKind::Tmdb]
+            &[
+                ProviderKind::Annict,
+                ProviderKind::Tvdb,
+                ProviderKind::Tmdb
+            ]
         );
         assert_eq!(providers_for(MediaKind::Unknown), &[ProviderKind::Tmdb]);
     }
@@ -1409,6 +1619,7 @@ mod tests {
         assert_eq!(ProviderMode::from_setting("auto"), ProviderMode::Auto);
         assert_eq!(ProviderMode::from_setting("tmdb"), ProviderMode::Tmdb);
         assert_eq!(ProviderMode::from_setting("tvdb"), ProviderMode::Tvdb);
+        assert_eq!(ProviderMode::from_setting("annict"), ProviderMode::Annict);
         assert_eq!(ProviderMode::from_setting(""), ProviderMode::Auto);
         assert_eq!(ProviderMode::from_setting("other"), ProviderMode::Auto);
     }
@@ -1417,29 +1628,41 @@ mod tests {
     fn provider_mode_keeps_only_available_providers() {
         // Auto keeps the kind order and drops key-less providers.
         assert_eq!(
-            providers_for_mode(ProviderMode::Auto, MediaKind::Tv, true, true),
+            providers_for_mode(ProviderMode::Auto, MediaKind::Tv, true, true, true),
             vec![ProviderKind::Tmdb, ProviderKind::Tvdb]
         );
         assert_eq!(
-            providers_for_mode(ProviderMode::Auto, MediaKind::Anime, true, false),
-            vec![ProviderKind::Tmdb]
+            providers_for_mode(ProviderMode::Auto, MediaKind::Anime, true, false, true),
+            vec![ProviderKind::Annict, ProviderKind::Tmdb]
         );
         assert_eq!(
-            providers_for_mode(ProviderMode::Auto, MediaKind::Movie, false, true),
+            providers_for_mode(ProviderMode::Auto, MediaKind::Anime, true, true, false),
+            vec![ProviderKind::Tvdb, ProviderKind::Tmdb]
+        );
+        assert_eq!(
+            providers_for_mode(ProviderMode::Auto, MediaKind::Movie, false, true, true),
             Vec::<ProviderKind>::new()
         );
         // An explicit provider without a key searches nothing.
         assert_eq!(
-            providers_for_mode(ProviderMode::Tmdb, MediaKind::Tv, true, true),
+            providers_for_mode(ProviderMode::Tmdb, MediaKind::Tv, true, true, true),
             vec![ProviderKind::Tmdb]
         );
         assert_eq!(
-            providers_for_mode(ProviderMode::Tvdb, MediaKind::Tv, true, false),
+            providers_for_mode(ProviderMode::Tvdb, MediaKind::Tv, true, false, true),
             Vec::<ProviderKind>::new()
         );
         assert_eq!(
-            providers_for_mode(ProviderMode::Tvdb, MediaKind::Movie, true, true),
+            providers_for_mode(ProviderMode::Tvdb, MediaKind::Movie, true, true, false),
             vec![ProviderKind::Tvdb]
+        );
+        assert_eq!(
+            providers_for_mode(ProviderMode::Annict, MediaKind::Anime, false, false, true),
+            vec![ProviderKind::Annict]
+        );
+        assert_eq!(
+            providers_for_mode(ProviderMode::Annict, MediaKind::Anime, true, true, false),
+            Vec::<ProviderKind>::new()
         );
     }
 
@@ -1596,6 +1819,118 @@ mod tests {
         assert_eq!(parse_tvdb_episodes(&json!({ "status": "success" })), HashMap::new());
     }
 
+    const ANNICT_SEARCH_JSON: &str = r#"{
+        "data": {
+            "searchWorks": {
+                "nodes": [
+                    {
+                        "annictId": 1234,
+                        "title": "作品 A",
+                        "seasonYear": 2020,
+                        "image": { "recommendedImageUrl": "https://example.test/a.jpg" }
+                    },
+                    {
+                        "annictId": "5678",
+                        "title": "作品 B",
+                        "seasonYear": "2019",
+                        "image": null
+                    },
+                    { "annictId": null, "title": "id なし" },
+                    { "annictId": 9, "title": null },
+                    { "annictId": 10, "title": "欠損フィールド" }
+                ]
+            }
+        }
+    }"#;
+
+    #[test]
+    fn annict_search_json_maps_nodes_to_candidates_and_tolerates_nulls() {
+        let json: Value = serde_json::from_str(ANNICT_SEARCH_JSON).unwrap();
+        let candidates = parse_annict_works(&json);
+        // The null-id and null-title works are dropped.
+        assert_eq!(candidates.len(), 3);
+        let first = &candidates[0];
+        assert_eq!(first.provider, ProviderKind::Annict);
+        assert_eq!(first.id, "1234");
+        assert_eq!(first.title, "作品 A");
+        assert_eq!(first.year, Some(2020));
+        assert_eq!(first.kind, MediaKind::Anime);
+        assert_eq!(first.overview, "");
+        assert!(first.genres.is_empty());
+        assert_eq!(
+            first.poster_url.as_deref(),
+            Some("https://example.test/a.jpg")
+        );
+        let second = &candidates[1];
+        assert_eq!(second.id, "5678");
+        assert_eq!(second.year, Some(2019));
+        assert_eq!(second.poster_url, None);
+        // Every other field missing: id + title still make a candidate.
+        let last = &candidates[2];
+        assert_eq!(last.id, "10");
+        assert_eq!(last.year, None);
+        assert_eq!(last.poster_url, None);
+        // Missing/empty data contributes nothing.
+        assert_eq!(parse_annict_works(&json!({})), Vec::new());
+        assert_eq!(
+            parse_annict_works(&json!({ "data": { "searchWorks": null } })),
+            Vec::new()
+        );
+        assert_eq!(
+            parse_annict_works(&json!({ "data": { "searchWorks": { "nodes": [] } } })),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn annict_search_body_carries_the_titles_and_limit() {
+        let body = annict_search_body(&["作品 A".to_string(), "Work B".to_string()]);
+        let query = body.get("query").and_then(Value::as_str).unwrap();
+        assert!(query.contains("searchWorks"), "{query}");
+        assert_eq!(
+            body.pointer("/variables/titles"),
+            Some(&json!(["作品 A", "Work B"]))
+        );
+        assert_eq!(body.pointer("/variables/first"), Some(&json!(10)));
+    }
+
+    #[test]
+    fn graphql_errors_are_collected_for_the_error_message() {
+        let json = json!({
+            "data": null,
+            "errors": [
+                { "message": "first" },
+                { "message": "second" }
+            ]
+        });
+        assert_eq!(
+            graphql_error_text(&json).as_deref(),
+            Some("first / second")
+        );
+        // An error entry without a message still counts (raw text).
+        let without_message = json!({ "errors": [{ "path": ["searchWorks"] }] });
+        assert_eq!(
+            graphql_error_text(&without_message).as_deref(),
+            Some(r#"{"path":["searchWorks"]}"#)
+        );
+        assert_eq!(graphql_error_text(&json!({ "data": {} })), None);
+        assert_eq!(graphql_error_text(&json!({ "errors": [] })), None);
+    }
+
+    #[test]
+    fn annict_search_without_a_token_fails_before_the_request() {
+        let error = block_on(AnnictClient::new("").search(&["作品".to_string()], MediaKind::Anime))
+            .unwrap_err();
+        assert!(error.contains("アクセストークン"), "{error}");
+    }
+
+    #[test]
+    fn annict_search_with_empty_titles_returns_no_candidates() {
+        let client = AnnictClient::new("fake-token");
+        let results = block_on(client.search(&["  ".to_string()], MediaKind::Anime)).unwrap();
+        assert_eq!(results, Vec::new());
+    }
+
     #[test]
     fn query_cache_serves_fresh_entries_and_expires_them() {
         let mut cache = QueryCache::default();
@@ -1625,6 +1960,19 @@ mod tests {
         assert_eq!(retry_delay(0), Duration::from_millis(500));
         assert_eq!(retry_delay(1), Duration::from_millis(1000));
         assert_eq!(retry_delay(2), Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn retry_after_header_overrides_the_backoff_and_is_capped() {
+        assert_eq!(rate_limit_wait(Some("5"), 0), Duration::from_secs(5));
+        assert_eq!(rate_limit_wait(Some(" 0 "), 2), Duration::ZERO);
+        assert_eq!(rate_limit_wait(Some("3600"), 0), MAX_RETRY_AFTER);
+        // Missing / non-numeric values fall back to the backoff.
+        assert_eq!(rate_limit_wait(None, 1), Duration::from_secs(1));
+        assert_eq!(
+            rate_limit_wait(Some("soon"), 0),
+            Duration::from_millis(500)
+        );
     }
 
     #[test]
@@ -1659,8 +2007,10 @@ mod tests {
         let mut settings = json!({"appState": {"language": "ja"}});
         crate::settings::set_tmdb_api_key(&mut settings, "tmdb-key");
         crate::settings::set_tvdb_api_key(&mut settings, "tvdb-key");
+        crate::settings::set_annict_token(&mut settings, "annict-token");
         assert_eq!(crate::settings::tmdb_api_key(&settings), "tmdb-key");
         assert_eq!(crate::settings::tvdb_api_key(&settings), "tvdb-key");
+        assert_eq!(crate::settings::annict_token(&settings), "annict-token");
         // Sibling appState keys survive both writes.
         assert_eq!(
             settings.pointer("/appState/language").and_then(Value::as_str),
@@ -1828,5 +2178,22 @@ mod tests {
             eprintln!("TVDB returned {} episodes", episodes.len());
             assert!(!episodes.is_empty());
         });
+    }
+
+    /// Manual probe against the real Annict API; run only on request:
+    /// `$env:ANNICT_TOKEN = ...; cargo test --manifest-path apps/vha-desktop/Cargo.toml annict_search_manual_probe -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual probe: needs ANNICT_TOKEN and network access"]
+    fn annict_search_manual_probe() {
+        let Ok(token) = std::env::var("ANNICT_TOKEN") else {
+            eprintln!("ANNICT_TOKEN is not set; skipping the manual probe");
+            return;
+        };
+        let results = block_on(
+            AnnictClient::new(token).search(&["進撃の巨人".to_string()], MediaKind::Anime),
+        )
+        .expect("Annict search succeeds");
+        eprintln!("Annict returned {} candidates", results.len());
+        assert!(!results.is_empty());
     }
 }

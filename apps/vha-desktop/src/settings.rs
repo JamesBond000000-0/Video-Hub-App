@@ -196,20 +196,33 @@ pub fn set_tvdb_api_key(settings: &mut Value, key: &str) {
     set_app_state_str(settings, "tvdbApiKey", key);
 }
 
+/// Saved Annict personal access token (`appState.annictToken`, "" when
+/// unset). Read by the metadata lookup caller and the settings
+/// screen's token field.
+pub fn annict_token(settings: &Value) -> String {
+    app_state_str(settings, "annictToken")
+}
+
+pub fn set_annict_token(settings: &mut Value, token: &str) {
+    set_app_state_str(settings, "annictToken", token);
+}
+
 /// Default metadata provider (`appState.metadataProvider`): "auto"
-/// (kind-based order), "tmdb" or "tvdb"; anything else reads as auto.
-/// The lookup dialog seeds its provider choice from this.
+/// (kind-based order), "tmdb", "tvdb" or "annict"; anything else
+/// reads as auto. The lookup dialog seeds its provider choice from
+/// this.
 pub fn metadata_provider(settings: &Value) -> String {
     match app_state_str(settings, "metadataProvider").as_str() {
         "tmdb" => "tmdb".to_string(),
         "tvdb" => "tvdb".to_string(),
+        "annict" => "annict".to_string(),
         _ => "auto".to_string(),
     }
 }
 
 pub fn set_metadata_provider(settings: &mut Value, provider: &str) {
     let provider = match provider {
-        "tmdb" | "tvdb" => provider,
+        "tmdb" | "tvdb" | "annict" => provider,
         _ => "auto",
     };
     set_app_state_str(settings, "metadataProvider", provider);
@@ -1422,6 +1435,7 @@ pub fn SettingsView(
     // seeded but never rendered as plain text.
     let mut tmdb_key_draft = use_signal(|| tmdb_api_key(&settings_now));
     let mut tvdb_key_draft = use_signal(|| tvdb_api_key(&settings_now));
+    let mut annict_token_draft = use_signal(|| annict_token(&settings_now));
     let metadata_provider_now = metadata_provider(&settings_now);
 
     // Path resolution (Slice B): special folders persist in
@@ -1889,6 +1903,8 @@ pub fn SettingsView(
     let state_tmdb = state.clone();
     let snap_tvdb = snapshot.clone();
     let state_tvdb = state.clone();
+    let snap_annict = snapshot.clone();
+    let state_annict = state.clone();
     let snap_provider = snapshot.clone();
     let state_provider = state.clone();
     // Face-section handler clones (hub_object / previous / status /
@@ -3387,6 +3403,11 @@ pub fn SettingsView(
                         selected: metadata_provider_now == "tvdb",
                         {t("home.lookup.provider.tvdb")}
                     }
+                    option {
+                        value: "annict",
+                        selected: metadata_provider_now == "annict",
+                        {t("home.lookup.provider.annict")}
+                    }
                 }
                 p { class: "meta", {t("settings.metadataProviderHint")} }
             }
@@ -3431,6 +3452,27 @@ pub fn SettingsView(
                     },
                 }
                 p { class: "meta", "TVDB: https://thetvdb.com/api-information" }
+            }
+            div { class: "section",
+                label { r#for: "annict-token", {t("settings.annictToken")} " " }
+                input {
+                    id: "annict-token",
+                    r#type: "password",
+                    value: "{annict_token_draft.read()}",
+                    disabled: load_failed,
+                    class: "field field--md",
+                    style: "max-width: 100%;",
+                    oninput: move |e: FormEvent| annict_token_draft.set(e.value()),
+                    onchange: move |e: FormEvent| {
+                        let value = e.value();
+                        commit_edit(
+                            &snap_annict, &state_annict, &mut settings,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_annict_token(s, &value),
+                        );
+                    },
+                }
+                p { class: "meta", "Annict: https://annict.com/settings/apps" }
             }
             // Seek/preview toggles (Phase 3 Slice 12): one row per
             // `SEEK_TOGGLE_SPECS` entry — `openAtTimestamp`
@@ -3636,17 +3678,21 @@ mod tests {
         let mut settings = json!({ "appState": { "language": "ja" } });
         assert_eq!(tmdb_api_key(&settings), "");
         assert_eq!(tvdb_api_key(&settings), "");
+        assert_eq!(annict_token(&settings), "");
         set_tmdb_api_key(&mut settings, "fake-tmdb-key");
         set_tvdb_api_key(&mut settings, "fake-tvdb-key");
+        set_annict_token(&mut settings, "fake-annict-token");
         assert_eq!(tmdb_api_key(&settings), "fake-tmdb-key");
         assert_eq!(tvdb_api_key(&settings), "fake-tvdb-key");
+        assert_eq!(annict_token(&settings), "fake-annict-token");
         assert_eq!(settings["appState"]["language"], json!("ja"));
         // An empty value clears the saved key.
         set_tmdb_api_key(&mut settings, "");
         assert_eq!(tmdb_api_key(&settings), "");
         // Non-string values read as unset.
-        let broken = json!({ "appState": { "tmdbApiKey": 7 } });
+        let broken = json!({ "appState": { "tmdbApiKey": 7, "annictToken": false } });
         assert_eq!(tmdb_api_key(&broken), "");
+        assert_eq!(annict_token(&broken), "");
     }
 
     #[test]
@@ -4539,8 +4585,10 @@ mod tests {
         assert!(html.contains(r#"value="auto""#), "{html}");
         assert!(html.contains(r#"value="tmdb""#), "{html}");
         assert!(html.contains(r#"value="tvdb""#), "{html}");
+        assert!(html.contains(r#"value="annict""#), "{html}");
         // The key fields keep their visible labels bound.
         assert!(html.contains(r#"for="tmdb-api-key""#), "{html}");
         assert!(html.contains(r#"for="tvdb-api-key""#), "{html}");
+        assert!(html.contains(r#"for="annict-token""#), "{html}");
     }
 }

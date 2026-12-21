@@ -16,7 +16,7 @@ use crate::series::{
     EpisodeRef, Series, SeriesFile, find_by_external, new_series_id, unique_name as series_unique_name,
     upsert_episode,
 };
-use crate::settings::{tmdb_api_key, tvdb_api_key};
+use crate::settings::{annict_token, tmdb_api_key, tvdb_api_key};
 use crate::tags::TagMutation;
 
 use super::series_panel::apply_series_change;
@@ -50,6 +50,7 @@ fn provider_label(provider: ProviderKind) -> String {
     t(match provider {
         ProviderKind::Tmdb => "home.lookup.provider.tmdb",
         ProviderKind::Tvdb => "home.lookup.provider.tvdb",
+        ProviderKind::Annict => "home.lookup.provider.annict",
     })
 }
 
@@ -97,6 +98,7 @@ fn run_lookup_search(
     }
     let tmdb_key = tmdb_api_key(&settings);
     let tvdb_key = tvdb_api_key(&settings);
+    let annict_token = annict_token(&settings);
     searching.set(true);
     note.set(String::new());
     chosen.set(None);
@@ -104,7 +106,11 @@ fn run_lookup_search(
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {
             let result = lookup_runtime().block_on(search_providers(
-                &providers, &tmdb_key, &tvdb_key, &query,
+                &providers,
+                &tmdb_key,
+                &tvdb_key,
+                &annict_token,
+                &query,
             ));
             let _ = tx.send(result);
         });
@@ -296,18 +302,25 @@ pub(super) fn LookupPanel(
     let settings_now = settings.read().clone();
     let tmdb_available = !tmdb_api_key(&settings_now).trim().is_empty();
     let tvdb_available = !tvdb_api_key(&settings_now).trim().is_empty();
+    let annict_available = !annict_token(&settings_now).trim().is_empty();
     let saved_mode =
         ProviderMode::from_setting(&crate::settings::metadata_provider(&settings_now));
     let tvdb_key_for_apply = tvdb_api_key(&settings_now);
     let initial_mode = match saved_mode {
         ProviderMode::Tmdb if !tmdb_available => ProviderMode::Auto,
         ProviderMode::Tvdb if !tvdb_available => ProviderMode::Auto,
+        ProviderMode::Annict if !annict_available => ProviderMode::Auto,
         mode => mode,
     };
     let mut provider_mode = use_signal(|| initial_mode);
     let provider_mode_now = *provider_mode.read();
-    let active_providers =
-        providers_for_mode(provider_mode_now, kind, tmdb_available, tvdb_available);
+    let active_providers = providers_for_mode(
+        provider_mode_now,
+        kind,
+        tmdb_available,
+        tvdb_available,
+        annict_available,
+    );
     let provider_label_text = if active_providers.is_empty() {
         t("home.lookup.provider.none")
     } else {
@@ -431,6 +444,12 @@ pub(super) fn LookupPanel(
                             selected: provider_mode_now == ProviderMode::Tvdb,
                             {t("home.lookup.provider.tvdb")}
                         }
+                        option {
+                            value: "annict",
+                            disabled: !annict_available,
+                            selected: provider_mode_now == ProviderMode::Annict,
+                            {t("home.lookup.provider.annict")}
+                        }
                     }
                 }
                 if !tmdb_available {
@@ -441,6 +460,11 @@ pub(super) fn LookupPanel(
                 if !tvdb_available {
                     p { class: "meta",
                         {t_args("home.lookup.providerMissingKey", &[("provider", &t("home.lookup.provider.tvdb"))])}
+                    }
+                }
+                if !annict_available {
+                    p { class: "meta",
+                        {t_args("home.lookup.providerMissingKey", &[("provider", &t("home.lookup.provider.annict"))])}
                     }
                 }
                 p { class: "meta", {t_args("home.lookup.providers", &[("providers", &provider_label_text)])} }
@@ -554,6 +578,7 @@ mod tests {
         // (the i18n equality test covers the pairing).
         assert!(!media_kind_label(MediaKind::Tv).is_empty());
         assert!(!provider_label(ProviderKind::Tvdb).is_empty());
+        assert!(!provider_label(ProviderKind::Annict).is_empty());
     }
 
     #[test]
@@ -607,13 +632,19 @@ mod tests {
     /// Wraps `LookupPanel` in a real component scope: its props are
     /// Signals, which must come from `use_signal` during a render.
     #[component]
-    fn LookupHarness(tmdb_key: String, tvdb_key: String, default_provider: String) -> Element {
+    fn LookupHarness(
+        tmdb_key: String,
+        tvdb_key: String,
+        annict_token: String,
+        default_provider: String,
+    ) -> Element {
         let hub_path = use_signal(|| "C:\\hub.vha2".to_string());
         let settings = use_signal(move || {
             json!({
                 "appState": {
                     "tmdbApiKey": tmdb_key,
                     "tvdbApiKey": tvdb_key,
+                    "annictToken": annict_token,
                     "metadataProvider": default_provider,
                 }
             })
@@ -650,11 +681,13 @@ mod tests {
 
     #[test]
     fn lookup_dialog_renders_provider_choice_and_disables_keyless_providers() {
-        // TMDb key only: TVDB stays listed but cannot be chosen.
+        // TMDb key only: TVDB and Annict stay listed but cannot be
+        // chosen.
         let tmdb_only = dioxus_ssr::render_element(rsx! {
             LookupHarness {
                 tmdb_key: "fake-tmdb".to_string(),
                 tvdb_key: String::new(),
+                annict_token: String::new(),
                 default_provider: "auto".to_string(),
             }
         });
@@ -663,27 +696,51 @@ mod tests {
         assert!(!tag_with(&tmdb_only, r#"value="auto""#).contains("disabled"));
         assert!(!tag_with(&tmdb_only, r#"value="tmdb""#).contains("disabled"));
         assert!(tag_with(&tmdb_only, r#"value="tvdb""#).contains("disabled"));
+        assert!(tag_with(&tmdb_only, r#"value="annict""#).contains("disabled"));
 
-        // Both keys: TVDB becomes selectable and the saved default
-        // preselects it.
+        // Every key: TVDB and Annict become selectable and the saved
+        // default preselects one.
         let both = dioxus_ssr::render_element(rsx! {
             LookupHarness {
                 tmdb_key: "fake-tmdb".to_string(),
                 tvdb_key: "fake-tvdb".to_string(),
+                annict_token: "fake-annict".to_string(),
                 default_provider: "tvdb".to_string(),
             }
         });
         assert!(!tag_with(&both, r#"value="tvdb""#).contains("disabled"));
         assert!(tag_with(&both, r#"value="tvdb""#).contains("selected"));
+        assert!(!tag_with(&both, r#"value="annict""#).contains("disabled"));
+
+        let annict_selected = dioxus_ssr::render_element(rsx! {
+            LookupHarness {
+                tmdb_key: String::new(),
+                tvdb_key: String::new(),
+                annict_token: "fake-annict".to_string(),
+                default_provider: "annict".to_string(),
+            }
+        });
+        assert!(tag_with(&annict_selected, r#"value="annict""#).contains("selected"));
 
         // A saved default without its key falls back to auto.
         let fallback = dioxus_ssr::render_element(rsx! {
             LookupHarness {
                 tmdb_key: "fake-tmdb".to_string(),
                 tvdb_key: String::new(),
+                annict_token: String::new(),
                 default_provider: "tvdb".to_string(),
             }
         });
         assert!(tag_with(&fallback, r#"value="auto""#).contains("selected"));
+
+        let annict_fallback = dioxus_ssr::render_element(rsx! {
+            LookupHarness {
+                tmdb_key: "fake-tmdb".to_string(),
+                tvdb_key: String::new(),
+                annict_token: String::new(),
+                default_provider: "annict".to_string(),
+            }
+        });
+        assert!(tag_with(&annict_fallback, r#"value="auto""#).contains("selected"));
     }
 }
