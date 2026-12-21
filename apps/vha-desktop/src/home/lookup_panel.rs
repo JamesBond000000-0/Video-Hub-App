@@ -8,9 +8,9 @@ use serde_json::Value;
 
 use crate::i18n::{t, t_args};
 use crate::metadata_lookup::{
-    Candidate, MediaKind, ProviderKind, ProviderMode, TvdbClient, detect_media_kind,
-    parse_episode_numbers, plan_lookup_apply, providers_for_mode, search_providers,
-    search_query_from_file_name,
+    Candidate, MediaKind, ProviderKind, ProviderMode, TvdbClient, default_search_title,
+    detect_media_kind, parse_episode_numbers_in_path, plan_lookup_apply, providers_for_mode,
+    search_providers,
 };
 use crate::series::{
     EpisodeRef, Series, SeriesFile, find_by_external, new_series_id, unique_name as series_unique_name,
@@ -23,10 +23,11 @@ use super::series_panel::apply_series_change;
 use super::{GridItem, MetaMutation, unix_now};
 
 /// Default search text for the dialog: the file name stripped of its
-/// year/resolution/group/extension, falling back to the hub's clean name
-/// when only those tokens remain.
-fn default_search_query(file_name: &str, clean_name: &str) -> String {
-    let generated = search_query_from_file_name(file_name);
+/// year/resolution/group/extension, the nearest titled folder name when
+/// the file name is only an episode marker, falling back to the hub's
+/// clean name when neither remains.
+fn default_search_query(partial_path: &str, file_name: &str, clean_name: &str) -> String {
+    let generated = default_search_title(partial_path, file_name);
     if generated.trim().is_empty() {
         clean_name.to_string()
     } else {
@@ -167,6 +168,7 @@ fn apply_lookup_candidate(
     item_index: usize,
     item_hash: String,
     item_file_name: String,
+    item_partial_path: String,
     kind: MediaKind,
     hub_path: String,
     tvdb_api_key: String,
@@ -179,8 +181,12 @@ fn apply_lookup_candidate(
     series_note: Signal<String>,
 ) {
     let plan = plan_lookup_apply(&candidate, kind);
-    // File-name hints fill in what the candidate result does not carry.
-    let (season, episode) = match (parse_episode_numbers(&item_file_name), plan.episode) {
+    // File-name and folder hints fill in what the candidate result does
+    // not carry.
+    let (season, episode) = match (
+        parse_episode_numbers_in_path(&item_partial_path, &item_file_name),
+        plan.episode,
+    ) {
         (_, Some(episode)) => (plan.season, Some(episode)),
         (Some((season, episode)), None) => (season, episode),
         (None, None) => (plan.season, None),
@@ -311,7 +317,9 @@ pub(super) fn LookupPanel(
             .collect::<Vec<_>>()
             .join(" / ")
     };
-    let mut query = use_signal(|| default_search_query(&item.file_name, &item.clean_name));
+    let mut query = use_signal(|| {
+        default_search_query(&item.partial_path, &item.file_name, &item.clean_name)
+    });
     let searching = use_signal(|| false);
     let candidates = use_signal(Vec::<Candidate>::new);
     let mut chosen = use_signal(|| None::<usize>);
@@ -328,6 +336,7 @@ pub(super) fn LookupPanel(
     let item_index = item.index;
     let item_hash = item.hash.clone();
     let item_file_name = item.file_name.clone();
+    let item_partial_path = item.partial_path.clone();
 
     let backdrop_close = open;
     let esc_close = open;
@@ -499,6 +508,7 @@ pub(super) fn LookupPanel(
                         onclick: {
                             let apply_hash = item_hash.clone();
                             let apply_file_name = item_file_name.clone();
+                            let apply_partial_path = item_partial_path.clone();
                             move |_| {
                                 let Some(candidate) = chosen
                                     .read()
@@ -511,6 +521,7 @@ pub(super) fn LookupPanel(
                                     item_index,
                                     apply_hash.clone(),
                                     apply_file_name.clone(),
+                                    apply_partial_path.clone(),
                                     kind,
                                     hub_path.read().clone(),
                                     tvdb_key_for_apply.clone(),
@@ -547,11 +558,16 @@ mod tests {
 
     #[test]
     fn default_query_falls_back_to_the_clean_name_when_generation_is_empty() {
-        assert_eq!(default_search_query("2010.1080p.mkv", "Some Movie"), "Some Movie");
         assert_eq!(
-            default_search_query("Inception.2010.1080p.mkv", "Inception"),
+            default_search_query("", "2010.1080p.mkv", "Some Movie"),
+            "Some Movie"
+        );
+        assert_eq!(
+            default_search_query("", "Inception.2010.1080p.mkv", "Inception"),
             "Inception"
         );
+        // A file name that is only an episode marker searches the folder.
+        assert_eq!(default_search_query("Show/Season 2", "05.mkv", "05"), "Show");
     }
 
     /// One hub item; only the fields the dialog reads are meaningful.

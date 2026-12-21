@@ -96,18 +96,24 @@ fn keep_season_hint(best: &mut Option<(u8, i64)>, rank: u8, season: i64) {
     }
 }
 
-/// Season and episode numbers named by a file name: `(season, episode)`
-/// for `S01E02`, `1x02`, `Ep. 3` / `Episode 3` or `第3話`, and
-/// `(season, None)` for a bare `Season 1` / `第2期`. The strongest hint
-/// wins (`SxxEyy` first, then `1x02`, `Ep`/`Episode`, `第N話`), and a
-/// season-only hint fills the season of an episode hint that has none
-/// (`作品 第2期 第3話` -> season 2, episode 3; `第3話` alone -> season 1).
-/// `None` when the name carries no hint; a year (`2010`) or a resolution
-/// (`1920x1080`) is not one.
-pub fn parse_episode_numbers(file_name: &str) -> Option<(i64, Option<i64>)> {
+/// Season/episode hints read from one text. `season` is `Some` only when
+/// the text named one explicitly; the season 1 default is applied by
+/// [`resolve_episode_hints`].
+#[derive(Clone, Copy, Default)]
+struct EpisodeHints {
+    season: Option<i64>,
+    episode: Option<i64>,
+}
+
+/// Common parser behind [`parse_episode_numbers`] and
+/// [`parse_episode_numbers_in_path`]: the strongest hint wins (`SxxEyy`
+/// first, then `1x02`, `Ep`/`Episode`, `第N話`), and a season-only hint
+/// fills the season of an episode hint that has none (`作品 第2期 第3話`
+/// -> season 2, episode 3).
+fn parse_episode_hints(text: &str) -> EpisodeHints {
     let mut best_episode: Option<(u8, Option<i64>, i64)> = None;
     let mut best_season: Option<(u8, i64)> = None;
-    for captures in episode_pattern().captures_iter(file_name) {
+    for captures in episode_pattern().captures_iter(text) {
         if let (Some(season), Some(episode)) =
             (captures.name("season"), captures.name("episode"))
         {
@@ -150,12 +156,124 @@ pub fn parse_episode_numbers(file_name: &str) -> Option<(i64, Option<i64>)> {
         }
     }
     match best_episode {
-        Some((_, Some(season), episode)) => Some((season, Some(episode))),
-        Some((_, None, episode)) => {
-            Some((best_season.map_or(1, |(_, season)| season), Some(episode)))
-        }
-        None => best_season.map(|(_, season)| (season, None)),
+        Some((_, season, episode)) => EpisodeHints {
+            season: season.or_else(|| best_season.map(|(_, season)| season)),
+            episode: Some(episode),
+        },
+        None => EpisodeHints {
+            season: best_season.map(|(_, season)| season),
+            episode: None,
+        },
     }
+}
+
+/// `(season, episode)` from hints, defaulting a season-less episode to
+/// season 1 (`第3話` alone -> season 1). `None` when there is no hint.
+fn resolve_episode_hints(hints: EpisodeHints) -> Option<(i64, Option<i64>)> {
+    match (hints.season, hints.episode) {
+        (Some(season), Some(episode)) => Some((season, Some(episode))),
+        (Some(season), None) => Some((season, None)),
+        (None, Some(episode)) => Some((1, Some(episode))),
+        (None, None) => None,
+    }
+}
+
+/// Season and episode numbers named by a file name: `(season, episode)`
+/// for `S01E02`, `1x02`, `Ep. 3` / `Episode 3` or `第3話`, and
+/// `(season, None)` for a bare `Season 1` / `第2期`. The strongest hint
+/// wins (`SxxEyy` first, then `1x02`, `Ep`/`Episode`, `第N話`), and a
+/// season-only hint fills the season of an episode hint that has none
+/// (`作品 第2期 第3話` -> season 2, episode 3; `第3話` alone -> season 1).
+/// `None` when the name carries no hint; a year (`2010`) or a resolution
+/// (`1920x1080`) is not one.
+// The app calls the path-aware variant; this stays the file-name-only
+// entry point (and its tests).
+#[allow(dead_code)]
+pub fn parse_episode_numbers(file_name: &str) -> Option<(i64, Option<i64>)> {
+    resolve_episode_hints(parse_episode_hints(file_name))
+}
+
+/// Season hints a folder segment carries on its own: `S02` or
+/// `2nd Season` (the shared pattern already reads `Season 2` and
+/// `第2期`).
+fn folder_season_pattern() -> &'static regex::Regex {
+    static PATTERN: OnceLock<regex::Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\bs(?P<season>\d{1,2})\b|(?P<ordinal>\d{1,2})\s*(?:st|nd|rd|th)\s*season",
+        )
+        .expect("folder season pattern is valid")
+    })
+}
+
+/// First season named by one folder segment through
+/// [`folder_season_pattern`].
+fn folder_season_hint(segment: &str) -> Option<i64> {
+    let captures = folder_season_pattern().captures(segment)?;
+    let number = captures
+        .name("season")
+        .or_else(|| captures.name("ordinal"))?;
+    parse_digits(number.as_str())
+}
+
+/// Folder segments of a partialPath as hints, nearest to the file first
+/// (separators `/` and `\\` both occur in hub data). Each field stops at
+/// its first match, so a closer `Season 2` beats an outer `Season 1`.
+fn parse_folder_hints(partial_path: &str) -> EpisodeHints {
+    let mut hints = EpisodeHints::default();
+    for segment in partial_path.split(['/', '\\']).rev() {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        let segment_hints = parse_episode_hints(segment);
+        if hints.season.is_none() {
+            hints.season = segment_hints
+                .season
+                .or_else(|| folder_season_hint(segment));
+        }
+        if hints.episode.is_none() {
+            hints.episode = segment_hints.episode;
+        }
+        if hints.season.is_some() && hints.episode.is_some() {
+            break;
+        }
+    }
+    hints
+}
+
+/// Leading number of a file name that carries no title (`05.mkv`,
+/// `05 - Title.mkv`), used as the episode only once a season is known;
+/// a year-like number is not an episode.
+fn bare_episode_number(file_name: &str) -> Option<i64> {
+    let stem = strip_video_extension(file_name);
+    let token = stem
+        .split(|c: char| c == '.' || c == '_' || c == '-' || c.is_whitespace())
+        .find(|token| !token.is_empty())?;
+    if token_is_year(token) {
+        return None;
+    }
+    parse_digits(token)
+}
+
+/// Season and episode numbers from a file name and its folder path: the
+/// file name wins, and the folder fills what it leaves open
+/// (`Show/Season 2/Show - Ep 5.mkv` -> (2, 5), `Show/S02/05.mkv` ->
+/// (2, 5), `第2期/第3話.mkv` -> (2, 3)). A folder only supplies a season
+/// the file name did not state, and an episode the file name did not
+/// carry. `None` when neither carries a hint.
+pub fn parse_episode_numbers_in_path(
+    partial_path: &str,
+    file_name: &str,
+) -> Option<(i64, Option<i64>)> {
+    let file = parse_episode_hints(file_name);
+    let folder = parse_folder_hints(partial_path);
+    let season = file.season.or(folder.season);
+    let mut episode = file.episode.or(folder.episode);
+    if episode.is_none() && season.is_some() {
+        episode = bare_episode_number(file_name);
+    }
+    resolve_episode_hints(EpisodeHints { season, episode })
 }
 
 /// Guess the media kind from the file name (extension + episode
@@ -386,6 +504,33 @@ pub fn search_query_from_file_name(file_name: &str) -> String {
         tokens.push(token);
     }
     tokens.join(" ")
+}
+
+/// Whether cleaned search text names nothing besides a season/episode
+/// marker (`05`, `Episode 5`, `S02` -> true; `Show Ep 5` -> false).
+fn query_is_title_less(text: &str) -> bool {
+    let stripped = episode_pattern().replace_all(text, " ");
+    let stripped = folder_season_pattern().replace_all(&stripped, " ");
+    !stripped.chars().any(char::is_alphabetic)
+}
+
+/// Default search text for the lookup dialog: the cleaned file name, or
+/// the nearest folder name that carries a title when the file name is
+/// only an episode marker (`Show/Season 2/05.mkv` -> `Show`,
+/// `Movies/Episode 5.mkv` -> `Movies`). May be empty when neither does;
+/// the caller falls back to the hub's clean name.
+pub fn default_search_title(partial_path: &str, file_name: &str) -> String {
+    let query = search_query_from_file_name(file_name);
+    if !query_is_title_less(&query) {
+        return query;
+    }
+    partial_path
+        .split(['/', '\\'])
+        .rev()
+        .map(str::trim)
+        .find(|segment| !segment.is_empty() && !query_is_title_less(segment))
+        .map(str::to_string)
+        .unwrap_or(query)
 }
 
 // ---------------------------------------------------------------------
@@ -1183,6 +1328,69 @@ mod tests {
     }
 
     #[test]
+    fn parse_episode_numbers_in_path_fills_from_folders() {
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/Season 2", "Show - Ep 5.mkv"),
+            Some((2, Some(5)))
+        );
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/S02", "05.mkv"),
+            Some((2, Some(5)))
+        );
+        assert_eq!(
+            parse_episode_numbers_in_path("第2期", "第3話.mkv"),
+            Some((2, Some(3)))
+        );
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/2nd Season", "05.mkv"),
+            Some((2, Some(5)))
+        );
+        // The nearest folder segment wins, and Windows separators read
+        // the same as hub-style slashes.
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/Season 2/Season 3", "05.mkv"),
+            Some((3, Some(5)))
+        );
+        assert_eq!(
+            parse_episode_numbers_in_path("Show\\Season 2", "Show - Ep 5.mkv"),
+            Some((2, Some(5)))
+        );
+    }
+
+    #[test]
+    fn parse_episode_numbers_in_path_prefers_the_file_name() {
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/Season 2", "Show - S01E05.mkv"),
+            Some((1, Some(5)))
+        );
+        // A file season-only hint also beats the folder season.
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/Season 2", "Show Season 4.mkv"),
+            Some((4, None))
+        );
+        // A folder episode only fills a missing file episode.
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/Ep 7", "Show - Ep 5.mkv"),
+            Some((1, Some(5)))
+        );
+    }
+
+    #[test]
+    fn parse_episode_numbers_in_path_without_folder_hints_is_the_file_name() {
+        assert_eq!(
+            parse_episode_numbers_in_path("Other", "Show.S01E02.mkv"),
+            Some((1, Some(2)))
+        );
+        assert_eq!(parse_episode_numbers_in_path("", "no numbers here.mkv"), None);
+        assert_eq!(parse_episode_numbers_in_path("Other", "05.mkv"), None);
+        // A year-like bare number is not an episode even with a season.
+        assert_eq!(
+            parse_episode_numbers_in_path("Show/Season 2", "2010.mkv"),
+            Some((2, None))
+        );
+    }
+
+    #[test]
     fn providers_follow_media_kind() {
         assert_eq!(providers_for(MediaKind::Movie), &[ProviderKind::Tmdb]);
         assert_eq!(
@@ -1491,6 +1699,19 @@ mod tests {
     #[test]
     fn search_query_may_be_empty_for_a_metadata_only_name() {
         assert_eq!(search_query_from_file_name("2010.1080p.mkv"), "");
+    }
+
+    #[test]
+    fn default_search_title_uses_the_folder_when_the_file_name_has_no_title() {
+        assert_eq!(default_search_title("Show/Season 2", "05.mkv"), "Show");
+        assert_eq!(default_search_title("Movies", "Episode 5.mkv"), "Movies");
+        assert_eq!(default_search_title("Show/Season 2", "S02E05.mkv"), "Show");
+        // A file name with a title keeps it.
+        assert_eq!(
+            default_search_title("Show/Season 2", "Show - Ep 5.mkv"),
+            "Show Ep 5"
+        );
+        assert_eq!(default_search_title("", "2010.1080p.mkv"), "");
     }
 
     #[test]
