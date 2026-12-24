@@ -802,16 +802,16 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   padding: var(--sp-4);
   border-left: 1px solid var(--border);
 }
-@media (max-width: 900px) {
-  .details-pane { display: none; }
-  .details-narrow-cue { display: block; }
-}
 /* Narrow-window cue beside the grid when the details pane collapses. */
 .details-narrow-cue {
   display: none;
   margin: 0 0 var(--sp-2);
   color: var(--text-muted);
   font-size: var(--fs-sm);
+}
+@media (max-width: 900px) {
+  .details-pane { display: none; }
+  .details-narrow-cue { display: block; }
 }
 
 /* Details/Details2 row: the thumbnail is a real button that opens the item,
