@@ -106,6 +106,18 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   Its `inputDirs` points at the wide `aniota` folder — never rescan it;
   verify only against copies (`dioxus-spike-hub`, fresh temp copies).
 
+## 2026-12-25 a11y review fixes
+
+- HIGH 5 findings fixed in `16e2d3b9..1ba93211` (root `lang`, real buttons for
+  pointer-only rows/cards/chips, row role `group` where rows hold controls,
+  accessible names from visible labels, `aria-pressed`/`aria-current` state).
+- Remaining (tracked in `docs/DEBT.md`): focus trap / `<dialog>`, live
+  regions, chip hit area, dev strings (`rendering …`, `status:`), toolbar
+  overload, window min size, 320px/200% runtime checks, live keyboard/SR walk.
+- Desktop tests need `$env:LIBTORCH` pointed at the uv-cached torch
+  (`...\uv\cache\archive-v0\<hash>\torch`); `cargo test --manifest-path
+  apps/vha-desktop/Cargo.toml --offline` then passes (569).
+
 ## Known residuals / deferred minors (Phase 3 inputs)
 
 From the Phase 1A/1B/2 final reviews; details in each phase's
