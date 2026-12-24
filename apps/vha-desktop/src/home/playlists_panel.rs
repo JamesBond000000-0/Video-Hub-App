@@ -859,30 +859,38 @@ fn PlaylistItemRow(
     rsx! {
         div {
             class: if missing { "playlist-item-row is-missing" } else { "playlist-item-row" },
-            onclick: move |_| {
-                let settings_now = launch_settings.read().clone();
-                match crate::app::launch_playlist_item(&launch_item, &settings_now) {
-                    Ok(()) => launch_note.set(String::new()),
-                    Err(error) => launch_note.set(error),
+            // The whole row used to be a click target with no keyboard path
+            // (WCAG 2.1.1); the thumbnail+title area is now one real button
+            // that fills the row's free space.
+            button {
+                r#type: "button",
+                class: "playlist-item-main",
+                "aria-label": t_args("home.playlists.playAria", &[("title", &title)]),
+                onclick: move |_| {
+                    let settings_now = launch_settings.read().clone();
+                    match crate::app::launch_playlist_item(&launch_item, &settings_now) {
+                        Ok(()) => launch_note.set(String::new()),
+                        Err(error) => launch_note.set(error),
+                    }
+                },
+                if let Some(src) = thumb_src {
+                    img {
+                        class: "playlist-thumb thumb-sm",
+                        src: "{src}",
+                        alt: "",
+                    }
+                } else {
+                    span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
+                        if is_photo { "🖼" } else { "▶" }
+                    }
                 }
-            },
-            if let Some(src) = thumb_src {
-                img {
-                    class: "playlist-thumb thumb-sm",
-                    src: "{src}",
-                    alt: "",
-                }
-            } else {
-                span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
-                    if is_photo { "🖼" } else { "▶" }
-                }
-            }
-            div { class: "playlist-item-text",
-                span { class: "playlist-item-title", title: "{title}", "{title}" }
-                span { class: "playlist-item-hub meta",
-                    "{hub_name}"
-                    if missing {
-                        span { class: "playlist-missing", " " {t("common.missing")} }
+                div { class: "playlist-item-text",
+                    span { class: "playlist-item-title", title: "{title}", "{title}" }
+                    span { class: "playlist-item-hub meta",
+                        "{hub_name}"
+                        if missing {
+                            span { class: "playlist-missing", " " {t("common.missing")} }
+                        }
                     }
                 }
             }

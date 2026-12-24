@@ -457,6 +457,18 @@ h3 { font-size: var(--fs-lg); }
   line-height: 1;
 }
 
+/* The tag name itself is the keyboard-reachable control; it must keep the
+   pill's look (the tag's data-driven colors stay on .chip-tag). */
+.chip-tag-main {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.chip-tag-main:focus-visible { outline: 2px solid var(--text); outline-offset: -1px; }
+
 /* --- Persons ----------------------------------------------------------- */
 
 /* Bordered surface section: groups, unassigned and detected-faces panels. */
@@ -502,6 +514,34 @@ h3 { font-size: var(--fs-lg); }
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 .person-card.is-hidden { opacity: 0.6; }
+
+/* The card's two keyboard controls: the face thumbnail (applies this
+   person's filter) and the name (opens the rename editor). Both carry the
+   card's own look so neither reads as a second button. */
+.person-thumb {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.person-name {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: text;
+}
+.person-thumb:focus-visible,
+.person-name:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 /* Face tile in the detected-faces viewer. The representative mark and the
    multi-select ring are both the accent at 2px, drawn inset over a 1px
@@ -998,17 +1038,35 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   font-weight: 600;
 }
 
-/* One item in the detail: thumbnail, text column, ↑ ↓ ✕. The whole row
-   is the launch target; the buttons stop propagation. */
+/* One item in the detail: thumbnail, text column, ↑ ↓ ✕. The row's
+   thumbnail+title area is one launch button (the keyboard path); the trailing
+   ↑ ↓ ✕ buttons stop propagation so one gesture never launches twice. */
 .playlist-item-row {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-sm);
-  cursor: pointer;
 }
 .playlist-item-row:hover { background: var(--surface-2); }
+
+/* Launch button filling the row's free space. It carries the row's own look
+   (no second button chrome) and only shows the shared focus ring. */
+.playlist-item-main {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 /* Missing media dims the row (the path no longer exists); the note beside it
    says why. The item stays removable. */
 .playlist-item-row.is-missing { opacity: 0.6; }

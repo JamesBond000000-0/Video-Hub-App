@@ -1547,6 +1547,17 @@ pub fn PersonsView(
                             );
                             let attributes_text = person.attributes_label.clone();
                             let hidden_now = person.hidden;
+                            // Keyboard path (WCAG 2.1.1): the thumbnail is a
+                            // real button that applies the same filter as a
+                            // card click. The card div keeps its click for
+                            // pointer users but carries no button role, so the
+                            // rename input and the action buttons inside it
+                            // stay their own controls (WCAG 4.1.2).
+                            let filter_name = t_args(
+                                "persons.filterAria",
+                                &[("name", &display_name)],
+                            );
+                            let thumb_filter_id = person.person_id.clone();
                             rsx! {
                                 div {
                                     key: "{person.person_id}",
@@ -1586,16 +1597,25 @@ pub fn PersonsView(
                                             {t("persons.selectForMerge")}
                                         }
                                     }
-                                    match thumb_url {
-                                        Some(url) => rsx! {
-                                            img {
-                                                src: "{url}",
-                                                class: "thumb-lg",
-                                            }
+                                    button {
+                                        r#type: "button",
+                                        class: "person-thumb",
+                                        "aria-label": "{filter_name}",
+                                        onclick: move |e: MouseEvent| {
+                                            e.stop_propagation();
+                                            on_apply_filter.call(thumb_filter_id.clone());
                                         },
-                                        None => rsx! {
-                                            div { class: "thumb-lg" }
-                                        },
+                                        match thumb_url {
+                                            Some(url) => rsx! {
+                                                img {
+                                                    src: "{url}",
+                                                    class: "thumb-lg",
+                                                }
+                                            },
+                                            None => rsx! {
+                                                div { class: "thumb-lg" }
+                                            },
+                                        }
                                     }
                                     if is_editing {
                                         input {
@@ -1649,9 +1669,11 @@ pub fn PersonsView(
                                             },
                                         }
                                     } else {
-                                        div {
-                                            style: "font-weight: bold; margin-top: 6px; word-break: break-all;",
+                                        button {
+                                            r#type: "button",
+                                            class: "person-name",
                                             title: t("persons.renameTitle"),
+                                            style: "font-weight: bold; margin-top: 6px; word-break: break-all;",
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 editing_person_id.set(pid_for_name.clone());

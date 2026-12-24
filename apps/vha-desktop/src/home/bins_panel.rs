@@ -737,22 +737,29 @@ fn BinItemRow(
     rsx! {
         div {
             class: if missing { "playlist-item-row is-missing" } else { "playlist-item-row" },
-            onclick: move |_| {
-                let settings_now = launch_settings.read().clone();
-                match crate::app::launch_playlist_item(&launch_item, &settings_now) {
-                    Ok(()) => launch_note.set(String::new()),
-                    Err(error) => launch_note.set(error),
+            // Row used to be a pointer-only click target (WCAG 2.1.1); the
+            // thumbnail+title area is now the real, keyboard-reachable button.
+            button {
+                r#type: "button",
+                class: "playlist-item-main",
+                "aria-label": t_args("home.bins.playAria", &[("title", &title)]),
+                onclick: move |_| {
+                    let settings_now = launch_settings.read().clone();
+                    match crate::app::launch_playlist_item(&launch_item, &settings_now) {
+                        Ok(()) => launch_note.set(String::new()),
+                        Err(error) => launch_note.set(error),
+                    }
+                },
+                span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
+                    if is_photo { "🖼" } else { "▶" }
                 }
-            },
-            span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
-                if is_photo { "🖼" } else { "▶" }
-            }
-            div { class: "playlist-item-text",
-                span { class: "playlist-item-title", title: "{title}", "{title}" }
-                span { class: "playlist-item-hub meta",
-                    "{hub_name}"
-                    if missing {
-                        span { class: "playlist-missing", " " {t("common.missing")} }
+                div { class: "playlist-item-text",
+                    span { class: "playlist-item-title", title: "{title}", "{title}" }
+                    span { class: "playlist-item-hub meta",
+                        "{hub_name}"
+                        if missing {
+                            span { class: "playlist-missing", " " {t("common.missing")} }
+                        }
                     }
                 }
             }
