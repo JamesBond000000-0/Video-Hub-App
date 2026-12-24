@@ -111,9 +111,14 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
 - HIGH 5 findings fixed in `16e2d3b9..1ba93211` (root `lang`, real buttons for
   pointer-only rows/cards/chips, row role `group` where rows hold controls,
   accessible names from visible labels, `aria-pressed`/`aria-current` state).
-- Remaining (tracked in `docs/DEBT.md`): focus trap / `<dialog>`, live
-  regions, chip hit area, dev strings (`rendering …`, `status:`), toolbar
-  overload, window min size, 320px/200% runtime checks, live keyboard/SR walk.
+- MEDIUM/LOW follow-ups fixed after `dd34b6a8`: live regions for progress,
+  status and errors; 24px chip action hit areas; language select shows
+  translated names; delete confirmation wording matches the delete button;
+  filtered-zero empty state with clear-filters action; minimum window size;
+  context menu `role="group"`; `.field` on settings selects.
+- Remaining (tracked in `docs/DEBT.md`): focus trap / `<dialog>`, dev strings
+  (`rendering …`, `status:`), toolbar grouping, narrow-width details cue,
+  320px/200% runtime checks, live keyboard/SR walk.
 - Desktop tests need `$env:LIBTORCH` pointed at the uv-cached torch
   (`...\uv\cache\archive-v0\<hash>\torch`); `cargo test --manifest-path
   apps/vha-desktop/Cargo.toml --offline` then passes (569).

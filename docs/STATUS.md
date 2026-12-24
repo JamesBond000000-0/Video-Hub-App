@@ -74,12 +74,16 @@
 - デスクトップスイートは pip torch（uv キャッシュ）でリンク中。本来の libtorch が戻ったら再確認。
   `LIBTORCH_USE_PYTORCH=1` で uv キャッシュの torch を使うと、この環境では
   `$env:LIBTORCH = "$env:LOCALAPPDATA\uv\cache\archive-v0\<hash>\torch"` で `cargo test` まで通る。
-- アクセシビリティ（2026-12-25 のレビュー対応、commit 16e2d3b9..9d69d9bf）:
+- アクセシビリティ（2026-12-25 のレビュー対応）:
   ルート `lang` は設定言語に追従、行/カードの操作は実ボタン、`role="button"` の
   行ラッパは中の入力欄を持つモードだけ `group`、選択状態は `aria-pressed`/
   `aria-current`、設定とフィルタのアクセシブル名は可視ラベル由来。
-  未対応で残るもの: フォーカストラップ（`inert` 移行）、ライブリージョン、
-  チップ内 ×/色の当たり判定 24px、`rendering …`/`status:` の開発用表示、
+  追加対応: 進捗・ステータス・エラーをライブリージョン化、チップ内の操作の
+  当たり判定を 24px に拡張、言語選択は表示名、削除確認の文言を「削除（ゴミ箱へ移動）」
+  に統一、絞り込み 0 件時の空状態とクリアボタン、最小ウィンドウサイズ、
+  コンテキストメニューの `role="group"` 化。
+  未対応で残るもの: フォーカストラップ（`inert` 移行）、`rendering …`/`status:` の
+  開発用表示、ツールバーのグループ分け、狭い幅での詳細ペインの手掛かり、
   `aria-current="true"` を選択中に使うのは暫定（グリッドは `aria-selected` を
   持てる `listbox`/`option` 構造ではないため）。
 - cancel→open の AV クラッシュ（再現せず未解決）。
