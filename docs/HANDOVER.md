@@ -122,7 +122,15 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   live keyboard/SR walk.
 - Desktop tests need `$env:LIBTORCH` pointed at the uv-cached torch
   (`...\uv\cache\archive-v0\<hash>\torch`); `cargo test --manifest-path
-  apps/vha-desktop/Cargo.toml --offline` then passes (569).
+  apps/vha-desktop/Cargo.toml --offline` then passes (570).
+- Real-machine GUI check (2026-12-25, temp copy in
+  `%TEMP%\opencode\a11y-check`, window-only screenshots): empty-filter
+  state + clear action, 24px chip hit areas, translated language names and
+  `.field` selects, language switch via keyboard, delete confirmation
+  wording, context menu, header rule, narrow-window details cue all
+  verified. Found: CSS rule order initially hid the cue (fixed); at very
+  narrow/short windows the status line overlaps overflowing Home content
+  (recorded in `docs/DEBT.md`).
 
 ## Known residuals / deferred minors (Phase 3 inputs)
 
