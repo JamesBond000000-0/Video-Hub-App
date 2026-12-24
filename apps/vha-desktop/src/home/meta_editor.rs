@@ -753,7 +753,7 @@ pub(super) fn ExtendedPropertiesEditor(
                             button {
                                 class: "btn btn-ghost",
                                 title: t("home.meta.removeProperty"),
-                                "aria-label": "remove {row_key}",
+                                "aria-label": t_args("home.meta.removePropertyAria", &[("key", &row_key)]),
                                 // Same containment as the meta controls:
                                 // clicks never reach a surrounding handler.
                                 onclick: move |e: MouseEvent| {

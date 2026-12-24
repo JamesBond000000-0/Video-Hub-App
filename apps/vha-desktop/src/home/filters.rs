@@ -2,7 +2,7 @@
 
 use dioxus::prelude::*;
 
-use crate::i18n::t;
+use crate::i18n::{t, t_args};
 
 use super::{add_filter_token, pop_last_filter_token};
 
@@ -19,7 +19,6 @@ pub(super) fn TagFilterRow(
     label: String,
     input_id: &'static str,
     placeholder: String,
-    clear_aria: &'static str,
     set: Signal<Vec<String>>,
     toggle_on: bool,
     /// App-owned registry of mounted search inputs, keyed by input id.
@@ -53,7 +52,8 @@ pub(super) fn TagFilterRow(
                 for token in tokens {
                     {
                         let token_name = token.clone();
-                        let remove_aria = format!("remove {token_name}");
+                        let remove_aria =
+                            t_args("home.filters.removeToken", &[("token", &token_name)]);
                         let mut remove_set = set;
                         rsx! {
                             span {
@@ -75,6 +75,7 @@ pub(super) fn TagFilterRow(
                 }
                 {
                     let mut clear_set = set;
+                    let clear_aria = t_args("home.filters.clearAllAria", &[("label", &label)]);
                     rsx! {
                         button {
                             title: {t("home.filters.clearAll")},
@@ -162,7 +163,6 @@ mod tests {
                 label: "tags".to_string(),
                 input_id: "tag-filter",
                 placeholder: "filter tags".to_string(),
-                clear_aria: "clear tag filter",
                 set,
                 toggle_on,
                 mounted_inputs,
@@ -186,14 +186,28 @@ mod tests {
         });
         assert!(!chips.contains("display: none"), "{chips}");
         assert!(chips.contains("music"), "{chips}");
-        assert!(chips.contains(r#"aria-label="remove music""#), "{chips}");
-        assert!(chips.contains(r#"aria-label="clear tag filter""#), "{chips}");
+        assert!(
+            chips.contains(&format!(
+                r#"aria-label="{}""#,
+                t_args("home.filters.removeToken", &[("token", "music")])
+            )),
+            "{chips}"
+        );
+        assert!(
+            chips.contains(&format!(
+                r#"aria-label="{}""#,
+                t_args("home.filters.clearAllAria", &[("label", "tags")])
+            )),
+            "{chips}"
+        );
 
-        // Toggle on: the typed input appears with its placeholder.
+        // Toggle on: the typed input appears with its placeholder, named by
+        // the visible label (not the internal id).
         let input = dioxus_ssr::render_element(rsx! {
             Harness { tokens: vec![], toggle_on: true }
         });
         assert!(input.contains(r#"id="tag-filter""#), "{input}");
         assert!(input.contains(r#"placeholder="filter tags""#), "{input}");
+        assert!(input.contains(r#"aria-label="tags""#), "{input}");
     }
 }
