@@ -446,7 +446,9 @@ h3 { font-size: var(--fs-lg); }
 
 /* Compact actions inside a tag pill (remove / color): the shared button
    primitives shrunk to the pill's height, keeping the tag's text color.
-   They are not standalone controls, so they opt out of the 28px minimum. */
+   They are not standalone controls, so they opt out of the 28px minimum.
+   shortcut: ~12px hit box, not the 24px WCAG 2.5.8 minimum; revisit if
+   mis-clicks on tag actions show up. */
 .chip-tag .btn {
   padding: 0 var(--sp-1);
   min-height: 0;

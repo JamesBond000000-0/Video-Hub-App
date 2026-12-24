@@ -607,7 +607,6 @@
   "persons.empty": "No persons found.",
   "persons.cardTitle": "Click: filter Home by this person. Ctrl/Meta+click: select persons to merge.",
   "persons.selectForMerge": "Select persons to merge",
-  "persons.filterAria": "Filter by this person: {name}",
   "persons.filterGallery": "Filter gallery by this person",
   "persons.renameTitle": "Click to rename",
   "persons.cardCounts": "{videos} videos · {faces} faces",

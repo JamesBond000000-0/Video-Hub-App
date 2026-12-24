@@ -3907,6 +3907,9 @@ pub fn HomeView(
                                                 // 4.1.2): otherwise only the ring colour
                                                 // changes. `aria-current` is global, so it is
                                                 // valid on both the button and the group role.
+                                                // shortcut: aria-current, not aria-selected
+                                                // (rows are button/group, not option); revisit
+                                                // if the grid becomes a listbox.
                                                 "aria-current": if is_selected || is_batch_selected { "true" } else { "false" },
                                                 onkeydown: move |e: KeyboardEvent| {
                                                     match e.key() {

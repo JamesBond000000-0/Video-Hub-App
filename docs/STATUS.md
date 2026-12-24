@@ -69,9 +69,19 @@
 - **firstRun 初期設定の流れ**
 - **非 Windows 向けの配布パッケージ**（単一インスタンスの Unix 実装は済み）
 
-## 3. 既知の制約・リスク（`DEBT.md` 参照）
+## 既知の制約・リスク（`DEBT.md` 参照）
 
 - デスクトップスイートは pip torch（uv キャッシュ）でリンク中。本来の libtorch が戻ったら再確認。
+  `LIBTORCH_USE_PYTORCH=1` で uv キャッシュの torch を使うと、この環境では
+  `$env:LIBTORCH = "$env:LOCALAPPDATA\uv\cache\archive-v0\<hash>\torch"` で `cargo test` まで通る。
+- アクセシビリティ（2026-12-25 のレビュー対応、commit 16e2d3b9..9d69d9bf）:
+  ルート `lang` は設定言語に追従、行/カードの操作は実ボタン、`role="button"` の
+  行ラッパは中の入力欄を持つモードだけ `group`、選択状態は `aria-pressed`/
+  `aria-current`、設定とフィルタのアクセシブル名は可視ラベル由来。
+  未対応で残るもの: フォーカストラップ（`inert` 移行）、ライブリージョン、
+  チップ内 ×/色の当たり判定 24px、`rendering …`/`status:` の開発用表示、
+  `aria-current="true"` を選択中に使うのは暫定（グリッドは `aria-selected` を
+  持てる `listbox`/`option` 構造ではないため）。
 - cancel→open の AV クラッシュ（再現せず未解決）。
 - 問い合わせダイアログの完全なフォーカストラップ（`inert` 移行が必要）。
 - Annict 画像は規約上 URL 参照のみ（ローカルキャッシュ不可）。
