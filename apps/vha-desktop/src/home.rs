@@ -64,13 +64,17 @@ mod duplicates_panel;
 mod export_ui;
 mod filters;
 mod grid;
+mod lookup_panel;
 mod meta_editor;
 mod playlists_panel;
 mod semantic_ui;
+mod series_panel;
 mod smart_bins_panel;
 mod tiles;
 
 use self::bins_panel::BinsPanel;
+use self::lookup_panel::LookupPanel;
+use self::series_panel::SeriesPanel;
 use self::duplicates_panel::DuplicatesPanel;
 pub(crate) use self::export_ui::{
     EngineClick, EngineLoadState, TranscriptionEvent, TranscriptionProgress, engine_click,
@@ -211,6 +215,9 @@ pub(crate) enum MetaMutation {
     /// Merge tag/star/play-count/notes metadata of duplicate copies
     /// into one keeper (hub `images` indices), then save once.
     MergeDuplicates { keeper: usize, others: Vec<usize> },
+    /// Metadata lookup apply: the catalogue title (clean name) and year
+    /// for one hub element, applied together and saved once.
+    SetLookupMetadata { index: usize, clean_name: String, year: Option<i64> },
 }
 
 /// Mutable view of `hub.images[image_index]` when it is an object;
@@ -313,6 +320,24 @@ pub(crate) fn set_year(hub: &mut Value, image_index: usize, year: Option<i64>) -
         }
         None => image.remove("year").is_some(),
     }
+}
+
+/// Store `cleanName` on `hub.images[image_index]` (the metadata
+/// lookup apply: the catalogue title without touching the file name).
+/// Returns true only when the stored value changed; bad targets are
+/// no-ops.
+pub(crate) fn set_clean_name(hub: &mut Value, image_index: usize, clean_name: &str) -> bool {
+    let Some(image) = meta_image_object_mut(hub, image_index) else {
+        return false;
+    };
+    if image.get("cleanName").and_then(Value::as_str) == Some(clean_name) {
+        return false;
+    }
+    image.insert(
+        "cleanName".to_string(),
+        Value::String(clean_name.to_string()),
+    );
+    true
 }
 
 /// Store `notes` on `hub.images[image_index]` verbatim (Angular
@@ -1423,6 +1448,13 @@ pub fn HomeView(
     /// True when `bins.json` failed to load: every bins save is
     /// refused so a malformed file is never overwritten.
     bins_load_failed: Signal<bool>,
+    /// App-owned series hierarchy (loaded once at startup beside
+    /// settings). The Series panel and the metadata lookup mutate and
+    /// persist it through `series_panel::apply_series_change`.
+    series: Signal<crate::series::SeriesFile>,
+    /// True when `series.json` failed to load: every series save is
+    /// refused so a malformed file is never overwritten.
+    series_load_failed: Signal<bool>,
     /// App-owned smart bins (loaded once at startup beside settings).
     /// The panel mutates and persists them through
     /// `persist_smart_bins`.
@@ -1642,6 +1674,11 @@ pub fn HomeView(
     // panel's hub prop is cloned only while the panel is open: props
     // are built eagerly on every Home render.
     let bins_panel_open = use_signal(|| false);
+    // Series-panel open state (same shape as the Bins panel) and the
+    // metadata lookup target: `Some(hub index)` while its dialog is up,
+    // set by the context-menu item or the details-pane button.
+    let series_panel_open = use_signal(|| false);
+    let lookup_target = use_signal(|| None::<usize>);
     // Details-pane tag editor (Task 3): add-tag input text, the
     // duplicate inline note, and the color-picker popover state
     // (tag name + client coordinates of the opening right-click).
@@ -2048,6 +2085,11 @@ pub fn HomeView(
         .as_ref()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| t("home.inputSourceMissing"));
+    // Metadata lookup dialog target: re-derived every render so a hub
+    // mutation (title/year apply) refreshes its item.
+    let lookup_item = lookup_target
+        .read()
+        .and_then(|index| items.iter().find(|item| item.index == index).cloned());
     // Details-pane transcript viewer: the selected video's sidecar is
     // read on each render; reading `transcript_version` subscribes the
     // view so a finished transcription reloads it. Photos never carry
@@ -2744,6 +2786,7 @@ pub fn HomeView(
                 PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: playlist_panel_hub }
                 SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
                 BinsPanel { bins, bins_load_failed, panel_open: bins_panel_open, hub_path, hub_object: bins_panel_hub, selection: tag_selection, items: items.clone(), settings }
+                SeriesPanel { series, series_load_failed, panel_open: series_panel_open, items: items.clone(), on_open }
                 DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
                 button {
                     class: "btn",
@@ -4641,6 +4684,22 @@ pub fn HomeView(
                                 meta_show_times_played_on: display.meta_show_times_played_on,
                                 meta_show_year_on: display.meta_show_year_on,
                             }
+                            if !item.is_photo {
+                                {
+                                    // Metadata lookup entry point: the
+                                    // context-menu item has the same action.
+                                    let mut open_lookup = lookup_target;
+                                    let lookup_index = item.index;
+                                    rsx! {
+                                        button {
+                                            class: "btn",
+                                            style: "margin-bottom: 8px;",
+                                            onclick: move |_| open_lookup.set(Some(lookup_index)),
+                                            {t("home.lookup.title")}
+                                        }
+                                    }
+                                }
+                            }
                             {
                                 // Extended-properties editor (pane only):
                                 // the selected item's sidecar entries plus
@@ -4847,6 +4906,8 @@ pub fn HomeView(
                                             let mut close_details = context_menu;
                                             let mut close_favorite = context_menu;
                                             let mut close_rename = context_menu;
+                                            let mut close_lookup = context_menu;
+                                            let mut lookup_target_menu = lookup_target;
                                             let mut close_reveal = context_menu;
                                             let mut close_delete = context_menu;
                                             let mut open_delete = delete_confirm;
@@ -5193,6 +5254,16 @@ pub fn HomeView(
                                                     },
                                                     {t("home.menu.rename")}
                                                 }
+                                                if !item.is_photo {
+                                                    button {
+                                                        class: "context-menu-item",
+                                                        onclick: move |_| {
+                                                            close_lookup.set(None);
+                                                            lookup_target_menu.set(Some(menu_index));
+                                                        },
+                                                        {t("home.lookup.title")}
+                                                    }
+                                                }
                                                 div { class: "context-menu-sep" }
                                                 button {
                                                     class: "context-menu-item",
@@ -5398,6 +5469,20 @@ pub fn HomeView(
                                 }
                             }
                         }
+                    }
+                }
+                if let Some(lookup_item) = lookup_item {
+                    LookupPanel {
+                        key: "{lookup_item.index}",
+                        item: lookup_item,
+                        hub_path,
+                        settings,
+                        series,
+                        series_load_failed,
+                        open: lookup_target,
+                        on_meta_mutate,
+                        on_tag_mutate,
+                        on_extended_properties_set,
                     }
                 }
                 // Bottom tag tray (`showTagTray` shortcut): the selected
@@ -5991,6 +6076,19 @@ mod tests {
         assert!(set_year(&mut hub, 1, None));
         assert!(hub["images"][1].get("year").is_none());
         assert!(!set_year(&mut hub, 9, Some(2000)));
+    }
+
+    #[test]
+    fn set_clean_name_sets_overwrites_and_reports_no_change() {
+        let mut hub = json!({ "images": [{ "hash": "h1" }, { "hash": "h2", "cleanName": "old" }] });
+        assert!(set_clean_name(&mut hub, 0, "New Title"));
+        assert_eq!(hub["images"][0]["cleanName"], json!("New Title"));
+        assert!(!set_clean_name(&mut hub, 0, "New Title")); // unchanged
+        assert!(set_clean_name(&mut hub, 1, "other"));
+        assert_eq!(hub["images"][1]["cleanName"], json!("other"));
+        assert!(!set_clean_name(&mut hub, 9, "x"));
+        // The file name is never touched.
+        assert!(hub["images"][0].get("fileName").is_none());
     }
 
     #[test]

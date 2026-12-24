@@ -177,6 +177,57 @@ pub fn app_state_f64(settings: &Value, key: &str) -> Option<f64> {
         .and_then(Value::as_f64)
 }
 
+/// Saved TMDb API key (`appState.tmdbApiKey`, "" when unset). Read by
+/// the metadata lookup caller and the settings screen's key field.
+pub fn tmdb_api_key(settings: &Value) -> String {
+    app_state_str(settings, "tmdbApiKey")
+}
+
+pub fn set_tmdb_api_key(settings: &mut Value, key: &str) {
+    set_app_state_str(settings, "tmdbApiKey", key);
+}
+
+/// Saved TVDB API key (`appState.tvdbApiKey`, "" when unset).
+pub fn tvdb_api_key(settings: &Value) -> String {
+    app_state_str(settings, "tvdbApiKey")
+}
+
+pub fn set_tvdb_api_key(settings: &mut Value, key: &str) {
+    set_app_state_str(settings, "tvdbApiKey", key);
+}
+
+/// Saved Annict personal access token (`appState.annictToken`, "" when
+/// unset). Read by the metadata lookup caller and the settings
+/// screen's token field.
+pub fn annict_token(settings: &Value) -> String {
+    app_state_str(settings, "annictToken")
+}
+
+pub fn set_annict_token(settings: &mut Value, token: &str) {
+    set_app_state_str(settings, "annictToken", token);
+}
+
+/// Default metadata provider (`appState.metadataProvider`): "auto"
+/// (kind-based order), "tmdb", "tvdb" or "annict"; anything else
+/// reads as auto. The lookup dialog seeds its provider choice from
+/// this.
+pub fn metadata_provider(settings: &Value) -> String {
+    match app_state_str(settings, "metadataProvider").as_str() {
+        "tmdb" => "tmdb".to_string(),
+        "tvdb" => "tvdb".to_string(),
+        "annict" => "annict".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+pub fn set_metadata_provider(settings: &mut Value, provider: &str) {
+    let provider = match provider {
+        "tmdb" | "tvdb" | "annict" => provider,
+        _ => "auto",
+    };
+    set_app_state_str(settings, "metadataProvider", provider);
+}
+
 /// Languages the speech model supports (from its processor config),
 /// with display-name i18n keys, in dropdown order. "auto" lets the
 /// model detect the spoken language itself.
@@ -1346,6 +1397,9 @@ pub fn SettingsView(
     snapshot: SharedSnapshot,
     error_dialog: Signal<Option<ErrorDialog>>,
     status_note: Signal<String>,
+    /// Leaves Settings for the remembered previous screen (Home when
+    /// none); the App owns that memory and the Esc shortcut.
+    on_back: EventHandler<()>,
 ) -> Element {
     let sink = use_context::<Arc<dyn vha_core::EventSink>>();
     let mut settings = settings;
@@ -1377,6 +1431,12 @@ pub fn SettingsView(
     let mut player_draft = use_signal(|| app_state_str(&settings_now, "preferredVideoPlayer"));
     let mut args_draft = use_signal(|| app_state_str(&settings_now, "videoPlayerArgs"));
     let mut extensions_draft = use_signal(|| app_state_str(&settings_now, "addtionalExtensions"));
+    // Metadata search keys: password fields, so the saved key is
+    // seeded but never rendered as plain text.
+    let mut tmdb_key_draft = use_signal(|| tmdb_api_key(&settings_now));
+    let mut tvdb_key_draft = use_signal(|| tvdb_api_key(&settings_now));
+    let mut annict_token_draft = use_signal(|| annict_token(&settings_now));
+    let metadata_provider_now = metadata_provider(&settings_now);
 
     // Path resolution (Slice B): special folders persist in
     // settings.json through the usual `commit_edit`; path mappings are
@@ -1839,6 +1899,14 @@ pub fn SettingsView(
     let state_args = state.clone();
     let snap_apply = snapshot.clone();
     let state_apply = state.clone();
+    let snap_tmdb = snapshot.clone();
+    let state_tmdb = state.clone();
+    let snap_tvdb = snapshot.clone();
+    let state_tvdb = state.clone();
+    let snap_annict = snapshot.clone();
+    let state_annict = state.clone();
+    let snap_provider = snapshot.clone();
+    let state_provider = state.clone();
     // Face-section handler clones (hub_object / previous / status /
     // settings / dialog / filter Signals are Copy handles; the
     // Shared wrappers + sink clone per handler like the ones above).
@@ -1897,7 +1965,15 @@ pub fn SettingsView(
 
     rsx! {
         div { class: "screen",
-            h2 { {t("settings.title")} }
+            div { class: "toolbar-row", style: "margin-bottom: var(--sp-4);",
+                button {
+                    class: "btn btn-ghost",
+                    "aria-label": t("settings.backAria"),
+                    onclick: move |_| on_back.call(()),
+                    "‹ " {t("settings.back")}
+                }
+                h2 { style: "margin: 0;", {t("settings.title")} }
+            }
             if load_failed {
                 div { class: "error-box",
                     p { {t("settings.loadFailed")} }
@@ -1906,10 +1982,11 @@ pub fn SettingsView(
                 }
             }
             // Language (persisted only; translations land in Phase 3)
+            h3 { {t("settings.appearance")} }
             div { class: "section",
-                label { {t("settings.language")} " " }
+                label { r#for: "settings-language", {t("settings.language")} " " }
                 select {
-                    "aria-label": "language",
+                    id: "settings-language",
                     disabled: load_failed,
                     onchange: move |e: FormEvent| {
                         let code = e.value();
@@ -1936,7 +2013,6 @@ pub fn SettingsView(
             label { class: "toggle-row",
                 input {
                     r#type: "checkbox",
-                    "aria-label": "dark mode",
                     checked: dark,
                     disabled: load_failed,
                     onclick: {
@@ -2143,6 +2219,7 @@ pub fn SettingsView(
                     value: "{player_draft.read()}",
                     disabled: load_failed,
                     class: "field field--md",
+                    style: "max-width: 100%;",
                     oninput: move |e: FormEvent| player_draft.set(e.value()),
                     onchange: move |e: FormEvent| {
                         let value = e.value();
@@ -2162,6 +2239,7 @@ pub fn SettingsView(
                     value: "{args_draft.read()}",
                     disabled: load_failed,
                     class: "field field--md",
+                    style: "max-width: 100%;",
                     oninput: move |e: FormEvent| args_draft.set(e.value()),
                     onchange: move |e: FormEvent| {
                         let value = e.value();
@@ -2183,6 +2261,7 @@ pub fn SettingsView(
                     value: "{extensions_draft.read()}",
                     disabled: load_failed,
                     class: "field field--md",
+                    style: "max-width: 100%;",
                     oninput: move |e: FormEvent| extensions_draft.set(e.value()),
                 }
                 button {
@@ -3258,7 +3337,7 @@ pub fn SettingsView(
             // The App reads the same Signal each render and gates
             // the details-pane rows (Task 2), so toggling here
             // takes effect in HomeView with no extra wiring.
-            h3 { "Metadata" }
+            h3 { {t("settings.metadataVisibility")} }
             div { class: "section",
                 for (key, label, checked_now) in meta_toggle_rows {
                     {
@@ -3288,6 +3367,112 @@ pub fn SettingsView(
                         }
                     }
                 }
+            }
+            // Metadata search keys: password inputs (the key is
+            // masked, never shown as plain text) committed on change
+            // through the appState helpers. Each field keeps a local
+            // draft like the other text fields, so typing is not
+            // fought by rerenders.
+            h3 { {t("settings.metadataSearch")} }
+            div { class: "section",
+                label { r#for: "metadata-provider", {t("settings.metadataProvider")} " " }
+                select {
+                    id: "metadata-provider",
+                    class: "field",
+                    disabled: load_failed,
+                    onchange: move |e: FormEvent| {
+                        let provider = e.value();
+                        commit_edit(
+                            &snap_provider, &state_provider, &mut settings,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_metadata_provider(s, &provider),
+                        );
+                    },
+                    option {
+                        value: "auto",
+                        selected: metadata_provider_now == "auto",
+                        {t("settings.metadataProvider.auto")}
+                    }
+                    option {
+                        value: "tmdb",
+                        selected: metadata_provider_now == "tmdb",
+                        {t("home.lookup.provider.tmdb")}
+                    }
+                    option {
+                        value: "tvdb",
+                        selected: metadata_provider_now == "tvdb",
+                        {t("home.lookup.provider.tvdb")}
+                    }
+                    option {
+                        value: "annict",
+                        selected: metadata_provider_now == "annict",
+                        {t("home.lookup.provider.annict")}
+                    }
+                }
+                p { class: "meta", {t("settings.metadataProviderHint")} }
+            }
+            div { class: "section",
+                label { r#for: "tmdb-api-key", {t("settings.tmdbApiKey")} " " }
+                input {
+                    id: "tmdb-api-key",
+                    r#type: "password",
+                    value: "{tmdb_key_draft.read()}",
+                    disabled: load_failed,
+                    class: "field field--md",
+                    style: "max-width: 100%;",
+                    oninput: move |e: FormEvent| tmdb_key_draft.set(e.value()),
+                    onchange: move |e: FormEvent| {
+                        let value = e.value();
+                        commit_edit(
+                            &snap_tmdb, &state_tmdb, &mut settings,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_tmdb_api_key(s, &value),
+                        );
+                    },
+                }
+                p { class: "meta", "TMDb: https://www.themoviedb.org/settings/api" }
+            }
+            div { class: "section",
+                label { r#for: "tvdb-api-key", {t("settings.tvdbApiKey")} " " }
+                input {
+                    id: "tvdb-api-key",
+                    r#type: "password",
+                    value: "{tvdb_key_draft.read()}",
+                    disabled: load_failed,
+                    class: "field field--md",
+                    style: "max-width: 100%;",
+                    oninput: move |e: FormEvent| tvdb_key_draft.set(e.value()),
+                    onchange: move |e: FormEvent| {
+                        let value = e.value();
+                        commit_edit(
+                            &snap_tvdb, &state_tvdb, &mut settings,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_tvdb_api_key(s, &value),
+                        );
+                    },
+                }
+                p { class: "meta", "TVDB: https://thetvdb.com/api-information" }
+            }
+            div { class: "section",
+                label { r#for: "annict-token", {t("settings.annictToken")} " " }
+                input {
+                    id: "annict-token",
+                    r#type: "password",
+                    value: "{annict_token_draft.read()}",
+                    disabled: load_failed,
+                    class: "field field--md",
+                    style: "max-width: 100%;",
+                    oninput: move |e: FormEvent| annict_token_draft.set(e.value()),
+                    onchange: move |e: FormEvent| {
+                        let value = e.value();
+                        commit_edit(
+                            &snap_annict, &state_annict, &mut settings,
+                            &mut error_dialog, &mut status_note,
+                            |s| set_annict_token(s, &value),
+                        );
+                    },
+                }
+                p { class: "meta", "Annict: https://annict.com/settings/apps" }
             }
             // Seek/preview toggles (Phase 3 Slice 12): one row per
             // `SEEK_TOGGLE_SPECS` entry — `openAtTimestamp`
@@ -3486,6 +3671,28 @@ mod tests {
         let mut broken = json!({ "appState": 7 });
         set_app_state_f64(&mut broken, "faceMatchThreshold", 0.4);
         assert_eq!(broken["appState"]["faceMatchThreshold"], json!(0.4));
+    }
+
+    #[test]
+    fn api_keys_round_trip_and_preserve_sibling_app_state() {
+        let mut settings = json!({ "appState": { "language": "ja" } });
+        assert_eq!(tmdb_api_key(&settings), "");
+        assert_eq!(tvdb_api_key(&settings), "");
+        assert_eq!(annict_token(&settings), "");
+        set_tmdb_api_key(&mut settings, "fake-tmdb-key");
+        set_tvdb_api_key(&mut settings, "fake-tvdb-key");
+        set_annict_token(&mut settings, "fake-annict-token");
+        assert_eq!(tmdb_api_key(&settings), "fake-tmdb-key");
+        assert_eq!(tvdb_api_key(&settings), "fake-tvdb-key");
+        assert_eq!(annict_token(&settings), "fake-annict-token");
+        assert_eq!(settings["appState"]["language"], json!("ja"));
+        // An empty value clears the saved key.
+        set_tmdb_api_key(&mut settings, "");
+        assert_eq!(tmdb_api_key(&settings), "");
+        // Non-string values read as unset.
+        let broken = json!({ "appState": { "tmdbApiKey": 7, "annictToken": false } });
+        assert_eq!(tmdb_api_key(&broken), "");
+        assert_eq!(annict_token(&broken), "");
     }
 
     #[test]
@@ -4275,5 +4482,113 @@ mod tests {
         assert!(!is_semantic_download(&json!({ "pack": "quality" })));
         assert!(!is_semantic_download(&json!({})));
         assert!(!is_semantic_download(&Value::Null));
+    }
+
+    struct TestSink;
+
+    impl vha_core::EventSink for TestSink {
+        fn emit(&self, _channel: &str, _args: Vec<Value>) {}
+    }
+
+    /// Renders the whole Settings screen: its props are Signals (they
+    /// must come from `use_signal` inside a render) and it reads the
+    /// event sink from context.
+    #[component]
+    fn SettingsHarness() -> Element {
+        use_context_provider(|| Arc::new(TestSink) as Arc<dyn vha_core::EventSink>);
+        let settings = use_signal(|| json!({ "appState": { "language": "ja" } }));
+        let wizard = use_signal(WizardOptions::default);
+        let hub_object = use_signal(|| None::<Value>);
+        let face_model_status = use_signal(|| Value::Null);
+        let face_download = use_signal(|| Value::Null);
+        let asr_download = use_signal(|| Value::Null);
+        let semantic_download = use_signal(|| Value::Null);
+        let face_index = use_signal(|| Value::Null);
+        let face_person_filter = use_signal(String::new);
+        let tag_union = use_signal(Vec::<String>::new);
+        let tag_intersection = use_signal(Vec::<String>::new);
+        let tag_exclusion = use_signal(Vec::<String>::new);
+        let folder_union = use_signal(Vec::<String>::new);
+        let folder_intersection = use_signal(Vec::<String>::new);
+        let folder_exclusion = use_signal(Vec::<String>::new);
+        let file_union = use_signal(Vec::<String>::new);
+        let file_intersection = use_signal(Vec::<String>::new);
+        let file_exclusion = use_signal(Vec::<String>::new);
+        let notes_tokens = use_signal(Vec::<String>::new);
+        let magic_string = use_signal(String::new);
+        let fuzzy_query = use_signal(String::new);
+        let starts_with_query = use_signal(String::new);
+        let shortcut_capture = use_signal(|| None::<&'static str>);
+        let error_dialog = use_signal(|| None::<ErrorDialog>);
+        let status_note = use_signal(String::new);
+        let state = use_hook(|| {
+            SharedState(Arc::new(VhaState::new().expect("test state")))
+        });
+        let snapshot = use_hook(|| {
+            SharedSnapshot(Arc::new(Mutex::new(CloseSnapshot::new(json!({}), false))))
+        });
+        rsx! {
+            SettingsView {
+                settings,
+                wizard,
+                hub_object,
+                face_model_status,
+                face_download,
+                asr_download,
+                semantic_download,
+                face_index,
+                face_person_filter,
+                tag_union,
+                tag_intersection,
+                tag_exclusion,
+                folder_union,
+                folder_intersection,
+                folder_exclusion,
+                file_union,
+                file_intersection,
+                file_exclusion,
+                notes_tokens,
+                magic_string,
+                fuzzy_query,
+                starts_with_query,
+                shortcut_capture,
+                load_failed: false,
+                load_error: String::new(),
+                state,
+                snapshot,
+                error_dialog,
+                status_note,
+                on_back: EventHandler::new(|_: ()| {}),
+            }
+        }
+    }
+
+    /// The opening tag of the element carrying `needle`.
+    fn tag_with<'a>(html: &'a str, needle: &str) -> &'a str {
+        let at = html
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}: {html}"));
+        let start = html[..at].rfind('<').expect("tag start");
+        let end = start + html[start..].find('>').expect("tag end");
+        &html[start..=end]
+    }
+
+    #[test]
+    fn settings_screen_renders_back_navigation_and_metadata_provider() {
+        let html = dioxus_ssr::render_element(rsx! { SettingsHarness {} });
+        let back = format!(r#"aria-label="{}""#, t("settings.backAria"));
+        assert!(tag_with(&html, &back).starts_with("<button"), "{html}");
+        assert!(
+            tag_with(&html, r#"id="metadata-provider""#).starts_with("<select"),
+            "{html}"
+        );
+        assert!(html.contains(r#"value="auto""#), "{html}");
+        assert!(html.contains(r#"value="tmdb""#), "{html}");
+        assert!(html.contains(r#"value="tvdb""#), "{html}");
+        assert!(html.contains(r#"value="annict""#), "{html}");
+        // The key fields keep their visible labels bound.
+        assert!(html.contains(r#"for="tmdb-api-key""#), "{html}");
+        assert!(html.contains(r#"for="tvdb-api-key""#), "{html}");
+        assert!(html.contains(r#"for="annict-token""#), "{html}");
     }
 }

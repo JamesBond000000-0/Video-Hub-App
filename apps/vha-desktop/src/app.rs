@@ -1750,6 +1750,12 @@ pub(crate) fn bins_config_path() -> Result<std::path::PathBuf, String> {
     Ok(crate::bins::bins_path(&settings_directory()?))
 }
 
+/// `series.json` path beside `settings.json` (same directory
+/// resolution as the playlists store).
+pub(crate) fn series_config_path() -> Result<std::path::PathBuf, String> {
+    Ok(crate::series::series_path(&settings_directory()?))
+}
+
 /// Play a whole playlist: collect the video paths that still exist
 /// (photos and missing files are skipped), write them as a UTF-8
 /// `playlist-play.pls` beside `playlists.json`, and hand that file to
@@ -1910,6 +1916,19 @@ pub fn App() -> Element {
     });
     let bins = use_signal(|| initial_bins.0.clone());
     let bins_load_failed = use_signal(|| initial_bins.1);
+    // Startup series load (once): `series.json` beside `settings.json`,
+    // same failure contract as the bins load (default kept + load-failed
+    // flag blocks every later save so a malformed file is never
+    // overwritten; the panel shows the error).
+    let initial_series = use_hook(|| match series_config_path() {
+        Ok(path) => match crate::series::load_series(&path) {
+            Ok(file) => (file, false),
+            Err(_) => (crate::series::SeriesFile::default(), true),
+        },
+        Err(_) => (crate::series::SeriesFile::default(), true),
+    });
+    let series = use_signal(|| initial_series.0.clone());
+    let series_load_failed = use_signal(|| initial_series.1);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -3172,7 +3191,8 @@ pub fn App() -> Element {
             | MetaMutation::SetYear { .. }
             | MetaMutation::SetNotes { .. }
             | MetaMutation::SetDefaultScreen { .. }
-            | MetaMutation::MergeDuplicates { .. } => {}
+            | MetaMutation::MergeDuplicates { .. }
+            | MetaMutation::SetLookupMetadata { .. } => {}
         }
         let Some(mut updated) = hub_for_meta_mutate.read().clone() else {
             return;
@@ -3196,6 +3216,18 @@ pub fn App() -> Element {
                 thumb_index,
             } => {
                 crate::home::set_default_screen(&mut updated, index, thumb_index);
+            }
+            // Metadata lookup apply: title and year land in one hub
+            // clone, saved once by the common save below.
+            MetaMutation::SetLookupMetadata {
+                index,
+                clean_name,
+                year,
+            } => {
+                crate::home::set_clean_name(&mut updated, index, &clean_name);
+                if let Some(year) = year {
+                    crate::home::set_year(&mut updated, index, Some(year));
+                }
             }
             // Duplicate consolidation (Task 3): the pure merge folds the
             // other copies' tags/stars/play count/notes into the keeper;
@@ -3445,6 +3477,17 @@ pub fn App() -> Element {
     // screen (Task 3 placeholder; Task 4 fills the real screen).
     let on_view_persons = EventHandler::new(move |_: ()| {
         screen.set(Screen::Persons);
+    });
+
+    // Settings back row: the same transition as the toggleSettings
+    // shortcut (remembered previous screen, Home when none). The Esc
+    // key in the root dispatcher uses the same transition.
+    let on_settings_back = EventHandler::new(move |_: ()| {
+        let current = *screen.read();
+        let previous = *previous_screen.read();
+        let (target, next_previous) = toggle_settings_transition(current, previous);
+        previous_screen.set(next_previous);
+        screen.set(target);
     });
 
     // Persons screen callbacks: Esc/back navigates Home; a plain
@@ -3882,6 +3925,23 @@ pub fn App() -> Element {
                     }
                     return;
                 }
+                // Esc leaves Settings through the same transition as
+                // the back row. Dialogs on other screens keep their own
+                // Esc handlers (they stop propagation before this root
+                // sees the key), and an armed shortcut capture above
+                // already consumed this keydown.
+                if e.key() == Key::Escape
+                    && *screen_for_dispatch.read() == Screen::Settings
+                    && error_dialog_for_dispatch.read().is_none()
+                {
+                    let current = *screen_for_dispatch.read();
+                    let previous = *previous_for_dispatch.read();
+                    let (target, next_previous) = toggle_settings_transition(current, previous);
+                    previous_for_dispatch.set(next_previous);
+                    screen_for_dispatch.set(target);
+                    e.prevent_default();
+                    return;
+                }
                 // Only character keys can resolve to a shortcut;
                 // plain Esc/Enter/Tab (and every other non-character
                 // key) return here untouched so the element handlers
@@ -4263,7 +4323,7 @@ pub fn App() -> Element {
             // would leave `display:none` in place forever.
             header {
                 class: "app-header",
-                style: if hide_top_on { "display:none;" } else { "display:flex;" },
+                style: if hide_top_on { "display:none;" } else { "display:flex; flex-wrap:wrap;" },
                 span { class: "title-lg", "Video Hub App 3" }
                 button {
                     class: "btn btn-ghost",
@@ -4475,6 +4535,8 @@ pub fn App() -> Element {
                                 open_playlist,
                                 bins,
                                 bins_load_failed,
+                                series,
+                                series_load_failed,
                                 smart_bins,
                                 smart_bins_load_failed,
                                 smart_bins_panel_open,
@@ -4561,6 +4623,7 @@ pub fn App() -> Element {
                             snapshot: crate::settings::SharedSnapshot(snapshot.clone()),
                             error_dialog,
                             status_note,
+                            on_back: on_settings_back,
                         }
                     },
                 }
