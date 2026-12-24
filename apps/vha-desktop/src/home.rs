@@ -101,7 +101,7 @@ use self::grid::{
     effective_film_row_width, filmstrip_bg_pos_x_px, filmstrip_thumb_index_from_x,
     folder_stage_active, full_computed_width, full_prefix_heights, full_row_height,
     full_strip_rows, full_thumb_index_at, full_title_height, full_visible_window, grid_columns_for,
-    grid_geometry, grid_viewport_height, pan_fraction_from_x, row_file_indices,
+    grid_geometry, grid_viewport_height, pan_fraction_from_x, row_file_indices, row_role_for,
     thumb_index_from_frac, thumbnail_image_width, thumbnail_row_height, trace_film, visible_range,
     visible_rows_for,
 };
@@ -2705,30 +2705,40 @@ pub fn HomeView(
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Thumbnail),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Thumbnail,
                     style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.thumbnail")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Filmstrip),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Filmstrip,
                     style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.filmstrip")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Clips),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Clips,
                     style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.clips")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Files),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Files,
                     style: if mode == ViewMode::Files { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.files")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Full),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Full,
                     style: if mode == ViewMode::Full { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.full")}
                 }
@@ -2740,19 +2750,27 @@ pub fn HomeView(
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Details,
                     style: if mode == ViewMode::Details { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.details")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details2),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Details2,
                     style: if mode == ViewMode::Details2 { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.details2")}
                 }
                 button {
-                    "aria-label": t("home.batch.title"),
+                    // Name comes from the visible label; the title carries the
+                    // longer description (WCAG 2.5.3: the name must contain the
+                    // visible text).
                     title: t("home.batch.title"),
                     class: "btn",
+                    // Toggle state, announced (WCAG 4.1.2).
+                    "aria-pressed": batch_on,
                     style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !batch_button_on;
@@ -2764,9 +2782,10 @@ pub fn HomeView(
                     {t("home.batch.label")}
                 }
                 button {
-                    "aria-label": t("home.folders.title"),
                     title: t("home.folders.title"),
                     class: "btn",
+                    // Toggle state, announced (WCAG 4.1.2).
+                    "aria-pressed": show_folders_button_on,
                     style: if show_folders_button_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !show_folders_button_on;
@@ -3116,7 +3135,6 @@ pub fn HomeView(
                                 div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
                                     span { style: "font-weight: bold;", {t_args("home.batch.selected", &[("count", &selected_count.to_string())])} }
                                     button {
-                                        "aria-label": t("home.batch.selectAllTitle"),
                                         title: t("home.batch.selectAllTitle"),
                                         class: "btn",
                                         onclick: move |_| {
@@ -3127,7 +3145,6 @@ pub fn HomeView(
                                         {t("home.batch.selectAll")}
                                     }
                                     button {
-                                        "aria-label": t("home.batch.clearTitle"),
                                         title: t("home.batch.clearTitle"),
                                         class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
@@ -3537,6 +3554,8 @@ pub fn HomeView(
                                         tabindex: "0",
                                         role: "button",
                                         "aria-label": t_args("home.sidebar.personFilterAria", &[("name", &row_name_key)]),
+                                        // Active filter state, announced (WCAG 4.1.2).
+                                        "aria-pressed": is_active,
                                         onkeydown: move |e: KeyboardEvent| {
                                             let activate = matches!(e.key(), Key::Enter)
                                                 || matches!(&e.key(), Key::Character(text) if text == " ");
@@ -3834,17 +3853,7 @@ pub fn HomeView(
                                         // with the same Enter/Space activation
                                         // (WCAG 2.1.1). Media-only rows keep the
                                         // button role.
-                                        let row_role = if matches!(
-                                            mode,
-                                            ViewMode::Files
-                                                | ViewMode::Full
-                                                | ViewMode::Details
-                                                | ViewMode::Details2
-                                        ) {
-                                            "group"
-                                        } else {
-                                            "button"
-                                        };
+                                        let row_role = row_role_for(mode);
                                         let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
                                         // Filmstrip pixel pan (fix wave):
                                         // container = strip content width
@@ -3894,6 +3903,11 @@ pub fn HomeView(
                                                 tabindex: "0",
                                                 role: "{row_role}",
                                                 "aria-label": "{title}",
+                                                // Selection state, announced (WCAG 1.4.1 /
+                                                // 4.1.2): otherwise only the ring colour
+                                                // changes. `aria-current` is global, so it is
+                                                // valid on both the button and the group role.
+                                                "aria-current": if is_selected || is_batch_selected { "true" } else { "false" },
                                                 onkeydown: move |e: KeyboardEvent| {
                                                     match e.key() {
                                                         Key::Enter => {
