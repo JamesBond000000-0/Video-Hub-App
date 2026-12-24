@@ -1987,6 +1987,7 @@ pub fn SettingsView(
                 label { r#for: "settings-language", {t("settings.language")} " " }
                 select {
                     id: "settings-language",
+                    class: "field",
                     disabled: load_failed,
                     onchange: move |e: FormEvent| {
                         let code = e.value();
@@ -2004,7 +2005,7 @@ pub fn SettingsView(
                         option {
                             value: "{code}",
                             selected: current_language == code,
-                            "{code}"
+                            {t(&format!("settings.languageName.{code}"))}
                         }
                     }
                 }
@@ -2034,6 +2035,7 @@ pub fn SettingsView(
                 {t("settings.screenshotSize")} " "
                 select {
                     "aria-label": t("settings.screenshotSize"),
+                    class: "field",
                     disabled: load_failed,
                     onchange: move |e: FormEvent| {
                         if let Ok(n) = e.value().parse::<u64>() {
@@ -2188,6 +2190,7 @@ pub fn SettingsView(
                 " " {t("settings.secondsSize")} " "
                 select {
                     "aria-label": t("wizard.clipSize"),
+                    class: "field",
                     disabled: load_failed || !wizard_now.extract_clips,
                     onchange: move |e: FormEvent| {
                         if let Ok(n) = e.value().parse::<u64>() {
@@ -2609,6 +2612,7 @@ pub fn SettingsView(
                         label { {t("settings.faceModelPack")} " " }
                         select {
                             "aria-label": t("settings.faceModelPack"),
+                            class: "field",
                             disabled: face_inputs_disabled,
                             onchange: move |e: FormEvent| {
                                 commit_face_edit(
@@ -2630,6 +2634,7 @@ pub fn SettingsView(
                         label { {t("settings.faceProvider")} " " }
                         select {
                             "aria-label": t("settings.faceProvider"),
+                            class: "field",
                             disabled: face_inputs_disabled,
                             onchange: move |e: FormEvent| {
                                 commit_face_edit(
@@ -2900,6 +2905,7 @@ pub fn SettingsView(
                     label { {t("settings.transcriptionLanguage")} " " }
                     select {
                         "aria-label": t("settings.transcriptionLanguage"),
+                        class: "field",
                         disabled: load_failed,
                         onchange: {
                             let snap = snapshot.clone();

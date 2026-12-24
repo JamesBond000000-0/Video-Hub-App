@@ -167,6 +167,19 @@ h3 { font-size: var(--fs-lg); }
   row-gap: var(--sp-2);
 }
 
+/* Empty filtered grid: message plus the clear-filters action. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-7) var(--sp-5);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-muted);
+  text-align: center;
+}
+
 /* One padding rhythm and radius for every button in the app. */
 .btn {
   display: inline-flex;
@@ -446,12 +459,13 @@ h3 { font-size: var(--fs-lg); }
 
 /* Compact actions inside a tag pill (remove / color): the shared button
    primitives shrunk to the pill's height, keeping the tag's text color.
-   They are not standalone controls, so they opt out of the 28px minimum.
-   shortcut: ~12px hit box, not the 24px WCAG 2.5.8 minimum; revisit if
-   mis-clicks on tag actions show up. */
+   The negative margins keep the visual pill unchanged while the hit box
+   reaches the 24px WCAG 2.5.8 minimum. */
 .chip-tag .btn {
   padding: 0 var(--sp-1);
-  min-height: 0;
+  min-width: 24px;
+  min-height: 24px;
+  margin: -6px -4px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -463,6 +477,8 @@ h3 { font-size: var(--fs-lg); }
    pill's look (the tag's data-driven colors stay on .chip-tag). */
 .chip-tag-main {
   padding: 0;
+  min-height: 24px;
+  margin: -4px 0;
   border: 0;
   background: transparent;
   color: inherit;
@@ -660,11 +676,13 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
 }
 
 /* Compact button inside a chip: shared .btn shrunk to the chip height.
-   Like .chip-tag .btn it is not a standalone control, so it opts out of
-   the 28px minimum. */
+   Like .chip-tag .btn, negative margins keep the chip look while the
+   hit box reaches 24px. */
 .filter-chip .btn {
   padding: 0 var(--sp-1);
-  min-height: 0;
+  min-width: 24px;
+  min-height: 24px;
+  margin: -6px -4px;
   border: 0;
   background: transparent;
   color: inherit;

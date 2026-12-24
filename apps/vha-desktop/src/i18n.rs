@@ -218,6 +218,16 @@ mod tests {
     }
 
     #[test]
+    fn every_supported_language_has_a_display_name() {
+        let embedded = Catalogs::embedded();
+        for code in crate::settings::LANGUAGES {
+            let key = format!("settings.languageName.{code}");
+            assert!(embedded.ja.contains_key(&key), "ja.json is missing {key}");
+            assert!(embedded.en.contains_key(&key), "en.json is missing {key}");
+        }
+    }
+
+    #[test]
     fn embedded_japanese_header_matches_the_current_ui_text() {
         let embedded = Catalogs::embedded();
         assert_eq!(lookup(&embedded, "ja", "header.openHub"), "ハブを開く");

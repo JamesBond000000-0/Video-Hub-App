@@ -1428,6 +1428,9 @@ pub fn HomeView(
     /// Open the hub file picker (the same handler as the header's
     /// 「ハブを開く」 button); used by the no-hub empty state.
     on_open_hub: EventHandler<()>,
+    /// Clear every active filter (same handler as the "0" shortcut);
+    /// used by the empty filtered-grid state.
+    on_clear_filters: EventHandler<()>,
     /// App-owned cross-hub playlists (loaded once at startup beside
     /// settings). The panel mutates and persists them through
     /// `persist_playlists`.
@@ -2026,6 +2029,7 @@ pub fn HomeView(
     // count stays pre-folder-collapse: folder synthetics never
     // change it.
     let filtered_count = filtered.len();
+    let has_items = !items.is_empty();
     let mode = *view_mode.read();
     let show_folders_now = *show_folders.read();
     let folder_active = folder_stage_active(show_folders_now, mode);
@@ -3593,6 +3597,16 @@ pub fn HomeView(
                 }
                 div { style: "flex: 1; min-width: 320px;",
                     p { "rendering {start}..{end} of {total} (first row {first})" }
+                    if filtered_count == 0 && has_items {
+                        div { class: "empty-state", role: "status",
+                            p { {t("home.emptyFiltered")} }
+                            button {
+                                class: "btn",
+                                onclick: move |_| on_clear_filters.call(()),
+                                {t("home.clearAllFilters")}
+                            }
+                        }
+                    }
                     div {
                         id: "grid-scroller",
                         onscroll: move |e: ScrollEvent| {
@@ -4895,7 +4909,7 @@ pub fn HomeView(
                                         "left: {}px; top: {}px;",
                                         target.x, target.y
                                     ),
-                                    role: "menu",
+                                    role: "group",
                                     tabindex: "0",
                                     autofocus: true,
                                     onkeydown: move |e: KeyboardEvent| {
