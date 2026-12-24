@@ -1547,17 +1547,13 @@ pub fn PersonsView(
                             );
                             let attributes_text = person.attributes_label.clone();
                             let hidden_now = person.hidden;
-                            // Keyboard path (WCAG 2.1.1): the thumbnail is a
-                            // real button that applies the same filter as a
-                            // card click. The card div keeps its click for
-                            // pointer users but carries no button role, so the
-                            // rename input and the action buttons inside it
-                            // stay their own controls (WCAG 4.1.2).
-                            let filter_name = t_args(
-                                "persons.filterAria",
-                                &[("name", &display_name)],
-                            );
-                            let thumb_filter_id = person.person_id.clone();
+                            // Keyboard path (WCAG 2.1.1): the "filter gallery"
+                            // button below applies the same filter as a card
+                            // click. The card div keeps its click for pointer
+                            // users but carries no button role, so the rename
+                            // input and the action buttons inside it stay their
+                            // own controls (WCAG 4.1.2).
+                            let gallery_pid = person.person_id.clone();
                             rsx! {
                                 div {
                                     key: "{person.person_id}",
@@ -1597,25 +1593,19 @@ pub fn PersonsView(
                                             {t("persons.selectForMerge")}
                                         }
                                     }
-                                    button {
-                                        r#type: "button",
-                                        class: "person-thumb",
-                                        "aria-label": "{filter_name}",
-                                        onclick: move |e: MouseEvent| {
-                                            e.stop_propagation();
-                                            on_apply_filter.call(thumb_filter_id.clone());
+                                    // The image is content; the card's filter action is
+                                    // the explicit button in the action row below
+                                    // (WCAG 2.1.1 without a duplicate control).
+                                    match thumb_url {
+                                        Some(url) => rsx! {
+                                            img {
+                                                src: "{url}",
+                                                class: "thumb-lg",
+                                            }
                                         },
-                                        match thumb_url {
-                                            Some(url) => rsx! {
-                                                img {
-                                                    src: "{url}",
-                                                    class: "thumb-lg",
-                                                }
-                                            },
-                                            None => rsx! {
-                                                div { class: "thumb-lg" }
-                                            },
-                                        }
+                                        None => rsx! {
+                                            div { class: "thumb-lg" }
+                                        },
                                     }
                                     if is_editing {
                                         input {
@@ -1669,11 +1659,9 @@ pub fn PersonsView(
                                             },
                                         }
                                     } else {
-                                        button {
-                                            r#type: "button",
-                                            class: "person-name",
-                                            title: t("persons.renameTitle"),
+                                        div {
                                             style: "font-weight: bold; margin-top: 6px; word-break: break-all;",
+                                            title: t("persons.renameTitle"),
                                             onclick: move |e: MouseEvent| {
                                                 e.stop_propagation();
                                                 editing_person_id.set(pid_for_name.clone());
@@ -1694,6 +1682,20 @@ pub fn PersonsView(
                                         div { class: "meta", "{label}" }
                                     }
                                     div { style: "display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;",
+                                        // Keyboard path for "filter the gallery by this
+                                        // person" (WCAG 2.1.1): the card's own click
+                                        // stays pointer-only because the card also
+                                        // holds the rename input and these buttons,
+                                        // and a button role would flatten them
+                                        // (WCAG 4.1.2).
+                                        button {
+                                            class: "btn",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                on_apply_filter.call(gallery_pid.clone());
+                                            },
+                                            {t("persons.filterGallery")}
+                                        }
                                         button {
                                             class: "btn",
                                             onclick: {

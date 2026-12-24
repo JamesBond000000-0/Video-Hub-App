@@ -608,6 +608,7 @@
   "persons.cardTitle": "クリック: この人物でホームを絞り込む。Ctrl/Meta+クリック: 統合する人物を選択。",
   "persons.selectForMerge": "統合する人物を選択",
   "persons.filterAria": "人物フィルター: {name}",
+  "persons.filterGallery": "この人物で絞り込む",
   "persons.renameTitle": "クリックで名前を変更",
   "persons.cardCounts": "動画 {videos} 本 · 顔 {faces} 個",
   "persons.firstSeen": "初出 {time}",
