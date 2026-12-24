@@ -115,10 +115,11 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   status and errors; 24px chip action hit areas; language select shows
   translated names; delete confirmation wording matches the delete button;
   filtered-zero empty state with clear-filters action; minimum window size;
-  context menu `role="group"`; `.field` on settings selects.
+  context menu `role="group"`; `.field` on settings selects; full-width
+  header rule; narrow-window details-pane cue.
 - Remaining (tracked in `docs/DEBT.md`): focus trap / `<dialog>`, dev strings
-  (`rendering …`, `status:`), toolbar grouping, narrow-width details cue,
-  320px/200% runtime checks, live keyboard/SR walk.
+  (`rendering …`, `status:`), toolbar grouping, 320px/200% runtime checks,
+  live keyboard/SR walk.
 - Desktop tests need `$env:LIBTORCH` pointed at the uv-cached torch
   (`...\uv\cache\archive-v0\<hash>\torch`); `cargo test --manifest-path
   apps/vha-desktop/Cargo.toml --offline` then passes (569).
