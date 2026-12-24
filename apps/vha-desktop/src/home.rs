@@ -2750,7 +2750,7 @@ pub fn HomeView(
                     {t("home.view.details2")}
                 }
                 button {
-                    "aria-label": "batchModeButton",
+                    "aria-label": t("home.batch.title"),
                     title: t("home.batch.title"),
                     class: "btn",
                     style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
@@ -2764,7 +2764,7 @@ pub fn HomeView(
                     {t("home.batch.label")}
                 }
                 button {
-                    "aria-label": "showFolders",
+                    "aria-label": t("home.folders.title"),
                     title: t("home.folders.title"),
                     class: "btn",
                     style: if show_folders_button_on { "font-weight: bold;" } else { "font-weight: normal;" },
@@ -3116,7 +3116,7 @@ pub fn HomeView(
                                 div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
                                     span { style: "font-weight: bold;", {t_args("home.batch.selected", &[("count", &selected_count.to_string())])} }
                                     button {
-                                        "aria-label": "select all visible",
+                                        "aria-label": t("home.batch.selectAllTitle"),
                                         title: t("home.batch.selectAllTitle"),
                                         class: "btn",
                                         onclick: move |_| {
@@ -3127,7 +3127,7 @@ pub fn HomeView(
                                         {t("home.batch.selectAll")}
                                     }
                                     button {
-                                        "aria-label": "clear batch selection",
+                                        "aria-label": t("home.batch.clearTitle"),
                                         title: t("home.batch.clearTitle"),
                                         class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
@@ -3152,7 +3152,7 @@ pub fn HomeView(
                         label {
                             {t("home.filters.sort")} " "
                             select {
-                                "aria-label": "sort",
+                                "aria-label": t("home.filters.sort"),
                                 disabled: any_dup_on,
                                 onchange: move |e: FormEvent| {
                                     let mode = SortMode::from_setting(&e.value());
@@ -3177,7 +3177,7 @@ pub fn HomeView(
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.magic")} }
                         input {
                             id: "magic",
-                            "aria-label": "magic",
+                            "aria-label": t("home.filters.magic"),
                             r#type: "text",
                             placeholder: t("home.filters.magicPlaceholder"),
                             value: "{magic_now_text}",
@@ -3193,7 +3193,7 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.regex")} }
                         input {
-                            "aria-label": "regex",
+                            "aria-label": t("home.filters.regex"),
                             r#type: "text",
                             placeholder: t("home.filters.regexPlaceholder"),
                             value: "{regex_now_text}",
@@ -3210,7 +3210,7 @@ pub fn HomeView(
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.fuzzy")} }
                         input {
                             id: "fuzzy",
-                            "aria-label": "fuzzy",
+                            "aria-label": t("home.filters.fuzzy"),
                             r#type: "text",
                             placeholder: t("home.filters.fuzzyPlaceholder"),
                             value: "{fuzzy_now_text}",
@@ -3226,7 +3226,7 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.startsWith")} }
                         input {
-                            "aria-label": "startsWith",
+                            "aria-label": t("home.filters.startsWith"),
                             r#type: "text",
                             placeholder: t("home.filters.startsWithPlaceholder"),
                             value: "{starts_with_now_text}",
@@ -3320,7 +3320,7 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;",
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.semantic")} }
                         input {
-                            "aria-label": "semantic search",
+                            "aria-label": t("home.filters.semantic"),
                             r#type: "text",
                             placeholder: t("home.filters.semanticPlaceholder"),
                             value: "{semantic_text_now}",
@@ -3391,7 +3391,6 @@ pub fn HomeView(
                                 label { style: "font-size: 12px;",
                                     input {
                                         r#type: "checkbox",
-                                        "aria-label": "{toggle_key}",
                                         checked: toggle_checked,
                                         onclick: move |_| query_toggle_box.call((toggle_key, next_value)),
                                     }
@@ -3401,7 +3400,7 @@ pub fn HomeView(
                         }
                     }
                 }
-                for (range_id, range_label, range_on, range_now, left_default, range_sig) in range_specs {
+                for (_range_id, range_label, range_on, range_now, left_default, range_sig) in range_specs {
                     if range_on {
                         {
                             let mut min_sig = range_sig;
@@ -3413,7 +3412,7 @@ pub fn HomeView(
                                 div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                                     span { style: "font-weight: bold; font-size: 12px;", "{range_label}" }
                                     input {
-                                        "aria-label": "{range_id} min",
+                                        "aria-label": t_args("home.range.minAria", &[("label", &range_label)]),
                                         r#type: "number",
                                         step: "any",
                                         placeholder: "{left_placeholder}",
@@ -3428,7 +3427,7 @@ pub fn HomeView(
                                     }
                                     span { style: "font-size: 12px;", "〜" }
                                     input {
-                                        "aria-label": "{range_id} max",
+                                        "aria-label": t_args("home.range.maxAria", &[("label", &range_label)]),
                                         r#type: "number",
                                         step: "any",
                                         placeholder: "∞",
@@ -3825,6 +3824,27 @@ pub fn HomeView(
                                         } else {
                                             "tile"
                                         };
+                                        // Rows that hold real controls (the Files
+                                        // and Full hearts, the Details MetaEditor
+                                        // inputs) must not claim `role="button"`:
+                                        // ARIA makes a button's entire subtree
+                                        // presentational, which hides those
+                                        // controls from assistive tech (WCAG
+                                        // 4.1.2). They stay focusable named groups
+                                        // with the same Enter/Space activation
+                                        // (WCAG 2.1.1). Media-only rows keep the
+                                        // button role.
+                                        let row_role = if matches!(
+                                            mode,
+                                            ViewMode::Files
+                                                | ViewMode::Full
+                                                | ViewMode::Details
+                                                | ViewMode::Details2
+                                        ) {
+                                            "group"
+                                        } else {
+                                            "button"
+                                        };
                                         let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
                                         // Filmstrip pixel pan (fix wave):
                                         // container = strip content width
@@ -3872,7 +3892,7 @@ pub fn HomeView(
                                                 // measurement note by
                                                 // `trace_film`).
                                                 tabindex: "0",
-                                                role: "button",
+                                                role: "{row_role}",
                                                 "aria-label": "{title}",
                                                 onkeydown: move |e: KeyboardEvent| {
                                                     match e.key() {
@@ -4520,7 +4540,14 @@ pub fn HomeView(
                                                         );
                                                         rsx! {
                                                             div { style: "display: flex; gap: 8px; height: 100%; min-height: 0;",
-                                                                div { style: "flex: none;",
+                                                                // The thumbnail is the row's keyboard "open"
+                                                                // target: a real button, never a wrapper role
+                                                                // over the MetaEditor inputs (WCAG 4.1.2).
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "row-open",
+                                                                    "aria-label": t_args("home.meta.openAria", &[("title", &title)]),
+                                                                    onclick: move |_| on_open.call((item_index, None)),
                                                                     if is_hovered {
                                                                         div {
                                                                             style: format!(

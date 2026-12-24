@@ -806,6 +806,19 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   .details-pane { display: none; }
 }
 
+/* Details/Details2 row: the thumbnail is a real button that opens the item,
+   so the row wrapper can stay a named group without hiding the editor
+   inputs inside it. */
+.row-open {
+  display: block;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.row-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* Full-view title line under the strip rows: single-line ellipsis. The
    block height and line height are virtualizer-budgeted and stay inline. */
 .full-view {

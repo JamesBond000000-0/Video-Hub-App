@@ -95,7 +95,9 @@ pub(super) fn TagFilterRow(
                     rsx! {
                         input {
                             id: "{input_id}",
-                            "aria-label": "{input_id}",
+                            // Name it by the row's visible label, not the
+                            // internal id (WCAG 4.1.2 / 3.3.2).
+                            "aria-label": "{label}",
                             r#type: "text",
                             placeholder: "{placeholder}",
                             onmounted: move |e: MountedEvent| {

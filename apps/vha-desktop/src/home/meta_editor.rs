@@ -324,6 +324,9 @@ pub(super) fn MetaEditor(
                                     year_input_wip.set(Some((year_index, e.value())));
                                 },
                                 onkeydown: move |e: KeyboardEvent| {
+                                    // Editor keys never reach the row wrapper's
+                                    // Enter/Space activation (WCAG 4.1.2).
+                                    e.stop_propagation();
                                     if year_key_is_blocked(&e.key()) {
                                         e.prevent_default();
                                         return;
@@ -578,6 +581,7 @@ pub(super) fn MetaEditor(
                                         input_note_signal.set(None);
                                     },
                                     onkeydown: move |e: KeyboardEvent| {
+                                        e.stop_propagation();
                                         match e.key() {
                                             Key::Enter => {
                                                 let typed = editor_display(&key_input.read(), key_index, "");
@@ -635,6 +639,9 @@ pub(super) fn MetaEditor(
                                 // word-select inside the notes.
                                 onclick: move |e: MouseEvent| e.stop_propagation(),
                                 ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
+                                // A newline in the notes must not reach the
+                                // row wrapper's Enter activation.
+                                onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
                                 oninput: move |e: FormEvent| {
                                     notes_input_wip.set(Some((notes_index, e.value())));
                                 },
