@@ -728,6 +728,7 @@ fn BinItemRow(
 
     let launch_settings = settings;
     let launch_item = item.clone();
+    let button_item = item.clone();
     let mut launch_note = error_note;
     let remove_id = bin_id;
     let remove_path = path;
@@ -737,15 +738,24 @@ fn BinItemRow(
     rsx! {
         div {
             class: if missing { "playlist-item-row is-missing" } else { "playlist-item-row" },
-            // Row used to be a pointer-only click target (WCAG 2.1.1); the
-            // thumbnail+title area is now the real, keyboard-reachable button.
+            // Pointer users can click anywhere on the row; the thumbnail is the
+            // keyboard path (WCAG 2.1.1). The title stays plain text so it keeps
+            // reading as content rather than part of a button's name.
+            onclick: move |_| {
+                let settings_now = launch_settings.read().clone();
+                match crate::app::launch_playlist_item(&launch_item, &settings_now) {
+                    Ok(()) => launch_note.set(String::new()),
+                    Err(error) => launch_note.set(error),
+                }
+            },
             button {
                 r#type: "button",
                 class: "playlist-item-main",
                 "aria-label": t_args("home.bins.playAria", &[("title", &title)]),
-                onclick: move |_| {
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
                     let settings_now = launch_settings.read().clone();
-                    match crate::app::launch_playlist_item(&launch_item, &settings_now) {
+                    match crate::app::launch_playlist_item(&button_item, &settings_now) {
                         Ok(()) => launch_note.set(String::new()),
                         Err(error) => launch_note.set(error),
                     }
@@ -753,13 +763,13 @@ fn BinItemRow(
                 span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
                     if is_photo { "🖼" } else { "▶" }
                 }
-                div { class: "playlist-item-text",
-                    span { class: "playlist-item-title", title: "{title}", "{title}" }
-                    span { class: "playlist-item-hub meta",
-                        "{hub_name}"
-                        if missing {
-                            span { class: "playlist-missing", " " {t("common.missing")} }
-                        }
+            }
+            div { class: "playlist-item-text",
+                span { class: "playlist-item-title", title: "{title}", "{title}" }
+                span { class: "playlist-item-hub meta",
+                    "{hub_name}"
+                    if missing {
+                        span { class: "playlist-missing", " " {t("common.missing")} }
                     }
                 }
             }
