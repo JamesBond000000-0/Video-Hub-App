@@ -14,7 +14,5 @@ ponytail-debt スキルで再収集できる。
 | `apps/vha-desktop/src/home.rs` (グリッド行) | 選択中の行は `aria-current="true"` で伝える。`aria-selected` は `listbox`/`option` ロールでのみ有効なため、行を `button`/`group` のまま使う限りこの形 | グリッドを `listbox` + roving tabindex に作り替える時 |
 | `apps/vha-desktop/src/home.rs:3589` 付近 | `rendering …` 行と `status:` 行は開発用の生文字列がそのまま画面に出る | 空状態・ステータス行を作り直す時 |
 | `apps/vha-desktop/src/home.rs` ほか各ダイアログ | モーダルは `autofocus` + Esc のみ。フォーカストラップと復帰は未実装 | `<dialog>` へ移行する時 |
-| `apps/vha-desktop/src/home.rs` (ツールバー) | ボタンが1行に並び、グループ分け・優先順位付けがない | ツールバーを再構成する時 |
-| `apps/vha-desktop/assets/app.css` (Home 狭幅) | ウィンドウが低い/狭いとツールバーとフィルタで高さが尽き、ステータス行がグリッドや案内文に重なる | レスポンシブの高さ対応を作る時 |
 | `apps/vha-desktop/src/window_state.rs` | 非 Windows は実測フレーム、Windows はスタイル由来の計算値（メニュー高は別扱い） | マルチモニタ・混在 DPI の実測がずれたら |
 | `crates/vha-core/src/model_download.rs` (ASR) | 小型 JSON の SHA は固定リビジョンで計算した値。上流がリビジョンを変えたら更新が必要 | モデルのリビジョンを上げる時 |

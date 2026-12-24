@@ -116,10 +116,11 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   translated names; delete confirmation wording matches the delete button;
   filtered-zero empty state with clear-filters action; minimum window size;
   context menu `role="group"`; `.field` on settings selects; full-width
-  header rule; narrow-window details-pane cue.
+  header rule; narrow-window details-pane cue; toolbar groups; narrow/short
+  Home internal scroll and grid height measured against the Home column.
 - Remaining (tracked in `docs/DEBT.md`): focus trap / `<dialog>`, dev strings
-  (`rendering …`, `status:`), toolbar grouping, 320px/200% runtime checks,
-  live keyboard/SR walk.
+  (`rendering …`, `status:`), 320px/200% runtime checks, live keyboard/SR
+  walk.
 - Desktop tests need `$env:LIBTORCH` pointed at the uv-cached torch
   (`...\uv\cache\archive-v0\<hash>\torch`); `cargo test --manifest-path
   apps/vha-desktop/Cargo.toml --offline` then passes (570).
@@ -128,9 +129,10 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   state + clear action, 24px chip hit areas, translated language names and
   `.field` selects, language switch via keyboard, delete confirmation
   wording, context menu, header rule, narrow-window details cue all
-  verified. Found: CSS rule order initially hid the cue (fixed); at very
-  narrow/short windows the status line overlaps overflowing Home content
-  (recorded in `docs/DEBT.md`).
+  verified. Found and fixed: CSS rule order initially hid the cue; toolbar
+  buttons are now grouped; short/narrow Home scrolls internally and the grid
+  height is measured against the Home column so the status line no longer
+  overlaps.
 
 ## Known residuals / deferred minors (Phase 3 inputs)
 
