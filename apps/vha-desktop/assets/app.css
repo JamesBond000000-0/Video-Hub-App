@@ -171,6 +171,15 @@ h3 { font-size: var(--fs-lg); }
   row-gap: var(--sp-2);
 }
 
+/* A related cluster inside a toolbar row: tighter spacing than between
+   clusters, and a named group for assistive tech. */
+.toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
 /* Empty filtered grid: message plus the clear-filters action. */
 .empty-state {
   display: flex;
@@ -631,6 +640,10 @@ main:has(.home-fill) { flex: 1 1 auto; }
 /* app.rs wraps the Home view in a plain `width:100%` div; it must flex too or
    the grid column has no bounded height to fill. */
 main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* When the chrome above the grid outgrows a short window, scroll inside
+   the Home column so the app-level status line stays below it instead
+   of overlapping the grid. */
+.home-fill { overflow-y: auto; }
 
 /* Person filter rail beside the grid: clamped width (16vw between the
    160px and 220px rails), scrolls on its own. The clamp stays literal

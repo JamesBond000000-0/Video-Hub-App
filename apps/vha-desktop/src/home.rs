@@ -1631,11 +1631,28 @@ pub fn HomeView(
                         const push = () => {
                             if (!isCurrent()) { return; }
                             const rect = el.getBoundingClientRect();
-                            // Document-space top: the height must not grow
-                            // when the page itself is scrolled.
-                            const top = rect.top + window.scrollY;
-                            const clientH = document.documentElement.clientHeight;
-                            dioxus.send([el.clientWidth, Math.max(0, clientH - top - bottomReserve(el))]);
+                            const elStyle = getComputedStyle(el);
+                            const ownBottom = parseFloat(elStyle.marginBottom) || 0;
+                            // Prefer the Home column's bottom edge: it already
+                            // excludes the app-level status line below it, so
+                            // the grid height fits without pushing content over
+                            // the status line on shorter windows.
+                            const host = el.closest('.home-fill');
+                            let available;
+                            if (host) {
+                                const hr = host.getBoundingClientRect();
+                                const hs = getComputedStyle(host);
+                                const hostInset = (parseFloat(hs.paddingBottom) || 0)
+                                    + (parseFloat(hs.borderBottomWidth) || 0);
+                                available = hr.bottom - hostInset - rect.top - ownBottom;
+                            } else {
+                                // Document-space top: the height must not grow
+                                // when the page itself is scrolled.
+                                const top = rect.top + window.scrollY;
+                                const clientH = document.documentElement.clientHeight;
+                                available = clientH - top - bottomReserve(el);
+                            }
+                            dioxus.send([el.clientWidth, Math.max(0, available)]);
                         };
                         const ro = new ResizeObserver(push);
                         ro.observe(el);
@@ -2701,13 +2718,17 @@ pub fn HomeView(
                 // The regex compile-error note renders at the
                 // regex input in the filters panel below.
                 span { class: "meta", "{filtered_count} items" }
-                // Inactive branches spell out `font-weight: normal`
-                // (never ""): the interpreter's style setter
-                // restores omitted inline properties, so an empty
-                // style would leave a previously-bold button bold
-                // forever (fix wave, P2 bold evidence).
-                button {
-                    onclick: move |_| view_mode.set(ViewMode::Thumbnail),
+                div {
+                    class: "toolbar-group",
+                    role: "group",
+                    "aria-label": t("home.toolbar.viewGroup"),
+                    // Inactive branches spell out `font-weight: normal`
+                    // (never ""): the interpreter's style setter
+                    // restores omitted inline properties, so an empty
+                    // style would leave a previously-bold button bold
+                    // forever (fix wave, P2 bold evidence).
+                    button {
+                        onclick: move |_| view_mode.set(ViewMode::Thumbnail),
                     class: "btn",
                     // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
                     "aria-pressed": mode == ViewMode::Thumbnail,
@@ -2806,11 +2827,21 @@ pub fn HomeView(
                     },
                     {t("home.folders.label")}
                 }
-                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: playlist_panel_hub }
-                SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
-                BinsPanel { bins, bins_load_failed, panel_open: bins_panel_open, hub_path, hub_object: bins_panel_hub, selection: tag_selection, items: items.clone(), settings }
-                SeriesPanel { series, series_load_failed, panel_open: series_panel_open, items: items.clone(), on_open }
-                DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
+                }
+                div {
+                    class: "toolbar-group",
+                    role: "group",
+                    "aria-label": t("home.toolbar.panelsGroup"),
+                    PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: playlist_panel_hub }
+                    SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
+                    BinsPanel { bins, bins_load_failed, panel_open: bins_panel_open, hub_path, hub_object: bins_panel_hub, selection: tag_selection, items: items.clone(), settings }
+                    SeriesPanel { series, series_load_failed, panel_open: series_panel_open, items: items.clone(), on_open }
+                    DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
+                }
+                div {
+                    class: "toolbar-group",
+                    role: "group",
+                    "aria-label": t("home.toolbar.exportGroup"),
                 button {
                     class: "btn",
                     title: t("home.csv.title"),
@@ -3089,6 +3120,7 @@ pub fn HomeView(
                         }
                     },
                     {t("home.semantic.button")}
+                }
                 }
             }
             if !union_now.is_empty()
