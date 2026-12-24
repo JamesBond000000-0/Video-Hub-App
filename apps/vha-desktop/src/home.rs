@@ -3597,6 +3597,7 @@ pub fn HomeView(
                 }
                 div { style: "flex: 1; min-width: 320px;",
                     p { "rendering {start}..{end} of {total} (first row {first})" }
+                    p { class: "details-narrow-cue", {t("home.details.narrowCue")} }
                     if filtered_count == 0 && has_items {
                         div { class: "empty-state", role: "status",
                             p { {t("home.emptyFiltered")} }

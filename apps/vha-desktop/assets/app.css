@@ -149,7 +149,11 @@ h3 { font-size: var(--fs-lg); }
   display: flex;
   align-items: center;
   gap: var(--sp-5);
-  padding-bottom: var(--sp-4);
+  /* Full-bleed bottom rule: the negative margin cancels the app padding
+     so the border reaches the window edges; the padding keeps content
+     aligned with the rest of the page. */
+  margin: 0 calc(-1 * var(--sp-5));
+  padding: 0 var(--sp-5) var(--sp-4);
   border-bottom: 1px solid var(--border);
 }
 
@@ -800,6 +804,14 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
 }
 @media (max-width: 900px) {
   .details-pane { display: none; }
+  .details-narrow-cue { display: block; }
+}
+/* Narrow-window cue beside the grid when the details pane collapses. */
+.details-narrow-cue {
+  display: none;
+  margin: 0 0 var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
 }
 
 /* Details/Details2 row: the thumbnail is a real button that opens the item,

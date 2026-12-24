@@ -507,6 +507,7 @@
   "home.rename.errorSome": "名前を変更できませんでした。使用できない文字（\\ / : * ? \" < > |）が含まれていないか、同じ名前のファイルが無いか確認してください。",
   "home.noHubOpen": "ハブが開かれていません。「ハブを開く」から .vha2 ハブを開いてください。",
   "home.openHub": "ハブを開く",
+  "home.details.narrowCue": "ウィンドウが狭いため詳細ペインを非表示にしています。広げると表示されます。",
   "home.emptyFiltered": "現在のフィルターに一致する動画がありません。",
   "home.clearAllFilters": "すべてのフィルターをクリア",
   "home.inputSourceMissing": "(inputDirs にソースが見つかりません)",

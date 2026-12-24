@@ -507,6 +507,7 @@
   "home.rename.errorSome": "Could not rename the file. Check that the name has no invalid characters (\\ / : * ? \" < > |) and that no file with the same name exists.",
   "home.noHubOpen": "No hub open. Open a .vha2 hub from \"Open hub\".",
   "home.openHub": "Open hub",
+  "home.details.narrowCue": "The details pane is hidden because the window is narrow. Widen the window to show it.",
   "home.emptyFiltered": "No videos match the current filters.",
   "home.clearAllFilters": "Clear all filters",
   "home.inputSourceMissing": "(No source found in inputDirs)",
