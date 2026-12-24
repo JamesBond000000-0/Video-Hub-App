@@ -3611,6 +3611,9 @@ pub fn App() -> Element {
     // Shell theme from buttonSettings.darkMode.toggled: flips the
     // whole window immediately when the settings toggle saves.
     let dark_now = crate::settings::is_dark_mode(&settings_now);
+    // Root lang attribute follows the selected dictionary (ja/en only;
+    // anything else is announced as English, like the text fallback).
+    let lang_now = crate::i18n::html_lang(&crate::settings::language(&settings_now));
     // Home persons-sidebar gate
     // (`buttonSettings.showPersonsSidebar.toggled`, default true
     // when absent — same pointer shape as `is_dark_mode`).
@@ -3860,7 +3863,7 @@ pub fn App() -> Element {
         document::Style { "{APP_CSS}" }
         div {
             class: "app",
-            lang: "ja",
+            lang: "{lang_now}",
             "data-theme": if dark_now { "dark" } else { "light" },
             tabindex: "0",
             autofocus: true,

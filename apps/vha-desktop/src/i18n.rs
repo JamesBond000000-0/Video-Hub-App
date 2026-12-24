@@ -82,6 +82,17 @@ pub fn init(language: &str) {
     *current = language.to_string();
 }
 
+/// `lang` attribute for the root element. Only ja and en dictionaries
+/// exist, so every other code is announced as English (the same
+/// fallback [`lookup`] applies), never left as Japanese (WCAG 3.1.1).
+pub fn html_lang(language: &str) -> &'static str {
+    if language == "ja" {
+        "ja"
+    } else {
+        "en"
+    }
+}
+
 /// Translated text for `key` in the selected language.
 pub fn t(key: &str) -> String {
     let current = language_state()
@@ -106,7 +117,7 @@ fn substitute(mut text: String, args: &[(&str, &str)]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Catalogs, Dict, lookup, substitute};
+    use super::{Catalogs, Dict, html_lang, lookup, substitute};
 
     fn dict(pairs: &[(&str, &str)]) -> Dict {
         pairs
@@ -168,6 +179,16 @@ mod tests {
             "1本あたり 5 / {missing}"
         );
         assert_eq!(substitute("{a}{a}".to_string(), &[("a", "x")]), "xx");
+    }
+
+    #[test]
+    fn html_lang_follows_the_two_shipped_dictionaries() {
+        // ja is the only non-English dictionary, so every other code
+        // (including the ones lookup falls back to English) says en.
+        assert_eq!(html_lang("ja"), "ja");
+        assert_eq!(html_lang("en"), "en");
+        assert_eq!(html_lang("de"), "en");
+        assert_eq!(html_lang(""), "en");
     }
 
     #[test]
