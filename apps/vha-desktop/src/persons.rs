@@ -1333,6 +1333,7 @@ pub fn PersonsView(
                                     class: "field",
                                     style: "width: 90px;",
                                     value: "{match_threshold:.2}",
+                                    onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
                                     onchange: move |e: FormEvent| {
                                         if let Ok(value) = e.value().parse::<f64>() {
                                             on_face_match_threshold.call(
@@ -1620,6 +1621,9 @@ pub fn PersonsView(
                                                 let s = state_card.clone();
                                                 let k = sink_card.clone();
                                                 move |e: KeyboardEvent| {
+                                                    // Typing must not reach the root shortcut
+                                                    // dispatcher (plain digit/letter chords).
+                                                    e.stop_propagation();
                                                     match e.key() {
                                                         Key::Enter => {
                                                             e.stop_propagation();
