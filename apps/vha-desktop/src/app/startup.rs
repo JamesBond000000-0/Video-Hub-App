@@ -39,6 +39,7 @@ fn load_or_default<T: Default>(load: impl FnOnce() -> Result<T, String>) -> (T, 
 /// Everything App loads once at startup, before its first render's
 /// Signals are seeded. Field-for-field the values the inline
 /// `use_hook`s produced.
+#[derive(Clone)]
 pub struct InitialState {
     pub settings: Value,
     pub settings_note: Option<String>,

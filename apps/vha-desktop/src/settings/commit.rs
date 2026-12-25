@@ -334,7 +334,9 @@ pub(crate) fn commit_shortcut_binding(
         error_dialog,
         status_note,
         "settings",
-        |s| crate::shortcuts::set_key_binding(s, key, action),
+        |s| {
+            crate::shortcuts::set_key_binding(s, key, action);
+        },
         || {},
     );
 }

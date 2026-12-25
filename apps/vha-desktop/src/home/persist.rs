@@ -12,7 +12,7 @@ use crate::i18n::t;
 /// first, then run `save` unless the startup load failed (a malformed
 /// file must never be overwritten). A failed save keeps the in-memory
 /// state and surfaces the error in the panel note.
-pub(super) fn persist_panel_file<T: Clone>(
+pub(super) fn persist_panel_file<T: Clone + 'static>(
     file: &T,
     signal: &mut Signal<T>,
     load_failed: bool,
@@ -33,7 +33,7 @@ pub(super) fn persist_panel_file<T: Clone>(
 
 /// Apply `change` to a copy of the in-memory file and persist it through
 /// [`persist_panel_file`] (the one save path every panel action uses).
-pub(super) fn apply_panel_change<T: Clone>(
+pub(super) fn apply_panel_change<T: Clone + 'static>(
     change: impl FnOnce(&mut T),
     mut signal: Signal<T>,
     load_failed: bool,

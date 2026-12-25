@@ -2955,7 +2955,7 @@ pub fn HomeView(
                     title: t("home.nfo.title"),
                     onclick: {
                         let hub = nfo_hub.clone();
-                        move |_| start_nfo_export(hub.clone(), export_dialog_open, nfo_export_status),
+                        move |_| start_nfo_export(hub.clone(), export_dialog_open, nfo_export_status)
                     },
                     {t("home.nfo.button")}
                 }

@@ -14,6 +14,7 @@ use vha_core::state::VhaState;
 
 use crate::i18n::{t, t_args};
 
+#[path = "persons_vm.rs"]
 mod persons_vm;
 
 use persons_vm::earliest_time_by_person;
