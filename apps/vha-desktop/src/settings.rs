@@ -961,6 +961,39 @@ fn report_save_failure(
     status_note.set(format!("{context} save failed: {error}"));
 }
 
+/// Commit one settings edit through the guarded save-on-change path:
+/// persist first, mirror the merged value into the settings Signal
+/// on success, then run `on_success` (toggle-off clears and the like)
+/// before any failure is reported. The mirror writes only when the
+/// merged value differs, so a no-op save still runs `on_success` —
+/// exactly as the toggle wrappers did before this consolidation. A
+/// failed save (including the load-failed block inside
+/// `save_settings_edit`) changes nothing and reports via
+/// `report_save_failure` under `context`.
+fn commit_edit_then<E, S>(
+    snapshot: &SharedSnapshot,
+    state: &SharedState,
+    settings: &mut Signal<Value>,
+    error_dialog: &mut Signal<Option<ErrorDialog>>,
+    status_note: &mut Signal<String>,
+    context: &str,
+    edit: E,
+    on_success: S,
+) where
+    E: FnOnce(&mut Value),
+    S: FnOnce(),
+{
+    match save_settings_edit(&snapshot.0, &state.0.settings_file(), edit) {
+        Ok(merged) => {
+            if *settings.read() != merged {
+                settings.set(merged);
+            }
+            on_success();
+        }
+        Err(error) => report_save_failure(error_dialog, status_note, context, &error),
+    }
+}
+
 /// Commit one settings edit through the guarded save-on-change path
 /// and mirror the merged value into the settings Signal on success.
 /// Used by the plain (non-wizard) fields.
@@ -974,14 +1007,16 @@ fn commit_edit<F>(
 ) where
     F: FnOnce(&mut Value),
 {
-    match save_settings_edit(&snapshot.0, &state.0.settings_file(), edit) {
-        Ok(merged) => {
-            if *settings.read() != merged {
-                settings.set(merged);
-            }
-        }
-        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
-    }
+    commit_edit_then(
+        snapshot,
+        state,
+        settings,
+        error_dialog,
+        status_note,
+        "settings",
+        edit,
+        || {},
+    );
 }
 
 /// Replace the session path mappings (in-memory only, never persisted):
@@ -1031,16 +1066,19 @@ fn commit_wizard_edit<S, W>(
     S: FnOnce(&mut Value),
     W: FnOnce(&mut WizardOptions),
 {
-    match save_settings_edit(&snapshot.0, &state.0.settings_file(), edit_settings) {
-        Ok(merged) => {
-            if *settings.read() != merged {
-                settings.set(merged);
-            }
+    commit_edit_then(
+        snapshot,
+        state,
+        settings,
+        error_dialog,
+        status_note,
+        "wizard settings",
+        edit_settings,
+        || {
             let mut w = wizard.write();
             edit_wizard(&mut w);
-        }
-        Err(error) => report_save_failure(error_dialog, status_note, "wizard settings", &error),
-    }
+        },
+    );
 }
 
 /// Commit one `showPersonsSidebar` toggle (settings.json path):
@@ -1061,19 +1099,20 @@ fn commit_show_persons_sidebar(
     face_person_filter: &mut Signal<String>,
     toggled: bool,
 ) {
-    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
-        set_show_persons_sidebar(s, toggled)
-    }) {
-        Ok(merged) => {
-            if *settings.read() != merged {
-                settings.set(merged);
-            }
+    commit_edit_then(
+        snapshot,
+        state,
+        settings,
+        error_dialog,
+        status_note,
+        "settings",
+        |s| set_show_persons_sidebar(s, toggled),
+        || {
             if !toggled {
                 face_person_filter.set(String::new());
             }
-        }
-        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
-    }
+        },
+    );
 }
 
 /// Commit one tag toggle (Phase 3 Slice 3, Task 4): the same
@@ -1099,21 +1138,22 @@ fn commit_tag_toggle(
     toggled: bool,
     clear_target: Option<&mut Signal<Vec<String>>>,
 ) {
-    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
-        set_tag_toggle_value(s, key, toggled)
-    }) {
-        Ok(merged) => {
-            if *settings.read() != merged {
-                settings.set(merged);
-            }
+    commit_edit_then(
+        snapshot,
+        state,
+        settings,
+        error_dialog,
+        status_note,
+        "settings",
+        |s| set_tag_toggle_value(s, key, toggled),
+        || {
             if !toggled {
                 if let Some(target) = clear_target {
                     target.set(Vec::new());
                 }
             }
-        }
-        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
-    }
+        },
+    );
 }
 
 /// What a query-toggle commit clears when the toggle goes off
@@ -1148,13 +1188,15 @@ fn commit_query_toggle(
     toggled: bool,
     clear_target: QueryClear,
 ) {
-    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
-        set_tag_toggle_value(s, key, toggled)
-    }) {
-        Ok(merged) => {
-            if *settings.read() != merged {
-                settings.set(merged);
-            }
+    commit_edit_then(
+        snapshot,
+        state,
+        settings,
+        error_dialog,
+        status_note,
+        "settings",
+        |s| set_tag_toggle_value(s, key, toggled),
+        || {
             if !toggled {
                 match clear_target {
                     QueryClear::None => {}
@@ -1162,9 +1204,8 @@ fn commit_query_toggle(
                     QueryClear::SearchText(mut target) => target.set(String::new()),
                 }
             }
-        }
-        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
-    }
+        },
+    );
 }
 
 /// Commit one shortcut rebinding (Phase 3 Slice 6, Task 3):
@@ -1193,16 +1234,52 @@ pub(crate) fn commit_shortcut_binding(
     if !crate::shortcuts::ACTION_DISPLAY_ORDER.contains(&action) {
         return;
     }
-    match save_settings_edit(&snapshot.0, &state.0.settings_file(), |s| {
-        crate::shortcuts::set_key_binding(s, key, action);
-    }) {
-        Ok(merged) => {
-            if *settings.read() != merged {
-                settings.set(merged);
-            }
+    commit_edit_then(
+        snapshot,
+        state,
+        settings,
+        error_dialog,
+        status_note,
+        "settings",
+        |s| crate::shortcuts::set_key_binding(s, key, action),
+        || {},
+    );
+}
+
+/// Merge `patch` under `key` into the hub snapshot object and save
+/// it immediately (the watch-toggle snapshot pattern): the
+/// hub-object Signal updates before the save attempt; on failure the
+/// merged object stays in the snapshot dirty for the close-save
+/// retry and only `"{label} not saved: {error}"` is noted (the core
+/// patch stands). Returns the hub clone it merged into (`None`
+/// when no hub is open) so a caller can still derive data — e.g.
+/// the face-images list, which the merge does not touch — from it.
+/// Callers pass
+/// the label each outcome used before this consolidation (`face
+/// settings` / `photo settings`).
+fn merge_patch_into_hub_and_save(
+    snapshot: &SharedSnapshot,
+    hub_object: &mut Signal<Option<Value>>,
+    status_note: &mut Signal<String>,
+    key: &str,
+    patch: &Value,
+    label: &str,
+) -> Option<Value> {
+    let mut hub = hub_object.read().clone();
+    if let Some(hub_value) = hub.as_mut() {
+        if !hub_value.is_object() {
+            *hub_value = json!({});
         }
-        Err(error) => report_save_failure(error_dialog, status_note, "settings", &error),
+        if let Some(object) = hub_value.as_object_mut() {
+            object.insert(key.to_string(), patch.clone());
+        }
+        let saved_hub = hub_value.clone();
+        hub_object.set(Some(saved_hub.clone()));
+        if let Err(error) = save_hub_object(&snapshot.0, &saved_hub) {
+            status_note.set(format!("{label} not saved: {error}"));
+        }
     }
+    hub
 }
 
 /// Commit one face-settings edit (whole-object patch flow):
@@ -1263,20 +1340,14 @@ fn commit_face_edit(
     // The hub-object Signal updates before the save attempt
     // (watch-toggle pattern); on failure the merged object stays
     // in the snapshot dirty for the close-save retry.
-    let mut hub = hub_object.read().clone();
-    if let Some(hub_value) = hub.as_mut() {
-        if !hub_value.is_object() {
-            *hub_value = json!({});
-        }
-        if let Some(object) = hub_value.as_object_mut() {
-            object.insert("faceSettings".to_string(), patch.clone());
-        }
-        let saved_hub = hub_value.clone();
-        hub_object.set(Some(saved_hub.clone()));
-        if let Err(error) = save_hub_object(&snapshot.0, &saved_hub) {
-            status_note.set(format!("face settings not saved: {error}"));
-        }
-    }
+    let hub = merge_patch_into_hub_and_save(
+        snapshot,
+        hub_object,
+        status_note,
+        "faceSettings",
+        &patch,
+        "face settings",
+    );
 
     if needs_recluster {
         let images = hub
@@ -1311,9 +1382,7 @@ fn commit_photo_edit(
 ) {
     let current = state.0.photo_settings().unwrap_or(Value::Null);
     let patch = photo_settings_patch(&current, enabled);
-    if let Err(error) =
-        vha_core::handlers::photo_settings_updated(&state.0, vec![patch.clone()])
-    {
+    if let Err(error) = vha_core::handlers::photo_settings_updated(&state.0, vec![patch.clone()]) {
         status_note.set(format!("photo settings not saved: {error}"));
         return;
     }
@@ -1322,20 +1391,14 @@ fn commit_photo_edit(
     // (face-edit pattern): the hub-object Signal updates before
     // the save attempt; on failure the merged object stays in the
     // snapshot dirty for the close-save retry.
-    let mut hub = hub_object.read().clone();
-    if let Some(hub_value) = hub.as_mut() {
-        if !hub_value.is_object() {
-            *hub_value = json!({});
-        }
-        if let Some(object) = hub_value.as_object_mut() {
-            object.insert("photoSettings".to_string(), patch.clone());
-        }
-        let saved_hub = hub_value.clone();
-        hub_object.set(Some(saved_hub.clone()));
-        if let Err(error) = save_hub_object(&snapshot.0, &saved_hub) {
-            status_note.set(format!("photo settings not saved: {error}"));
-        }
-    }
+    let _ = merge_patch_into_hub_and_save(
+        snapshot,
+        hub_object,
+        status_note,
+        "photoSettings",
+        &patch,
+        "photo settings",
+    );
 }
 
 /// Settings screen. All controls are disabled (and the load error
