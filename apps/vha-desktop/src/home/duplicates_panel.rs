@@ -32,8 +32,10 @@ fn group_others(group_hub: &[usize], keeper: usize) -> Vec<usize> {
 
 /// Mode-change reset: switching the duplicate mode regroups
 /// everything, so the keeper choices keyed by the old groups' heads
-/// are dropped (`overrides` cleared in place) and the caller sets
-/// the returned new mode alongside. Characterized in `mod tests`.
+/// are dropped (`overrides` cleared in place); the caller sets the
+/// mode first, then calls this under a write guard scoped to the
+/// clear alone (original order preserved). Characterized in
+/// `mod tests`.
 fn regrouped_mode(
     overrides: &mut std::collections::HashMap<usize, usize>,
     new_mode: DupMode,
@@ -134,8 +136,8 @@ pub(super) fn DuplicatesPanel(
                                                 name: "duplicate-mode",
                                                 checked: mode_now == mode_value,
                                                 onchange: move |_| {
-                                                    let mut overrides = keeper_reset.write();
-                                                    mode.set(regrouped_mode(&mut overrides, mode_value));
+                                                    mode.set(mode_value);
+                                                    { let mut o = keeper_reset.write(); regrouped_mode(&mut o, mode_value); }
                                                 },
                                             }
                                             " {mode_label}"

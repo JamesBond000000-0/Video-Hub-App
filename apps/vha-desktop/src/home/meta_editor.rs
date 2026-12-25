@@ -871,8 +871,11 @@ mod tests {
     fn stars_text_marks_favorite_at_5_5_and_shows_rating_below() {
         // `>= 5.5` is the favorite marker; below it the plain
         // rating (Rust f64 display, as the editor rendered it).
-        assert_eq!(stars_text_for(5.5), "\u{2665} (favorite)");
-        assert_eq!(stars_text_for(6.0), "\u{2665} (favorite)");
+        // `t()` defaults to ja before `init` (i18n.rs), so the
+        // marker text is the Japanese catalog string — same
+        // convention as the home.rs rename-error expectations.
+        assert_eq!(stars_text_for(5.5), "\u{2665} (お気に入り)");
+        assert_eq!(stars_text_for(6.0), "\u{2665} (お気に入り)");
         assert_eq!(stars_text_for(5.4), "5.4");
         assert_eq!(stars_text_for(0.5), "0.5");
         assert_eq!(stars_text_for(0.0), "0");
