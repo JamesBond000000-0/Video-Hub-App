@@ -257,23 +257,11 @@ pub fn sorted_indices(playlists: &[Playlist]) -> Vec<usize> {
 /// blank input becomes "プレイリスト", duplicates get a " (2)" suffix
 /// (then " (3)", ...).
 pub fn unique_name(wanted: &str, existing: &[&str]) -> String {
-    let trimmed = wanted.trim();
-    let base = if trimmed.is_empty() {
-        &t("home.playlists.defaultName")
-    } else {
-        trimmed
-    };
-    if !existing.contains(&base) {
-        return base.to_string();
-    }
-    let mut number = 2;
-    loop {
-        let candidate = format!("{base} ({number})");
-        if !existing.contains(&candidate.as_str()) {
-            return candidate;
-        }
-        number += 1;
-    }
+    crate::helpers::unique_name_with_default(
+        wanted,
+        &t("home.playlists.defaultName"),
+        existing,
+    )
 }
 
 /// Contents of a `.pls` playlist for `paths`, in order: the

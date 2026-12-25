@@ -1291,12 +1291,10 @@ fn parse_bound(raw: &str, empty_default: f64) -> Option<f64> {
 }
 
 /// Time-nanos seed for Random-sort reseeding on (re)selection
-/// (same source as the App-side initial seed).
+/// (shared with the App-side initial seed via
+/// [`crate::helpers::shuffle_seed_from_time`]).
 fn seed_from_time() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
+    crate::helpers::shuffle_seed_from_time()
 }
 
 /// Full media path for an item: inputDirs[inputSource].path +

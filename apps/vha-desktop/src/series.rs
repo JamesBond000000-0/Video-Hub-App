@@ -182,23 +182,7 @@ pub fn sorted_episodes(season: &Season) -> Vec<&EpisodeRef> {
 /// blank input becomes "シリーズ", duplicates get a " (2)" suffix
 /// (then " (3)", ...).
 pub fn unique_name(wanted: &str, existing: &[&str]) -> String {
-    let trimmed = wanted.trim();
-    let base = if trimmed.is_empty() {
-        "シリーズ"
-    } else {
-        trimmed
-    };
-    if !existing.contains(&base) {
-        return base.to_string();
-    }
-    let mut number = 2;
-    loop {
-        let candidate = format!("{base} ({number})");
-        if !existing.contains(&candidate.as_str()) {
-            return candidate;
-        }
-        number += 1;
-    }
+    crate::helpers::unique_name_with_default(wanted, "シリーズ", existing)
 }
 
 /// Fresh series id: `series-<n>` starting after the current count and

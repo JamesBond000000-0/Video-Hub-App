@@ -179,19 +179,7 @@ pub fn can_set_parent(bins: &[Bin], id: &str, new_parent: Option<&str>) -> bool 
 /// blank input becomes "Bin", duplicates get a " (2)" suffix (then
 /// " (3)", ...).
 pub fn unique_name(wanted: &str, existing: &[&str]) -> String {
-    let trimmed = wanted.trim();
-    let base = if trimmed.is_empty() { "Bin" } else { trimmed };
-    if !existing.contains(&base) {
-        return base.to_string();
-    }
-    let mut number = 2;
-    loop {
-        let candidate = format!("{base} ({number})");
-        if !existing.contains(&candidate.as_str()) {
-            return candidate;
-        }
-        number += 1;
-    }
+    crate::helpers::unique_name_with_default(wanted, "Bin", existing)
 }
 
 /// A fresh bin id: `bn-{nanos}` from the current clock, with a numeric

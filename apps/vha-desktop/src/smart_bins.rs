@@ -132,23 +132,11 @@ pub fn load_smart_bins(path: &Path) -> Result<SmartBinsFile, String> {
 /// blank input becomes "スマートBin", duplicates get a " (2)" suffix
 /// (then " (3)", ...).
 pub fn unique_name(wanted: &str, existing: &[&str]) -> String {
-    let trimmed = wanted.trim();
-    let base = if trimmed.is_empty() {
-        &t("home.smartBins.defaultName")
-    } else {
-        trimmed
-    };
-    if !existing.contains(&base) {
-        return base.to_string();
-    }
-    let mut number = 2;
-    loop {
-        let candidate = format!("{base} ({number})");
-        if !existing.contains(&candidate.as_str()) {
-            return candidate;
-        }
-        number += 1;
-    }
+    crate::helpers::unique_name_with_default(
+        wanted,
+        &t("home.smartBins.defaultName"),
+        existing,
+    )
 }
 
 /// `stamp`-based id with a numeric suffix on a collision with an

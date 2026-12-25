@@ -66,12 +66,10 @@ fn index_of(payload: &Value) -> Option<&Value> {
     }
 }
 
+/// Alias of [`crate::helpers::string_field`] under this module's
+/// local name.
 fn str_field(value: &Value, key: &str) -> String {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
+    crate::helpers::string_field(value, key)
 }
 
 fn u64_field(value: &Value, key: &str) -> u64 {

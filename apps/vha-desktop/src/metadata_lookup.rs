@@ -886,11 +886,10 @@ fn id_string(item: &Value) -> String {
     }
 }
 
+/// Alias of [`crate::helpers::string_field`] under this module's
+/// local name.
 fn string_at(item: &Value, key: &str) -> String {
-    item.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
+    crate::helpers::string_field(item, key)
 }
 
 /// First four digits of a date string (`2010-07-16` -> 2010).

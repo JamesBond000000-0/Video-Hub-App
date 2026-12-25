@@ -250,13 +250,11 @@ fn is_pure_modifier_key(key: &Key) -> bool {
 }
 
 /// Time-nanos seed for Random-sort reseeding: used for the initial
-/// `sort_shuffle_seed` and on every `shuffleGalleryNow` press (the
-/// toolbar select in home.rs uses its own equivalent).
+/// `sort_shuffle_seed` and on every `shuffleGalleryNow` press
+/// (shared with home.rs's toolbar select via
+/// [`crate::helpers::shuffle_seed_from_time`]).
 fn shuffle_seed_from_time() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
+    crate::helpers::shuffle_seed_from_time()
 }
 
 /// Env-gated root-dispatcher trace (fix wave, P2 investigation):

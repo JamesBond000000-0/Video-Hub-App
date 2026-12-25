@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::helpers::string_field;
+
 /// XML declaration at the top of every NFO document.
 const XML_DECLARATION: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
 
@@ -256,38 +258,15 @@ fn runtime_minutes(image: &Value) -> u64 {
     ((seconds / 60.0).floor() as u64).max(1)
 }
 
-/// A string field, empty when missing or of another type.
-fn string_field(image: &Value, key: &str) -> String {
-    image
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// A numeric field, 0 when missing or of another type (old hub entries
 /// lack several of these).
 fn number_field(image: &Value, key: &str) -> f64 {
     image.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
-/// Tag names: plain strings as-is, objects by their `name` (or `tag`)
-/// field. Other entries are skipped.
+/// Tag names (see [`crate::helpers::tag_names`]).
 fn tag_names(image: &Value) -> Vec<String> {
-    let Some(tags) = image.get("tags").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    tags.iter()
-        .filter_map(|tag| match tag {
-            Value::String(text) => Some(text.clone()),
-            Value::Object(object) => object
-                .get("name")
-                .or_else(|| object.get("tag"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            _ => None,
-        })
-        .collect()
+    crate::helpers::tag_names(image)
 }
 
 /// The year only when it is an integer number; fractional or
