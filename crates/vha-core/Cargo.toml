@@ -25,6 +25,9 @@ notify-debouncer-mini = "0.7"
 regex = "1"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
+# playlists/bins serde models: already in the graph via serde_json;
+# deriving needs the direct crate (derive feature only, no new crates).
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 # Tokenizer for the semantic embedding engine (tokenizer.json).

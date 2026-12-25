@@ -2,6 +2,7 @@
 //! be shared and tested independently of the desktop shell. Modules are
 //! added incrementally as they move out of `src-tauri`.
 
+pub mod bins;
 pub mod events;
 pub mod face;
 pub mod face_batch;
@@ -15,6 +16,7 @@ pub mod media_resolver;
 pub mod metadata_lookup;
 pub mod model_download;
 pub mod photo;
+pub mod playlists;
 pub mod query;
 pub mod semantic;
 pub mod settings;
