@@ -52,7 +52,7 @@ use vha_core::state::VhaState;
 /// `tray_icon::Icon`), so the largest PNG entry is extracted from
 /// the container and handed to the fork's `icon_from_memory`
 /// decoder (see `window_icon` / `tray_icon`).
-const APP_ICON_BYTES: &[u8] = include_bytes!("../../../src-tauri/icons/icon.ico");
+const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
 
 /// Extract the largest PNG-compressed image entry from an `.ico`
 /// container. Entries whose image data is not PNG (BMP/DIB-based

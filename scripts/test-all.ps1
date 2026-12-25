@@ -11,11 +11,31 @@
 # libtorch at build time. Without $env:LIBTORCH the desktop tests are
 # skipped with a clear message instead of failing obscurely.
 #
-# Usage: pwsh scripts/test-all.ps1   (or run from any directory)
+# Suites this script deliberately does not run ( listed explicitly so a
+# green run never silently implies full coverage):
+#   - fork (third_party/dioxus-desktop): its headless tests launch real
+#     hidden windows with multi-second sleeps and need a display /
+#     WebView2; heavy and env-fragile, so run manually if wanted:
+#       cargo test --manifest-path third_party/dioxus-desktop/Cargo.toml
+#   - spike (tools/dioxus-spike): frozen reference frame, scheduled for
+#     deletion; never run here.
+#
+# Strict mode (-Strict, or $env:VHA_TEST_ALL_STRICT=1): any skipped or
+# not-covered suite fails the run (exit 1) instead of passing silently.
+# The default (no switch) is unchanged: skips are reported, and the exit
+# code reflects only the suites that ran.
+#
+# Usage: pwsh scripts/test-all.ps1 [-Strict]   (or run from any directory)
+
+param(
+    [switch]$Strict
+)
 
 $ErrorActionPreference = 'Stop'
+$strict = $Strict.IsPresent -or $env:VHA_TEST_ALL_STRICT -eq '1'
 $repo = Split-Path -Parent $PSScriptRoot
 $failed = @()
+$skipped = @()
 
 Push-Location $repo
 try {
@@ -26,19 +46,32 @@ try {
     Write-Host '==> desktop workspace (apps/vha-desktop)' -ForegroundColor Cyan
     if ([string]::IsNullOrWhiteSpace($env:LIBTORCH)) {
         Write-Host 'SKIP: LIBTORCH is not set. Set it to a libtorch distribution to run the desktop tests.' -ForegroundColor Yellow
+        $skipped += 'desktop workspace (LIBTORCH unset)'
     } else {
         # Dev runs load the libtorch DLLs from $LIBTORCH\lib (see README).
         $env:PATH = "$env:LIBTORCH\lib;$env:PATH"
         cargo test --manifest-path apps/vha-desktop/Cargo.toml
         if ($LASTEXITCODE -ne 0) { $failed += 'desktop workspace' }
     }
+
+    Write-Host '==> not covered by this script' -ForegroundColor Cyan
+    Write-Host 'NOT RUN: fork workspace (third_party/dioxus-desktop) - headless window-launching tests (display/WebView2 dependent); run manually: cargo test --manifest-path third_party/dioxus-desktop/Cargo.toml' -ForegroundColor Yellow
+    Write-Host 'NOT RUN: spike (tools/dioxus-spike) - frozen reference frame, scheduled for deletion; not run.' -ForegroundColor Yellow
+    $skipped += 'fork workspace (third_party/dioxus-desktop)'
+    $skipped += 'spike (tools/dioxus-spike)'
 } finally {
     Pop-Location
 }
 
+if ($strict -and $skipped.Count -gt 0) {
+    $failed += "not run (strict mode): $($skipped -join ', ')"
+}
 if ($failed.Count -gt 0) {
     Write-Host "FAILED: $($failed -join ', ')" -ForegroundColor Red
     exit 1
+}
+if ($skipped.Count -gt 0) {
+    Write-Host "Not run: $($skipped -join ', ')" -ForegroundColor Yellow
 }
 Write-Host 'All runnable tests passed.' -ForegroundColor Green
 exit 0

@@ -46,7 +46,8 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
 - All tests in one command: `pwsh scripts/test-all.ps1` runs the root
   workspace, then the desktop workspace, and aggregates the exit codes.
   When `LIBTORCH` is unset it skips the desktop run with a clear message
-  instead of failing obscurely.
+  instead of failing obscurely; `-Strict` (or `VHA_TEST_ALL_STRICT=1`)
+  makes any skipped/not-covered suite (desktop skip, fork, spike) fail.
 - Workspace merge re-checked 2026-12-18: still impossible. Adding
   `apps/vha-desktop` to the root workspace makes cargo resolution fail
   with `links` conflicts on **gtk-3** (rfd 0.18 → gtk-sys 0.19 vs
@@ -225,9 +226,10 @@ completion records), `tools/dioxus-spike/SPIKE_RESULTS.md`,
   `home.rs` (divergence risk).
 - Shells: Tauri `just_started` is still a handler body in the shell
   (`ipc.rs:116-166`); desktop `AssetAccess` is a no-op vs Tauri's real
-  grant (contract divergence); `scripts/test-all.ps1` exits 0 when the
-  desktop suite is skipped and never runs fork/spike tests; desktop
-  `main.rs` includes the Tauri `icon.ico` by relative path.
+  grant (contract divergence); `scripts/test-all.ps1` default run exits 0 when the
+  desktop suite is skipped (fork/spike listed as not covered; `-Strict`
+  fails on any skip); desktop icon now shared at
+  `apps/vha-desktop/assets/icon.ico`.
 - Legacy frame: `src/` is dual-use (Electron + Tauri spike hunks), IPC
   contract scattered 4 ways; face/extract function-name parity with core
   is exact (good reference); face-settings defaults exist 3×.
