@@ -316,10 +316,15 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   disk; clean `target/debug/incremental` and retry before reaching for
   `RUSTFLAGS=-C debuginfo=0` (which forces a full rebuild and can itself
   exhaust the disk).
-- Remaining unverified items: (2) first desktop-release run exercising
-  the relocated `apps/vha-desktop/packaging/fetch-*.sh` scripts (paths
-  verified, never executed); GUI journeys (`gate-regression/*.ps1`,
-  tray/close-veto, cancel→open AV residual) unrun on this branch.
+- Post-PR release verification (2026-12-26): relocated
+  `apps/vha-desktop/packaging/fetch-ffmpeg.sh` / `fetch-ort.sh` executed
+  for real (SHA-256 pinned downloads land in `packaging/sidecars/`,
+  names match `build-payload.ps1` exactly, fetched ffmpeg runs), then
+  `packaging/build-payload.ps1` completed end to end (`cargo build
+  --release` 21m45s; `dist/payload/` = exe 28.5MiB + ffmpeg/ffprobe +
+  ORT DLLs + libtorch DLLs, 623MiB total). Remaining unverified: GUI
+  journeys (`gate-regression/*.ps1`, tray/close-veto, cancel→open AV
+  residual) unrun on this branch.
 - Carried-minor dispositions (Task 33): `set_resource_dir_hint` deleted
   (zero callers; its once-set hint was never consumed); unconsumed
   desktop `with_context(opener)` provision dropped (no
