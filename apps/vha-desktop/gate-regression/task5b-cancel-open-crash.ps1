@@ -42,7 +42,7 @@ $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
 $BtnCancel   = JP @(0x53D6,0x308A,0x8FBC,0x307F,0x3092,0x30AD,0x30E3,0x30F3,0x30BB,0x30EB)
 $HubName     = 'dioxus test hub'
-$NeedleGrid1 = 'rendering 0..1 of 1'   # spike hub holds exactly 1 image
+$NeedleGrid1 = '0-1 / 1'   # spike hub holds exactly 1 image
 
 $AppDir   = Split-Path $PSScriptRoot -Parent
 $Exe      = Join-Path $AppDir 'target\debug\vha-desktop.exe'
@@ -284,7 +284,7 @@ try {
         try {
             $cancels = @(Find-ButtonsByName $root $BtnCancel)
             if ($cancels.Count -gt 0) { $cancelSightings++; break }
-            $g = Test-TextPresent $root 'rendering 0..2 of 2'
+            $g = Test-TextPresent $root '0-2 / 2'
             if ($g) { break }
         } catch {}
         Start-Sleep -Milliseconds 200
@@ -309,7 +309,7 @@ try {
         $gridDone = $null
         for ($i = 0; $i -lt 180 -and $null -eq $gridDone; $i++) {
             Start-Sleep -Milliseconds 500
-            try { $gridDone = Test-TextPresent $root 'rendering 0..2 of 2' } catch {}
+            try { $gridDone = Test-TextPresent $root '0-2 / 2' } catch {}
             $proc.Refresh()
             if ($proc.HasExited) { throw "process exited during no-cancel import, code=$($proc.ExitCode)" }
         }

@@ -66,9 +66,9 @@ $AddTagPlaceholder = JP @(0x30BF,0x30B0,0x3092,0x8FFD,0x52A0)
 $BtnColorReset = JP @(0x8272,0x3092,0x30EA,0x30BB,0x30C3,0x30C8)
 $BtnColorChar  = JP @(0x8272)
 $BtnPlayOpen  = JP @(0x518D,0x751F,0x20,0x2F,0x958B)
-$NeedleGrid1 = 'rendering 0..1 of 1'
-$NeedleGrid0 = 'rendering 0..0 of 0'
-$NeedleGrid2 = 'rendering 0..2 of 2'
+$NeedleGrid1 = '0-1 / 1'
+$NeedleGrid0 = '0-0 / 0'
+$NeedleGrid2 = '0-2 / 2'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $ExactInput  = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $ManualTag   = 'task11test'
@@ -619,7 +619,7 @@ function Get-TileTargets {
             if ($el.Current.ControlType.ProgrammaticName -ne 'ControlType.Text') { continue }
             $r = $el.Current.BoundingRectangle
             $c = Element-Center $el
-            if ($r.Width -ge 140 -and $r.Height -ge 18 -and $c.X -lt ($wr.Right - 420) -and $c.Y -gt ($wr.Top + 180) -and $el.Current.Name -notlike 'rendering*' -and $el.Current.Name -notlike 'status:*') { $out += $el }
+            if ($r.Width -ge 140 -and $r.Height -ge 18 -and $c.X -lt ($wr.Right - 420) -and $c.Y -gt ($wr.Top + 180) -and $el.Current.Name -notmatch '^\d+-\d+ / \d+' -and $el.Current.Name -notmatch '^(status|\u72B6\u614B):') { $out += $el }
         } catch {}
     }
     $titlesSorted = @($out | Sort-Object { $_.Current.BoundingRectangle.Y }, { $_.Current.BoundingRectangle.X })
@@ -914,7 +914,7 @@ try {
     $dlgCount = Open-HubViaDialog $proc $hub1
     $grid = Wait-Text (Get-Root) $NeedleGrid1 20
     $note += "openCopy1Dialogs=$dlgCount grid=[$grid]"
-    if ($null -eq $grid) { throw "grid 'rendering 0..1 of 1' not found after opening copy1" }
+    if ($null -eq $grid) { throw "grid '0-1 / 1' not found after opening copy1" }
     [void][Win32T11]::SetForegroundWindow($script:Hwnd)
     Start-Sleep -Milliseconds 1200
     Save-FullScreenshot (Shot 'task11-01-copy1-grid1.png')

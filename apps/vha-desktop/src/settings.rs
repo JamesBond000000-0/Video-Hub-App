@@ -1987,6 +1987,7 @@ pub fn SettingsView(
                 label { r#for: "settings-language", {t("settings.language")} " " }
                 select {
                     id: "settings-language",
+                    class: "field",
                     disabled: load_failed,
                     onchange: move |e: FormEvent| {
                         let code = e.value();
@@ -2004,7 +2005,7 @@ pub fn SettingsView(
                         option {
                             value: "{code}",
                             selected: current_language == code,
-                            "{code}"
+                            {t(&format!("settings.languageName.{code}"))}
                         }
                     }
                 }
@@ -2033,7 +2034,8 @@ pub fn SettingsView(
             div { class: "section",
                 {t("settings.screenshotSize")} " "
                 select {
-                    "aria-label": "screenshot size",
+                    "aria-label": t("settings.screenshotSize"),
+                    class: "field",
                     disabled: load_failed,
                     onchange: move |e: FormEvent| {
                         if let Ok(n) = e.value().parse::<u64>() {
@@ -2074,7 +2076,7 @@ pub fn SettingsView(
                 }
                 input {
                     r#type: "number",
-                    "aria-label": "ssConstant",
+                    "aria-label": t("settings.perVideo"),
                     min: "3",
                     max: "30",
                     value: "{wizard_now.ss_constant}",
@@ -2112,7 +2114,7 @@ pub fn SettingsView(
                 }
                 input {
                     r#type: "number",
-                    "aria-label": "ssVariable",
+                    "aria-label": t("settings.everyNMinutes"),
                     min: "1",
                     max: "20",
                     value: "{wizard_now.ss_variable}",
@@ -2133,7 +2135,6 @@ pub fn SettingsView(
             label { class: "toggle-row",
                 input {
                     r#type: "checkbox",
-                    "aria-label": "extract clips",
                     checked: wizard_now.extract_clips,
                     disabled: load_failed,
                     onclick: move |_| {
@@ -2151,7 +2152,7 @@ pub fn SettingsView(
             div { class: "section",
                 input {
                     r#type: "number",
-                    "aria-label": "clipSnippets",
+                    "aria-label": t("settings.snippetsTimes"),
                     min: "3",
                     max: "15",
                     value: "{wizard_now.clip_snippets}",
@@ -2170,7 +2171,7 @@ pub fn SettingsView(
                 " " {t("settings.snippetsTimes")} " "
                 input {
                     r#type: "number",
-                    "aria-label": "clipSnippetLength",
+                    "aria-label": t("wizard.snippetLengthSeconds"),
                     min: "1",
                     max: "5",
                     value: "{wizard_now.clip_snippet_length}",
@@ -2188,7 +2189,8 @@ pub fn SettingsView(
                 }
                 " " {t("settings.secondsSize")} " "
                 select {
-                    "aria-label": "clip height",
+                    "aria-label": t("wizard.clipSize"),
+                    class: "field",
                     disabled: load_failed || !wizard_now.extract_clips,
                     onchange: move |e: FormEvent| {
                         if let Ok(n) = e.value().parse::<u64>() {
@@ -2215,7 +2217,7 @@ pub fn SettingsView(
                 label { {t("settings.preferredPlayer")} " " }
                 input {
                     r#type: "text",
-                    "aria-label": "preferredVideoPlayer",
+                    "aria-label": t("settings.preferredPlayer"),
                     value: "{player_draft.read()}",
                     disabled: load_failed,
                     class: "field field--md",
@@ -2235,7 +2237,7 @@ pub fn SettingsView(
                 label { {t("settings.playerArgs")} " " }
                 input {
                     r#type: "text",
-                    "aria-label": "videoPlayerArgs",
+                    "aria-label": t("settings.playerArgs"),
                     value: "{args_draft.read()}",
                     disabled: load_failed,
                     class: "field field--md",
@@ -2256,7 +2258,7 @@ pub fn SettingsView(
             div { class: "section toolbar-row",
                 input {
                     r#type: "text",
-                    "aria-label": "addtionalExtensions",
+                    "aria-label": t("settings.additionalExtensions"),
                     placeholder: t("settings.extensionsPlaceholder"),
                     value: "{extensions_draft.read()}",
                     disabled: load_failed,
@@ -2380,7 +2382,7 @@ pub fn SettingsView(
                 div { class: "folder-row",
                     input {
                         r#type: "text",
-                        "aria-label": "special folder name",
+                        "aria-label": t("settings.specialFolders"),
                         placeholder: t("settings.specialFolderNamePlaceholder"),
                         value: "{special_name_draft.read()}",
                         disabled: load_failed,
@@ -2573,7 +2575,6 @@ pub fn SettingsView(
                     label { class: "toggle-row",
                         input {
                             r#type: "checkbox",
-                            "aria-label": "face enabled",
                             checked: face_enabled,
                             disabled: face_inputs_disabled,
                             onclick: {
@@ -2592,7 +2593,6 @@ pub fn SettingsView(
                     label { class: "toggle-row",
                         input {
                             r#type: "checkbox",
-                            "aria-label": "face autoScanNew",
                             checked: face_auto_scan,
                             disabled: face_inputs_disabled,
                             onclick: {
@@ -2611,7 +2611,8 @@ pub fn SettingsView(
                     div { class: "section",
                         label { {t("settings.faceModelPack")} " " }
                         select {
-                            "aria-label": "face model pack",
+                            "aria-label": t("settings.faceModelPack"),
+                            class: "field",
                             disabled: face_inputs_disabled,
                             onchange: move |e: FormEvent| {
                                 commit_face_edit(
@@ -2632,7 +2633,8 @@ pub fn SettingsView(
                     div { class: "section",
                         label { {t("settings.faceProvider")} " " }
                         select {
-                            "aria-label": "face provider",
+                            "aria-label": t("settings.faceProvider"),
+                            class: "field",
                             disabled: face_inputs_disabled,
                             onchange: move |e: FormEvent| {
                                 commit_face_edit(
@@ -2653,7 +2655,6 @@ pub fn SettingsView(
                     label { class: "toggle-row",
                         input {
                             r#type: "checkbox",
-                            "aria-label": "face attributesEnabled",
                             checked: face_attributes,
                             disabled: face_inputs_disabled,
                             onclick: {
@@ -2673,7 +2674,7 @@ pub fn SettingsView(
                         label { {t("settings.faceThreshold")} " " }
                         input {
                             r#type: "number",
-                            "aria-label": "face clusterThreshold",
+                            "aria-label": t("settings.faceThreshold"),
                             min: "0.1",
                             max: "0.9",
                             step: "0.05",
@@ -2694,7 +2695,6 @@ pub fn SettingsView(
                     label { class: "toggle-row",
                         input {
                             r#type: "checkbox",
-                            "aria-label": "showPersonsSidebar",
                             checked: show_persons_sidebar_now,
                             disabled: load_failed,
                             onclick: {
@@ -2884,7 +2884,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "transcription enabled",
                         checked: transcription_enabled_now,
                         disabled: load_failed,
                         onclick: {
@@ -2905,7 +2904,8 @@ pub fn SettingsView(
                 div { class: "section",
                     label { {t("settings.transcriptionLanguage")} " " }
                     select {
-                        "aria-label": "transcription language",
+                        "aria-label": t("settings.transcriptionLanguage"),
+                        class: "field",
                         disabled: load_failed,
                         onchange: {
                             let snap = snapshot.clone();
@@ -3014,7 +3014,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "semantic search enabled",
                         checked: semantic_enabled_now,
                         disabled: load_failed,
                         onclick: {
@@ -3122,7 +3121,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "photo enabled",
                         checked: photo_enabled_now,
                         disabled: !hub_present,
                         onclick: {
@@ -3154,7 +3152,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "manualTags",
                         checked: manual_tags_now,
                         disabled: load_failed,
                         onclick: {
@@ -3173,7 +3170,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "autoFileTags",
                         checked: auto_file_tags_now,
                         disabled: load_failed,
                         onclick: {
@@ -3192,7 +3188,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "autoFolderTags",
                         checked: auto_folder_tags_now,
                         disabled: load_failed,
                         onclick: {
@@ -3211,7 +3206,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "tagUnion",
                         checked: tag_union_now,
                         disabled: load_failed,
                         onclick: {
@@ -3230,7 +3224,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "tagIntersection",
                         checked: tag_intersection_now,
                         disabled: load_failed,
                         onclick: {
@@ -3249,7 +3242,6 @@ pub fn SettingsView(
                 label { class: "toggle-row",
                     input {
                         r#type: "checkbox",
-                        "aria-label": "tagExclusion",
                         checked: tag_exclusion_now,
                         disabled: load_failed,
                         onclick: {
@@ -3285,7 +3277,6 @@ pub fn SettingsView(
                             label { class: "toggle-row",
                                 input {
                                     r#type: "checkbox",
-                                    "aria-label": "{key}",
                                     checked: checked_now,
                                     disabled: load_failed,
                                     onclick: move |_| {
@@ -3311,7 +3302,6 @@ pub fn SettingsView(
             label { class: "toggle-row",
                 input {
                     r#type: "checkbox",
-                    "aria-label": "randomizeFoldersScreenshots",
                     checked: randomize_folders_screenshots_now,
                     disabled: load_failed,
                     onclick: {
@@ -3351,7 +3341,6 @@ pub fn SettingsView(
                             label { class: "toggle-row",
                                 input {
                                     r#type: "checkbox",
-                                    "aria-label": "{key}",
                                     checked: checked_now,
                                     disabled: load_failed,
                                     onclick: move |_| {
@@ -3498,7 +3487,6 @@ pub fn SettingsView(
                             label { class: "toggle-row",
                                 input {
                                     r#type: "checkbox",
-                                    "aria-label": "{key}",
                                     checked: checked_now,
                                     disabled: load_failed,
                                     onclick: move |_| {
@@ -3552,7 +3540,7 @@ pub fn SettingsView(
                         rsx! {
                             div { class: "toggle-row",
                                 button {
-                                    "aria-label": "shortcut {action_static}",
+                                    "aria-label": t_args("settings.shortcutChipAria", &[("action", &label), ("key", &key_text)]),
                                     disabled: load_failed,
                                     class: chip_class,
                                     onclick: move |_| chip_capture.set(Some(action_static)),
@@ -3565,7 +3553,7 @@ pub fn SettingsView(
                 }
                 div { class: "toggle-row",
                     button {
-                        "aria-label": "shortcut quit (w)",
+                        "aria-label": t_args("settings.shortcutChipAria", &[("action", &quit_label), ("key", "w")]),
                         disabled: true,
                         class: "chip",
                         "w"
@@ -3574,7 +3562,7 @@ pub fn SettingsView(
                 }
                 div { class: "toggle-row",
                     button {
-                        "aria-label": "shortcut quit (q)",
+                        "aria-label": t_args("settings.shortcutChipAria", &[("action", &quit_label), ("key", "q")]),
                         disabled: true,
                         class: "chip",
                         "q"

@@ -145,9 +145,12 @@ pub fn PhotoViewer(
             onclick: move |_| backdrop_close.set(None),
             div {
                 class: "photo-panel",
+                id: "photo-viewer-dialog",
+                role: "dialog",
+                "aria-modal": "true",
                 tabindex: "0",
                 autofocus: true,
-                "aria-label": "photo viewer",
+                "aria-label": t("photo.viewerAria"),
                 onclick: move |e: MouseEvent| e.stop_propagation(),
                 onkeydown: move |e: KeyboardEvent| {
                     match e.key() {
@@ -171,12 +174,12 @@ pub fn PhotoViewer(
                         _ => {}
                     }
                 },
+                crate::focus_trap::FocusTrap { selector: "#photo-viewer-dialog".to_string() }
                 div {
                     class: "photo-toolbar",
                     button {
                         class: "btn btn-ghost",
-                        "aria-label": "previous photo",
-                        onclick: {
+                       onclick: {
                             let mut open_prev = open;
                             let mut zoom_prev = zoomed;
                             let prev_position = position;
@@ -195,8 +198,7 @@ pub fn PhotoViewer(
                     }
                     button {
                         class: "btn btn-ghost",
-                        "aria-label": "next photo",
-                        onclick: {
+                       onclick: {
                             let mut open_next = open;
                             let mut zoom_next = zoomed;
                             let next_position = position;
@@ -219,8 +221,7 @@ pub fn PhotoViewer(
                     span { class: "photo-spacer" }
                     button {
                         class: "btn btn-ghost",
-                        "aria-label": "open in default app",
-                        disabled: open_external_disabled,
+                       disabled: open_external_disabled,
                         onclick: {
                             let hub_for_open = hub_object.clone();
                             let open_position = position;
@@ -246,8 +247,7 @@ pub fn PhotoViewer(
                     }
                     button {
                         class: "btn btn-ghost",
-                        "aria-label": "close photo viewer",
-                        onclick: move |e: MouseEvent| {
+                       onclick: move |e: MouseEvent| {
                             e.stop_propagation();
                             panel_close.set(None);
                         },

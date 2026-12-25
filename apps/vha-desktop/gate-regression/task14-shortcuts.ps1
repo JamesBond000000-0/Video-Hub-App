@@ -56,8 +56,8 @@ $BtnThumb    = JP @(0x30B5,0x30E0,0x30CD,0x30A4,0x30EB)
 $BtnFilm     = JP @(0x30D5,0x30A3,0x30EB,0x30E0,0x30B9,0x30C8,0x30EA,0x30C3,0x30D7)
 $BtnClips    = JP @(0x30AF,0x30EA,0x30C3,0x30D7)
 $TxtShortcutHeading = JP @(0x30AD,0x30FC,0x30DC,0x30FC,0x30C9,0x30B7,0x30E7,0x30FC,0x30C8,0x30AB,0x30C3,0x30C8)
-$NeedleGrid1 = 'rendering 0..1 of 1'
-$NeedleGrid0 = 'rendering 0..0 of 0'
+$NeedleGrid1 = '0-1 / 1'
+$NeedleGrid0 = '0-0 / 0'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $ExactInput  = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $QueryText   = 'zzzqqq'
@@ -847,7 +847,7 @@ try {
     $dlgCount = Open-HubViaDialog $proc $hub1
     $grid = Wait-Text (Get-Root) $NeedleGrid1 25
     $note += "openCopy1 dialogs=$dlgCount grid=[$grid] focused=$(Get-FocusedElementName)"
-    if ($null -eq $grid) { throw "grid 'rendering 0..1 of 1' not found after opening copy1" }
+    if ($null -eq $grid) { throw "grid '0-1 / 1' not found after opening copy1" }
     [void][Win32T14]::SetForegroundWindow($script:Hwnd)
     Start-Sleep -Milliseconds 1200
     Save-FullScreenshot (Shot 'task14-01-copy1-grid.png')

@@ -77,8 +77,8 @@ $BtnCancel     = JP @(0x30AD,0x30E3,0x30F3,0x30BB,0x30EB)                     # 
 $ConfirmKeep   = JP @(0x52D5,0x753B,0x30D5,0x30A1,0x30A4,0x30EB,0x306F,0x524A,0x9664,0x3055,0x308C,0x307E,0x305B,0x3093) # 動画ファイルは削除されません
 $OneItemCount  = "1$(JP @(0x672C))"                                           # 1本
 $TwoItemCount  = "2$(JP @(0x672C))"                                           # 2本
-$NeedleGridHub1 = 'rendering 0..2 of 2'
-$NeedleGridHub2 = 'rendering 0..1 of 1'
+$NeedleGridHub1 = '0-2 / 2'
+$NeedleGridHub2 = '0-1 / 1'
 
 $SpikeDir     = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $HubName      = 'dioxus task23 hub'
@@ -592,8 +592,8 @@ function Get-GridTotalNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') {
-                if ($n -match 'of (\d+)') { return [int]$Matches[1] }
+            if ($n -and $n -match '^\d+-\d+ / \d+') {
+                if ($n -match '/ (\d+)') { return [int]$Matches[1] }
             }
         } catch {}
     }
@@ -609,7 +609,7 @@ function Wait-GridTotal([int]$expected, [int]$seconds) {
 }
 function Get-RenderY {
     foreach ($el in (Get-AllElements (Get-Root))) {
-        try { if ("$($el.Current.Name)" -like 'rendering *') { return [int]$el.Current.BoundingRectangle.Y } } catch {}
+        try { if ("$($el.Current.Name)" -match '^\d+-\d+ / \d+') { return [int]$el.Current.BoundingRectangle.Y } } catch {}
     }
     return 0
 }

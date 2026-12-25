@@ -94,7 +94,7 @@ $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
-$NeedleGrid2 = 'rendering 0..2 of 2'
+$NeedleGrid2 = '0-2 / 2'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $KnownSettingsSha = '49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F'
 $SpikeDir    = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
@@ -681,8 +681,8 @@ function Get-GridTotalNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') {
-                if ($n -match 'of (\d+)') { return [int]$Matches[1] }
+            if ($n -and $n -match '^\d+-\d+ / \d+') {
+                if ($n -match '/ (\d+)') { return [int]$Matches[1] }
             }
         } catch {}
     }

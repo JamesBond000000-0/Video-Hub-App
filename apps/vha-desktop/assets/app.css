@@ -149,7 +149,11 @@ h3 { font-size: var(--fs-lg); }
   display: flex;
   align-items: center;
   gap: var(--sp-5);
-  padding-bottom: var(--sp-4);
+  /* Full-bleed bottom rule: the negative margin cancels the app padding
+     so the border reaches the window edges; the padding keeps content
+     aligned with the rest of the page. */
+  margin: 0 calc(-1 * var(--sp-5));
+  padding: 0 var(--sp-5) var(--sp-4);
   border-bottom: 1px solid var(--border);
 }
 
@@ -165,6 +169,28 @@ h3 { font-size: var(--fs-lg); }
   align-items: center;
   gap: var(--sp-5);
   row-gap: var(--sp-2);
+}
+
+/* A related cluster inside a toolbar row: tighter spacing than between
+   clusters, and a named group for assistive tech. */
+.toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+/* Empty filtered grid: message plus the clear-filters action. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-7) var(--sp-5);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  color: var(--text-muted);
+  text-align: center;
 }
 
 /* One padding rhythm and radius for every button in the app. */
@@ -446,16 +472,33 @@ h3 { font-size: var(--fs-lg); }
 
 /* Compact actions inside a tag pill (remove / color): the shared button
    primitives shrunk to the pill's height, keeping the tag's text color.
-   They are not standalone controls, so they opt out of the 28px minimum. */
+   The negative margins keep the visual pill unchanged while the hit box
+   reaches the 24px WCAG 2.5.8 minimum. */
 .chip-tag .btn {
   padding: 0 var(--sp-1);
-  min-height: 0;
+  min-width: 24px;
+  min-height: 24px;
+  margin: -6px -4px;
   border: 0;
   background: transparent;
   color: inherit;
   font-size: inherit;
   line-height: 1;
 }
+
+/* The tag name itself is the keyboard-reachable control; it must keep the
+   pill's look (the tag's data-driven colors stay on .chip-tag). */
+.chip-tag-main {
+  padding: 0;
+  min-height: 24px;
+  margin: -4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.chip-tag-main:focus-visible { outline: 2px solid var(--text); outline-offset: -1px; }
 
 /* --- Persons ----------------------------------------------------------- */
 
@@ -502,6 +545,10 @@ h3 { font-size: var(--fs-lg); }
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 .person-card.is-hidden { opacity: 0.6; }
+
+/* The card's action row holds the "filter gallery", hide, groups and
+   detected-faces buttons; nothing on the card needs the card itself to be a
+   button, so the thumbnail and the name stay content. */
 
 /* Face tile in the detected-faces viewer. The representative mark and the
    multi-select ring are both the accent at 2px, drawn inset over a 1px
@@ -593,6 +640,10 @@ main:has(.home-fill) { flex: 1 1 auto; }
 /* app.rs wraps the Home view in a plain `width:100%` div; it must flex too or
    the grid column has no bounded height to fill. */
 main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* When the chrome above the grid outgrows a short window, scroll inside
+   the Home column so the app-level status line stays below it instead
+   of overlapping the grid. */
+.home-fill { overflow-y: auto; }
 
 /* Person filter rail beside the grid: clamped width (16vw between the
    160px and 220px rails), scrolls on its own. The clamp stays literal
@@ -642,11 +693,13 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
 }
 
 /* Compact button inside a chip: shared .btn shrunk to the chip height.
-   Like .chip-tag .btn it is not a standalone control, so it opts out of
-   the 28px minimum. */
+   Like .chip-tag .btn, negative margins keep the chip look while the
+   hit box reaches 24px. */
 .filter-chip .btn {
   padding: 0 var(--sp-1);
-  min-height: 0;
+  min-width: 24px;
+  min-height: 24px;
+  margin: -6px -4px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -762,9 +815,30 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   padding: var(--sp-4);
   border-left: 1px solid var(--border);
 }
+/* Narrow-window cue beside the grid when the details pane collapses. */
+.details-narrow-cue {
+  display: none;
+  margin: 0 0 var(--sp-2);
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
 @media (max-width: 900px) {
   .details-pane { display: none; }
+  .details-narrow-cue { display: block; }
 }
+
+/* Details/Details2 row: the thumbnail is a real button that opens the item,
+   so the row wrapper can stay a named group without hiding the editor
+   inputs inside it. */
+.row-open {
+  display: block;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.row-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Full-view title line under the strip rows: single-line ellipsis. The
    block height and line height are virtualizer-budgeted and stay inline. */
@@ -998,17 +1072,33 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   font-weight: 600;
 }
 
-/* One item in the detail: thumbnail, text column, ↑ ↓ ✕. The whole row
-   is the launch target; the buttons stop propagation. */
+/* One item in the detail: thumbnail, text column, ↑ ↓ ✕. The row's
+   thumbnail+title area is one launch button (the keyboard path); the trailing
+   ↑ ↓ ✕ buttons stop propagation so one gesture never launches twice. */
 .playlist-item-row {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-sm);
-  cursor: pointer;
 }
 .playlist-item-row:hover { background: var(--surface-2); }
+
+/* Launch button filling the row's free space. It carries the row's own look
+   (no second button chrome) and only shows the shared focus ring. */
+.playlist-item-main {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 /* Missing media dims the row (the path no longer exists); the note beside it
    says why. The item stays removable. */
 .playlist-item-row.is-missing { opacity: 0.6; }

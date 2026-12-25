@@ -78,8 +78,8 @@ $FragPerVideo  = JP @(0x31,0x672C,0x3042,0x305F,0x308A)                         
 $FragEvery     = JP @(0x5206,0x3054,0x3068,0x306B,0x31,0x679A)                     # "one every <n> minutes" suffix
 $FragNoExtract = JP @(0x62BD,0x51FA,0x3057,0x306A,0x3044)                          # "do not extract"
 $FragSeconds   = JP @(0x79D2)                                                      # "seconds" unit
-$NeedleGrid1 = 'rendering 0..1 of 1'
-$NeedleGrid2 = 'rendering 0..2 of 2'
+$NeedleGrid1 = '0-1 / 1'
+$NeedleGrid2 = '0-2 / 2'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $KnownSettingsSha = '49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F'
 $ExactInput  = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
@@ -759,7 +759,7 @@ try {
     $dlgCount = Open-HubViaDialog $proc $hub1
     $grid = Wait-Text (Get-Root) $NeedleGrid1 20
     $note += "openCopy1Dialogs=$dlgCount grid=[$grid]"
-    if ($null -eq $grid) { throw "grid 'rendering 0..1 of 1' not found after opening copy1" }
+    if ($null -eq $grid) { throw "grid '0-1 / 1' not found after opening copy1" }
     [void][Win32T12]::SetForegroundWindow($script:Hwnd)
     Start-Sleep -Milliseconds 1200
     Log-Step 'open-copy1' 'PASS' "grid=[$grid] dialogs=$dlgCount"
