@@ -13,7 +13,7 @@ pub mod handlers;
 pub mod hub;
 pub mod image_ops;
 pub mod infra;
-pub(crate) mod json_util;
+pub mod json_util;
 pub mod media;
 pub mod media_resolver;
 pub mod metadata_lookup;

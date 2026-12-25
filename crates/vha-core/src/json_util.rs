@@ -58,13 +58,10 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Save `data` as pretty JSON at `path` atomically: write
 /// `<path>.tmp`, copy the previous file to `<path>.bak` (when it
-/// exists), then rename the temp file over the destination. This is
-/// the desktop `json_store` dance verbatim (pretty bytes, suffix-joined
-/// `.tmp`/`.bak`, temp cleanup on copy/rename failure); only the
-/// localized error text is injected via `format_error(label, error)`,
-/// keeping core i18n-free.
-/// shortcut: still duplicated by desktop `json_store::save_json_store`, kept only for `extended_properties` (Task 20 moved series/smart_bins/playlists/bins to this dance); consolidate when extended_properties moves to core or the desktop store is deleted.
-pub(crate) fn save_json_store_like<T: Serialize>(
+/// exists), then rename the temp file over the destination (temp
+/// cleanup on copy/rename failure). Only the localized error text is
+/// injected via `format_error(label, error)`, keeping core i18n-free.
+pub fn save_json_store_like<T: Serialize>(
     path: &Path,
     data: &T,
     label: &str,
@@ -113,5 +110,124 @@ mod tests {
         assert_eq!(number_field(&object, "a"), 2.5);
         assert_eq!(number_field(&object, "b"), 0.0);
         assert_eq!(number_field(&object, "missing"), 0.0);
+    }
+
+    fn save_store<T: Serialize>(path: &Path, data: &T) -> Result<(), String> {
+        save_json_store_like(path, data, "store.json", |label, error| {
+            format!("{label}: {error}")
+        })
+    }
+
+    #[test]
+    fn save_roundtrips_keeps_a_backup_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("vha-json-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        let first = json!({"version": 1, "value": "最初"});
+        save_store(&path, &first).unwrap();
+        assert!(!dir.join("store.json.tmp").exists());
+        assert!(!dir.join("store.json.bak").exists());
+        let second = json!({"version": 2, "value": "二回目"});
+        save_store(&path, &second).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), second);
+        let backup = fs::read_to_string(dir.join("store.json.bak")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&backup).unwrap(), first);
+        assert!(!dir.join("store.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_fails_and_cleans_temp_when_backup_target_is_blocked() {
+        let dir = std::env::temp_dir().join(format!(
+            "vha-json-store-{}-backup-blocked",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        let first = json!({"version": 1, "value": "最初"});
+        save_store(&path, &first).unwrap();
+        // A directory at the .bak path makes the backup copy fail.
+        fs::create_dir_all(dir.join("store.json.bak")).unwrap();
+
+        let second = json!({"version": 2, "value": "二回目"});
+        let error = save_store(&path, &second).unwrap_err();
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!dir.join("store.json.tmp").exists());
+        assert!(dir.join("store.json.bak").is_dir());
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), first);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_with_directory_destination_fails_without_temp_or_partial_write() {
+        let dir =
+            std::env::temp_dir().join(format!("vha-json-store-{}-dest-dir", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        fs::create_dir_all(&path).unwrap();
+
+        let data = json!({"version": 1, "value": "最初"});
+        let error = save_store(&path, &data).unwrap_err();
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!dir.join("store.json.tmp").exists());
+        assert!(path.is_dir());
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_fails_without_creating_destination_when_temp_target_is_blocked() {
+        let dir = std::env::temp_dir().join(format!(
+            "vha-json-store-{}-temp-blocked",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        // A directory at the .tmp path makes the temp write fail.
+        fs::create_dir_all(dir.join("store.json.tmp")).unwrap();
+
+        let data = json!({"version": 1, "value": "最初"});
+        let error = save_store(&path, &data).unwrap_err();
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Renaming over a read-only destination fails on Windows but succeeds
+    // on Unix, so the rename-failure branch is pinned on Windows only.
+    #[cfg(windows)]
+    #[test]
+    fn save_over_readonly_destination_fails_and_cleans_temp() {
+        let dir = std::env::temp_dir().join(format!(
+            "vha-json-store-{}-readonly-dest",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        let first = json!({"version": 1, "value": "最初"});
+        save_store(&path, &first).unwrap();
+
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&path, perms).unwrap();
+
+        let second = json!({"version": 2, "value": "二回目"});
+        let error = save_store(&path, &second).unwrap_err();
+        // Reset permissions before asserting so a failed assert cannot
+        // leak a read-only file that blocks later cleanup.
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(&path, perms);
+
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!dir.join("store.json.tmp").exists());
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), first);
+        let backup = fs::read_to_string(dir.join("store.json.bak")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&backup).unwrap(), first);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

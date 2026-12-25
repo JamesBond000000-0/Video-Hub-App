@@ -94,9 +94,20 @@ pub(crate) fn load(asset_dir: &Path) -> Result<ExtendedPropertiesFile, String> {
     })
 }
 
-/// Atomically save one hub's sidecar (shared JSON store).
+/// Atomically save one hub's sidecar (shared core JSON save dance;
+/// the localized error text is injected here).
 pub(crate) fn save(asset_dir: &Path, file: &ExtendedPropertiesFile) -> Result<(), String> {
-    crate::json_store::save_json_store(&extended_properties_path(asset_dir), file, FILE_NAME)
+    vha_core::json_util::save_json_store_like(
+        &extended_properties_path(asset_dir),
+        file,
+        FILE_NAME,
+        |label, error| {
+            t_args(
+                "jsonStore.saveFailed",
+                &[("label", label), ("error", error)],
+            )
+        },
+    )
 }
 
 impl ExtendedPropertiesFile {
