@@ -246,6 +246,9 @@ fn handle_dialog_event(event: CoreEvent, args: Vec<Value>, ctx: &DialogCtx) {
                 details: "The media file could not be found or opened.".to_string(),
             }));
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!("handle_dialog_event only receives ShowMsgDialog/FileNotFound from handle_event dispatch"),
     }
 }
 
@@ -299,6 +302,9 @@ fn handle_import_event(event: CoreEvent, args: Vec<Value>, ctx: &ImportCtx) {
             importing.set(false);
             status_note.set("hub already exists: please choose a different name".to_string());
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!("handle_import_event only receives ImportProgressUpdate/PleaseFixHubName from handle_event dispatch"),
     }
 }
 
@@ -700,6 +706,9 @@ fn handle_hub_event(
                 }
             }
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!("handle_hub_event only receives FinalObjectReturning/PleaseOpenWizard/DirectoryNowConnected/NewVideoMeta/OpenHubFileFromOs from handle_event dispatch"),
     }
 }
 
@@ -724,6 +733,11 @@ fn handle_settings_event(
                 settings.set(value);
             }
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!(
+            "handle_settings_event only receives SettingsReturning from handle_event dispatch"
+        ),
     }
 }
 
@@ -811,6 +825,11 @@ fn handle_face_event(
         CoreEvent::FaceGetModelStatus => {
             let _ = vha_core::handlers::face_model_status(state, sink);
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!(
+            "handle_face_event only receives its 8 face variants from handle_event dispatch"
+        ),
     }
 }
 
@@ -916,8 +935,7 @@ fn handle_media_event(
                     hub_object.set(Some(updated.clone()));
                     if ctx.hub_path.read().is_empty() {
                         record_hub_mutation(snapshot, &updated);
-                        ctx.status_note
-                            .set("delete: no hub path recorded; change not saved".to_string());
+                        status_note.set("delete: no hub path recorded; change not saved".to_string());
                     } else {
                         // Core emits one file-deleted per file, so a
                         // multi-file delete would save the whole hub
@@ -991,6 +1009,9 @@ fn handle_media_event(
                 screenshots_deleted.set(Some(count));
             }
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!("handle_media_event only receives RenameFileResponse/FileDeleted/ThumbnailReplaced/NumberOfScreenshotsDeleted from handle_event dispatch"),
     }
 }
 
@@ -1067,6 +1088,9 @@ fn handle_transcription_event(event: CoreEvent, args: Vec<Value>, ctx: &Transcri
                 &crate::home::TranscriptionEvent::Error { hash },
             ));
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!("handle_transcription_event only receives TranscriptionProgress/TranscriptionDone/TranscriptionError from handle_event dispatch"),
     }
 }
 
@@ -1135,8 +1159,15 @@ fn handle_semantic_event(event: CoreEvent, args: Vec<Value>, ctx: &SemanticCtx) 
                 &crate::home::SemanticEvent::Error { hash },
             ));
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!("handle_semantic_event only receives SemanticProgress/SemanticDone/SemanticError from handle_event dispatch"),
     }
 }
+
+/// Context for the explicit no-op scan arm (it writes no Signal).
+#[derive(Clone)]
+pub(crate) struct NoopCtx {}
 
 /// Explicit no-op scan bookkeeping arm: logged and dropped, exactly as before.
 fn handle_scan_noop_event(event: CoreEvent, args: Vec<Value>, ctx: &NoopCtx) {
@@ -1150,6 +1181,9 @@ fn handle_scan_noop_event(event: CoreEvent, args: Vec<Value>, ctx: &NoopCtx) {
                 event.channel_name()
             );
         }
+        // Dispatch invariant: the outer handle_event match routes only
+        // this handler's variants here, so this arm is unreachable.
+        _ => unreachable!("handle_scan_noop_event only receives StartedWatchingThisDir/AllFilesFoundInDir from handle_event dispatch"),
     }
 }
 
