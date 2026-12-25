@@ -752,9 +752,10 @@ pub fn transcript_matches(transcript: Option<&str>, tokens: &[String]) -> bool {
         .all(|token| text.contains(&token.to_lowercase()))
 }
 
-/// Folder token-set match including the Angular shortcut: when the
-/// first token starts with `/`, it is a case-sensitive prefix match
-/// against `partial_path` regardless of mode or remaining tokens.
+/// shortcut: folder token-set match including the Angular shortcut;
+/// when the first token starts with `/`, it is a case-sensitive prefix
+/// match against `partial_path` regardless of mode or remaining tokens;
+/// revisit when the filter syntax is unified.
 pub fn folder_token_matches(partial_path: &str, tokens: &[String], mode: TokenMode) -> bool {
     if let Some(first) = tokens.first() {
         if first.starts_with('/') {

@@ -1,5 +1,7 @@
 # Tauri migration
 
+> Archived line: saved at ref `archive/pre-evacuation-2026-12-25` / tag `archive-pre-evacuation-2026-12-25` @ `8d282a87`. For current build/test procedures, see `docs/HANDOVER.md`.
+
 This repository contains an **experimental Tauri 2 runtime alongside Electron**. Electron is still the supported runtime and `npm start` / `npm run electron` are unchanged.
 
 > **Migration status: existing hubs can be restored and saved, new hubs can be scanned and imported, photos can be imported, and face recognition (model downloads, scanning, clustering, persons editing) is ported. FFmpeg/FFprobe and ONNX Runtime are bundled as sidecars/resources (fetch them first, see below).** Continuous folder watching (per-source `watch` toggle), sleep prevention during long jobs, single-instance/.vha2 file associations, window-state persistence, and .vha2 drag-and-drop are implemented. Still missing: the remote-control server, dragging videos out to other apps, and macOS signing/notarization. Test Tauri with copies of important hubs until native cross-platform testing is complete.

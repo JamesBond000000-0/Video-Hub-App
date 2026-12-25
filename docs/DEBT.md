@@ -20,3 +20,4 @@ ponytail-debt スキルで再収集できる。
 | `crates/vha-core/src/state.rs:83` (`VhaState::new`) | crate が repo レイアウト相対の `../../../i18n/en.json` を `include_str!` で埋め込む（Task 28 で注入を検討したが両 shell + テストの `VhaState::new()` 構築箇所約10件への影響で低コストでないと判断し見送り） | localization が shell/resource 側へ移る時 |
 | `apps/vha-desktop/src/metadata_lookup.rs:321` | TVDB のエピソード一覧は最初の50ページのみ取得する | 50ページ超のシリーズが出てきたら |
 | `apps/vha-desktop/src/single_instance.rs:345` | 2つの起動が同時に古いソケットを奪い合うと両方 bind して両方起動しうる（unlink と bind が原子的でない） | その事象が問題になったら OS レベルのロックを追加する |
+| `apps/vha-desktop/src/window_state.rs:157` (`save`) | tmp+rename のアトミック保存をローカルに再実装しており、共有の保存パス（core/json_store）と重複する | 共有保存側に必要なオプション（pretty/backup variants）が付いたら |

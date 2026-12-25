@@ -154,6 +154,7 @@ pub(crate) fn load_saved() -> Option<WindowStateData> {
 /// temp file in the same directory, then rename over the target.
 /// Parent directories are created as needed (first run may not have
 /// a settings directory yet).
+/// shortcut: this local tmp+rename dance duplicates the shared save path; revisit when the shared save (core/json_store) gains the needed options (pretty/backup variants).
 pub(crate) fn save(path: &Path, data: &WindowStateData) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     if !parent.as_os_str().is_empty() {
