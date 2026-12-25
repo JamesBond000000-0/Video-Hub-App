@@ -11,7 +11,8 @@ use crate::series::{
 };
 
 use super::persist::{apply_panel_change, persist_panel_file};
-use super::{GridItem, clamped_menu_origin};
+use super::popover_shell::{PopoverShell, PopoverToggleButton};
+use super::GridItem;
 
 /// Persist one series mutation: mirror it into the in-memory Signal
 /// first, then save `series.json` unless the startup load failed (a
@@ -163,66 +164,42 @@ pub(super) fn SeriesPanel(
         String::new()
     };
 
+    let mut close_panel = panel_open;
+    let mut close_detail = open_series;
+    let close_popover = EventHandler::new(move |_: ()| {
+        close_panel.set(false);
+        close_detail.set(None);
+    });
+    let mut toggle_close_panel = panel_open;
+    let mut toggle_close_detail = open_series;
+    let on_close_toggle = EventHandler::new(move |_: ()| {
+        toggle_close_panel.set(false);
+        toggle_close_detail.set(None);
+    });
+    let title_now = t("home.series.title");
     rsx! {
-        button {
-            class: "btn",
-            "aria-label": t("home.series.title"),
-            onclick: move |e: MouseEvent| {
-                if *panel_open.read() {
-                    panel_open.set(false);
-                    open_series.set(None);
-                    return;
-                }
-                let point = (e.client_coordinates().x, e.client_coordinates().y);
-                // Keyboard activation reports (0, 0): fall back to the
-                // focused button's origin so the panel opens under it.
-                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
-                    None
-                } else {
-                    Some(point)
-                };
-                spawn(async move {
-                    let (x, y) = clamped_menu_origin(pointer).await;
-                    anchor.set((x, y + 24.0));
-                    panel_open.set(true);
-                });
-            },
-            {t("home.series.title")}
+        PopoverToggleButton {
+            label: t("home.series.title"),
+            aria_label: t("home.series.title"),
+            anchor,
+            panel_open,
+            on_close_toggle: Some(on_close_toggle),
         }
         if open_now {
             {
                 let file = series.read().clone();
                 let (anchor_x, anchor_y) = *anchor.read();
-                let mut backdrop_close = panel_open;
-                let mut backdrop_detail = open_series;
-                let mut esc_close = panel_open;
-                let mut esc_detail = open_series;
                 // Detail only while the open id still names a series: a
                 // deleted or hand-edited file falls back to the tree.
                 let detail_id = open_id_now
                     .clone()
                     .filter(|id| file.series.iter().any(|entry| &entry.id == id));
                 rsx! {
-                    div {
-                        style: "position: fixed; inset: 0; z-index: 40;",
-                        onclick: move |_| {
-                            backdrop_close.set(false);
-                            backdrop_detail.set(None);
-                        },
-                    }
-                    div {
-                        class: "playlist-panel popover",
-                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50;",
-                        tabindex: "0",
-                        autofocus: true,
-                        onclick: move |e: MouseEvent| e.stop_propagation(),
-                        onkeydown: move |e: KeyboardEvent| {
-                            if e.key() == Key::Escape {
-                                e.stop_propagation();
-                                esc_close.set(false);
-                                esc_detail.set(None);
-                            }
-                        },
+                    PopoverShell {
+                        open: open_now,
+                        anchor_x,
+                        anchor_y,
+                        on_close: close_popover,
                         if let Some(id) = detail_id {
                             SeriesDetail {
                                 key: "{id}",
@@ -235,7 +212,7 @@ pub(super) fn SeriesPanel(
                                 on_open,
                             }
                         } else {
-                            div { class: "playlist-header", {t("home.series.title")} }
+                            div { class: "playlist-header", "{title_now}" }
                             if file.series.is_empty() {
                                 p { class: "playlist-empty", {t("home.series.empty")} }
                             }

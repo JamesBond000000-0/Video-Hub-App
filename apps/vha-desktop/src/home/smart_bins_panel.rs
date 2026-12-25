@@ -9,8 +9,8 @@ use crate::smart_bins::{
     unique_name as bin_unique_name,
 };
 
-use super::clamped_menu_origin;
 use super::persist::{apply_panel_change, persist_panel_file};
+use super::popover_shell::{PopoverShell, PopoverToggleButton};
 
 /// Persist one smart-bins mutation: mirror it into the in-memory Signal
 /// first, then save `smart_bins.json` unless the startup load failed (a
@@ -140,59 +140,30 @@ pub(super) fn SmartBinsPanel(
         String::new()
     };
 
+    let close_panel = EventHandler::new(move |_: ()| panel_open.set(false));
+    let title_now = t("home.smartBins.title");
     rsx! {
-        button {
-            class: "btn",
-            "aria-label": t("home.smartBins.title"),
-            onclick: move |e: MouseEvent| {
-                if *panel_open.read() {
-                    panel_open.set(false);
-                    return;
-                }
-                let point = (e.client_coordinates().x, e.client_coordinates().y);
-                // Keyboard activation reports (0, 0): fall back to the
-                // focused button's origin so the panel opens under it.
-                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
-                    None
-                } else {
-                    Some(point)
-                };
-                spawn(async move {
-                    let (x, y) = clamped_menu_origin(pointer).await;
-                    anchor.set((x, y + 24.0));
-                    panel_open.set(true);
-                });
-            },
-            {t("home.smartBins.title")}
+        PopoverToggleButton {
+            label: t("home.smartBins.title"),
+            aria_label: t("home.smartBins.title"),
+            anchor,
+            panel_open,
         }
         if open_now {
             {
                 let file = smart_bins.read().clone();
                 let order = sorted_bin_indices(&file.bins);
                 let (anchor_x, anchor_y) = *anchor.read();
-                let mut backdrop_close = panel_open;
-                let mut esc_close = panel_open;
                 let mut save_bins = smart_bins;
                 let mut save_note = error_note;
                 let save_filter = current_filter;
                 rsx! {
-                    div {
-                        style: "position: fixed; inset: 0; z-index: 40;",
-                        onclick: move |_| backdrop_close.set(false),
-                    }
-                    div {
-                        class: "playlist-panel popover",
-                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50;",
-                        tabindex: "0",
-                        autofocus: true,
-                        onclick: move |e: MouseEvent| e.stop_propagation(),
-                        onkeydown: move |e: KeyboardEvent| {
-                            if e.key() == Key::Escape {
-                                e.stop_propagation();
-                                esc_close.set(false);
-                            }
-                        },
-                        div { class: "playlist-header", {t("home.smartBins.title")} }
+                    PopoverShell {
+                        open: open_now,
+                        anchor_x,
+                        anchor_y,
+                        on_close: close_panel,
+                        div { class: "playlist-header", "{title_now}" }
                         if file.bins.is_empty() {
                             p { class: "playlist-empty", {t("home.smartBins.empty")} }
                         }

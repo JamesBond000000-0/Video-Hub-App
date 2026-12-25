@@ -6,10 +6,9 @@ use crate::i18n::{t, t_args};
 use crate::protocol::media_url;
 use crate::query::{DupMode, duplicate_groups};
 
+use super::popover_shell::{PopoverShell, PopoverToggleButton};
 use super::smart_bins_panel::keeper_for_group;
-use super::{
-    GridItem, MetaMutation, clamped_menu_origin, file_row_duration_label, file_row_size_label,
-};
+use super::{GridItem, MetaMutation, file_row_duration_label, file_row_size_label};
 
 /// Hub-index projection of one duplicate group: `duplicate_groups`
 /// indexes the mapped slice, while merge/delete/keeper targets are
@@ -74,53 +73,31 @@ pub(super) fn DuplicatesPanel(
         Vec::new()
     };
 
+    let close_panel = EventHandler::new(move |_: ()| panel_open.set(false));
+    let title_now = t("home.duplicates.title");
     rsx! {
-        button {
-            class: "btn",
-            "aria-label": t("home.duplicates.title"),
-            style: if open_now { "font-weight: bold;" } else { "font-weight: normal;" },
-            onclick: move |e: MouseEvent| {
-                if *panel_open.read() {
-                    panel_open.set(false);
-                    return;
-                }
-                let point = (e.client_coordinates().x, e.client_coordinates().y);
-                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
-                    None
-                } else {
-                    Some(point)
-                };
-                spawn(async move {
-                    let (x, y) = clamped_menu_origin(pointer).await;
-                    anchor.set((x, y + 24.0));
-                    panel_open.set(true);
-                });
+        PopoverToggleButton {
+            label: t("home.duplicates.title"),
+            aria_label: t("home.duplicates.title"),
+            anchor,
+            panel_open,
+            button_style: if open_now {
+                "font-weight: bold;"
+            } else {
+                "font-weight: normal;"
             },
-            {t("home.duplicates.title")}
         }
         if open_now {
             {
                 let (anchor_x, anchor_y) = *anchor.read();
-                let mut backdrop_close = panel_open;
-                let mut esc_close = panel_open;
                 rsx! {
-                    div {
-                        style: "position: fixed; inset: 0; z-index: 40;",
-                        onclick: move |_| backdrop_close.set(false),
-                    }
-                    div {
-                        class: "playlist-panel popover",
-                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50; min-width: 360px; max-width: 440px;",
-                        tabindex: "0",
-                        autofocus: true,
-                        onclick: move |e: MouseEvent| e.stop_propagation(),
-                        onkeydown: move |e: KeyboardEvent| {
-                            if e.key() == Key::Escape {
-                                e.stop_propagation();
-                                esc_close.set(false);
-                            }
-                        },
-                        div { class: "playlist-header", {t("home.duplicates.title")} }
+                    PopoverShell {
+                        open: open_now,
+                        anchor_x,
+                        anchor_y,
+                        on_close: close_panel,
+                        extra_style: " min-width: 360px; max-width: 440px;",
+                        div { class: "playlist-header", "{title_now}" }
                         div { style: "display: flex; gap: 12px; align-items: center; margin: 4px 8px 8px;",
                             for (mode_value, mode_label) in [
                                 (DupMode::Length, t("home.duplicates.modeLength")),

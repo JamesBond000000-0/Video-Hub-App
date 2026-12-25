@@ -67,6 +67,7 @@ mod grid;
 mod lookup_panel;
 mod meta_editor;
 mod persist;
+mod popover_shell;
 mod playlists_panel;
 mod semantic_ui;
 mod series_panel;
