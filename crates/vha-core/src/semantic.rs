@@ -27,6 +27,7 @@ use tokenizers::Tokenizer;
 
 use crate::EventSink;
 use crate::face_infer::OrtSessionFactory;
+use crate::json_util::string_field;
 use crate::state::VhaState;
 use crate::transcript::safe_hash;
 
@@ -76,14 +77,6 @@ impl SemanticEntry {
       created_at: object.get("createdAt").and_then(Value::as_u64).unwrap_or(0),
     })
   }
-}
-
-fn string_field(object: &Map<String, Value>, key: &str) -> String {
-  object
-    .get(key)
-    .and_then(Value::as_str)
-    .unwrap_or_default()
-    .to_string()
 }
 
 /// Directory holding the semantic sidecars for `asset_dir`.

@@ -9,6 +9,7 @@ pub mod face_cluster;
 pub mod face_infer;
 pub mod handlers;
 pub mod hub;
+pub(crate) mod json_util;
 pub mod media;
 pub mod media_resolver;
 pub mod model_download;

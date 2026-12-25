@@ -15,6 +15,8 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
+use crate::json_util::{number_field, string_field};
+
 /// One word with its time span in seconds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Word {
@@ -140,18 +142,6 @@ impl Word {
       end: number_field(object, "end"),
     }
   }
-}
-
-fn string_field(object: &Map<String, Value>, key: &str) -> String {
-  object
-    .get(key)
-    .and_then(Value::as_str)
-    .unwrap_or_default()
-    .to_string()
-}
-
-fn number_field(object: &Map<String, Value>, key: &str) -> f64 {
-  object.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
 
 /// Array entries as JSON objects, or an error naming the field.
