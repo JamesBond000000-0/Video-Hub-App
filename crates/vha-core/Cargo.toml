@@ -15,10 +15,14 @@ transcribe = ["dep:cohere-transcribe-rs"]
 atomicwrites = "0.4"
 cohere-transcribe-rs = { version = "2.0.1", optional = true }
 dirs = "6.0"
+# Query predicates/sort (query.rs): fuzzy ranking (same version line
+# the desktop shell already uses) and the regex search compile.
+fuzzy-matcher = "0.3"
 image = "0.25"
 md5 = "0.8"
 notify = "8"
 notify-debouncer-mini = "0.7"
+regex = "1"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "ndarray", "load-dynamic"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 serde_json = "1.0"

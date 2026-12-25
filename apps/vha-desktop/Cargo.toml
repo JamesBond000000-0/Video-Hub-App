@@ -5,9 +5,11 @@ edition = "2021"
 
 [dependencies]
 dioxus = { version = "0.7.10", features = ["desktop"] }
-fuzzy-matcher = "0.3"
 image = "0.25"
 regex = "1"
+# `fuzzy-matcher` moved to vha-core with the query module (Task 14);
+# `regex` stays here for metadata_lookup and the query shim's
+# `regex::Regex` return type (compilation itself lives in core).
 # Metadata lookup (metadata_lookup.rs) calls the metadata APIs
 # directly. Already in this lockfile through vha-core (same version
 # line), so declaring it here adds no new crate; `json`/`query` cover

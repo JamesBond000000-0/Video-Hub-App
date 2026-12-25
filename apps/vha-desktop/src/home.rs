@@ -900,27 +900,10 @@ fn file_notes_token_matches(
     token_set_substring_matches(haystack, tokens, mode)
 }
 
-/// Compile one regex search pattern once (case-insensitive, per
-/// Angular `regexSearchPipe`); empty pattern ⇒ `None` (pass-all,
-/// no error). The pipeline compiles at most once per render cycle
-/// from the pattern and matches with the compiled form — never
-/// per item (Task 1 carry-forward).
-fn compile_regex_pattern(pattern: &str) -> Option<regex::Regex> {
-    if pattern.is_empty() {
-        None
-    } else {
-        regex::RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-            .ok()
-    }
-}
-
-/// Whether a regex pattern is invalid (non-empty and fails to
-/// compile) — the pass-all + error-note condition.
-fn regex_pattern_is_invalid(pattern: &str) -> bool {
-    !pattern.is_empty() && compile_regex_pattern(pattern).is_none()
-}
+/// Regex compilation lives in core (`vha_core::query`, moved in
+/// Task 14) so the production path IS the unit-tested predicate
+/// path; the desktop `query` module delegates both fns.
+use crate::query::{compile_regex_pattern, regex_pattern_is_invalid};
 
 /// --- Query pipeline (Phase 3 Slice 7, extracted Task 5) ---
 /// Order: the pre-existing search/person/tag stage first (the main
