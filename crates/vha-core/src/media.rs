@@ -143,7 +143,7 @@ fn run_process(
     timeout,
     capture_stdout,
     false,
-    Some((&ctx.state, generation)),
+    Some((&ctx.infra, generation)),
   )
   .map_err(|error| error.to_string())?;
   Ok(ProcessResult {

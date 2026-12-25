@@ -245,3 +245,17 @@ completion records), `tools/dioxus-spike/SPIKE_RESULTS.md`,
 - Not done: no code fixes beyond AGENTS/HANDOVER text and one
   `shortcut:` comment alignment (`model_download.rs`, matching DEBT.md).
   No tests were run during this audit.
+
+## Full refactor execution (2026-12-25, branch `full-refactor-2026-12-25`)
+
+- Tasks 1–27 implemented + reviewed per `docs/superpowers/plans/2026-12-25-full-refactor-and-evacuation.md`
+  (SDD briefs/reports under `.superpowers/sdd/2026-12-25-full-refactor-and-evacuation/`).
+  Core baseline `cargo test -p vha-core`: 340 passed / 0 failed / 5 ignored
+  (measured at Task 28 start; the 5 ignored are the model-download/ASR probes
+  listed above). Desktop suite remains LIBTORCH-unverifiable in this env.
+- Task 28 (state watcher/child-process separation): new `crates/vha-core/src/infra.rs`
+  owns the child registry, per-source folder watchers, and the background-work
+  generation; `VhaState` keeps domain state and delegates, `JobCtx` carries the
+  shared `Arc<Infra>`, `tools::run_tool`'s job seam takes `&Infra`. i18n
+  `include_str!` left in place (`shortcut:` + DEBT row) — injection touches
+  ~10 construction sites across both shells and tests, not low-cost.

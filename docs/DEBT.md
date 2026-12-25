@@ -17,3 +17,4 @@ ponytail-debt スキルで再収集できる。
 | `crates/vha-core/src/face_infer.rs:265` | 到達不能な5バリアント（Cancelled/ChildStateUnavailable/Register/StdoutJoin/StdoutRead）を "ffmpeg wait failed" 1メッセージに集約 | job結合またはstdout捕捉の呼び出しが追加されたら |
 | `apps/vha-desktop/src/persons_vm.rs` | VM変換の一部（BatchMode::label/help、batch_note、scan notes）がグローバル i18n カタログ（t/t_args）を読み、厳密には純粋でない | VM層を core へ移す時、または i18n を注入可能にする時 |
 | `crates/vha-core/src/json_util.rs:64` | 保存ダンス（pretty JSON・`<path>.tmp`→`.bak`→rename、失敗時 tmp 掃除）が desktop `json_store::save_json_store`（`apps/vha-desktop/src/json_store.rs:31`）と重複する。Task 20 で series/smart_bins を core 側ダンスに寄せたが、desktop 版は `extended_properties` の最後の利用者のため残存する | extended_properties が core 側ダンスへ寄せられる時（またはどちらか一方のダンスを変更する時） |
+| `crates/vha-core/src/state.rs` (`VhaState::new`) | crate が repo レイアウト相対の `../../../i18n/en.json` を `include_str!` で埋め込む（Task 28 で注入を検討したが両 shell + テストの `VhaState::new()` 構築箇所約10件への影響で低コストでないと判断し見送り） | localization が shell/resource 側へ移る時 |

@@ -230,6 +230,7 @@ fn watch_change_callback(
   let ctx = JobCtx {
     state: state.clone(),
     sink: sink.clone(),
+    infra: state.infra(),
   };
   let state = state.clone();
   Arc::new(move |source_index| {
@@ -340,6 +341,7 @@ fn open_hub(
       JobCtx {
         state: state.clone(),
         sink: sink.clone(),
+        infra: state.infra(),
       },
       generation,
       Some(scan_sources),
@@ -556,6 +558,7 @@ pub fn start_import(
     JobCtx {
       state: state.clone(),
       sink: sink.clone(),
+      infra: state.infra(),
     },
     generation,
     None,
@@ -620,6 +623,7 @@ pub fn start_watching_folder(
         JobCtx {
           state: state.clone(),
           sink: sink.clone(),
+          infra: state.infra(),
         },
         generation,
         Some(vec![source_index]),
@@ -675,6 +679,7 @@ pub fn add_missing_thumbnails(
         JobCtx {
           state: state.clone(),
           sink: sink.clone(),
+          infra: state.infra(),
         },
         generation,
         images,

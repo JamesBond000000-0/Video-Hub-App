@@ -12,6 +12,7 @@ pub mod face_infer;
 pub mod handlers;
 pub mod hub;
 pub mod image_ops;
+pub mod infra;
 pub(crate) mod json_util;
 pub mod media;
 pub mod media_resolver;
@@ -75,9 +76,13 @@ pub trait Opener: Send + Sync {
 /// The shell-provided context handed to background jobs: the shared
 /// application state plus the event sink progress is reported
 /// through. Cloned into job threads as the Tauri `AppHandle` was
-/// before the media pipeline moved into core.
+/// before the media pipeline moved into core. `infra` is the same
+/// `Arc<Infra>` the state's accessors delegate to (`state.infra()`),
+/// so the child registry and watchers are shared 1:1 between the
+/// shell-facing handlers and every job that registers children.
 #[derive(Clone)]
 pub struct JobCtx {
   pub state: std::sync::Arc<state::VhaState>,
   pub sink: std::sync::Arc<dyn EventSink>,
+  pub infra: std::sync::Arc<infra::Infra>,
 }

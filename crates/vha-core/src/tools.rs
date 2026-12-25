@@ -4,9 +4,9 @@
 //! bundled sidecar next to the app executable (or `../Resources` inside
 //! a macOS app bundle), then the bare tool name for `PATH` lookup.
 //! One timeout-bounded runner serves every call site; job-bound runs
-//! additionally register the child with [`crate::state::VhaState`] so a
-//! hub switch / cancel kills it, exactly as the media pipeline always
-//! did.
+//! additionally register the child with the [`crate::infra::Infra`]
+//! registry so a hub switch / cancel kills it, exactly as the media
+//! pipeline always did.
 
 use std::{
   ffi::OsString,
@@ -21,7 +21,7 @@ use std::{
 
 use wait_timeout::ChildExt;
 
-use crate::state::VhaState;
+use crate::infra::Infra;
 
 /// The bundled sidecar file name for `name` (`ffmpeg.exe` on Windows,
 /// plain `ffmpeg` elsewhere).
@@ -173,9 +173,9 @@ fn spawn_stderr_reader(
 /// Run `executable` with `args`, giving up after `timeout`.
 ///
 /// stdin and (unless captured) stdout/stderr go to null. When `job` is
-/// `Some((state, generation))` the run is tied to a background job: a
+/// `Some((infra, generation))` the run is tied to a background job: a
 /// stale generation fails before spawn and mid-run, and the child is
-/// registered with the state (so `begin_background_work` /
+/// registered with the infra registry (so `begin_background_work` /
 /// `cancel_background_work` kill it) for the duration of the run.
 pub fn run_tool(
   executable: &Path,
@@ -183,13 +183,13 @@ pub fn run_tool(
   timeout: Duration,
   capture_stdout: bool,
   capture_stderr_tail: bool,
-  job: Option<(&VhaState, u64)>,
+  job: Option<(&Infra, u64)>,
 ) -> Result<ToolOutput, ToolError> {
-  let is_current = |state: &VhaState, generation: u64| {
-    state.background_work_is_current(generation)
+  let is_current = |infra: &Infra, generation: u64| {
+    infra.background_work_is_current(generation)
   };
-  if let Some((state, generation)) = job {
-    if !is_current(state, generation) {
+  if let Some((infra, generation)) = job {
+    if !is_current(infra, generation) {
       return Err(ToolError::Cancelled);
     }
   }
@@ -229,12 +229,12 @@ pub fn run_tool(
 
   let child = Arc::new(Mutex::new(spawned));
   let child_id = match job {
-    Some((state, generation)) => {
-      if !is_current(state, generation) {
+    Some((infra, generation)) => {
+      if !is_current(infra, generation) {
         kill_and_wait(&child);
         return Err(ToolError::Cancelled);
       }
-      match state.register_child(child.clone()) {
+      match infra.register_child(child.clone()) {
         Ok(child_id) => Some(child_id),
         Err(message) => {
           kill_and_wait(&child);
@@ -248,8 +248,8 @@ pub fn run_tool(
   let outcome = (|| -> Result<ToolOutput, ToolError> {
     let started = Instant::now();
     let result = loop {
-      if let Some((state, generation)) = job {
-        if !is_current(state, generation) {
+      if let Some((infra, generation)) = job {
+        if !is_current(infra, generation) {
           kill_and_wait(&child);
           break Err(ToolError::Cancelled);
         }
@@ -309,8 +309,8 @@ pub fn run_tool(
     })
   })();
 
-  if let (Some((state, _)), Some(child_id)) = (job, child_id) {
-    state.unregister_child(child_id);
+  if let (Some((infra, _)), Some(child_id)) = (job, child_id) {
+    infra.unregister_child(child_id);
   }
   outcome
 }
@@ -318,16 +318,6 @@ pub fn run_tool(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::sync::Arc;
-
-  use crate::EventSink;
-
-  #[derive(Default)]
-  struct NoopSink;
-
-  impl EventSink for NoopSink {
-    fn emit(&self, _channel: &str, _args: Vec<serde_json::Value>) {}
-  }
 
   fn temp_dir(label: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -439,16 +429,15 @@ mod tests {
 
   #[test]
   fn stale_generation_cancels_before_spawn() {
-    let state = Arc::new(VhaState::new().expect("state"));
-    let _sink: Arc<dyn EventSink> = Arc::new(NoopSink);
-    let stale = state.background_generation() + 999;
+    let infra = crate::infra::Infra::new();
+    let stale = infra.background_generation() + 999;
     let error = run_tool(
       Path::new("ffmpeg"),
       Vec::new(),
       Duration::from_secs(5),
       false,
       false,
-      Some((&state, stale)),
+      Some((&infra, stale)),
     )
     .err()
     .expect("a stale generation must cancel");
