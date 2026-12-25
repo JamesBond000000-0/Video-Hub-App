@@ -920,6 +920,348 @@ fn regex_pattern_is_invalid(pattern: &str) -> bool {
     !pattern.is_empty() && compile_regex_pattern(pattern).is_none()
 }
 
+/// --- Query pipeline (Phase 3 Slice 7, extracted Task 5) ---
+/// Order: the pre-existing search/person/tag stage first (the main
+/// search ALWAYS uses the slice-3 fields — ruling (a) reverted
+/// Task 2's magic semantics switch), then in Angular
+/// `home.component.html` order: playlistOnly → favoritesOnly →
+/// hideOffline → folder/file token sets → notes tokens → magic
+/// (its own stage + string) → regex → fuzzy → startsWith →
+/// duplicates (Length→Size→Hash) → ranges → sort. Token sets apply
+/// as-is like the tag sets (empty = pass; the settings toggle-off
+/// gesture clears a set — no double-gating here). The
+/// magic/regex/fuzzy/startsWith strings are toggle-gated (spec
+/// Goal 6; Angular clears magic/fuzzy/startsWith strings on
+/// toggle-off). This is the verbatim render body, parametrized by
+/// [`QueryPipelineInput`] so each stage is unit-testable without a
+/// component; `query.rs` predicates/sort stay where they are.
+pub(crate) struct QueryPipelineInput<'a> {
+    pub items: &'a [GridItem],
+    pub query: &'a str,
+    pub person_filter: &'a str,
+    pub persons: &'a [PersonVm],
+    pub manual_tags_on: bool,
+    pub auto_file_on: bool,
+    pub auto_folder_on: bool,
+    pub tag_colors: &'a Value,
+    pub tag_union: &'a [String],
+    pub tag_intersection: &'a [String],
+    pub tag_exclusion: &'a [String],
+    pub playlist_only_on: bool,
+    pub favorites_only_on: bool,
+    pub hide_offline_on: bool,
+    pub connected_sources: &'a std::collections::HashSet<i64>,
+    pub folder_union: &'a [String],
+    pub folder_intersection: &'a [String],
+    pub folder_exclusion: &'a [String],
+    pub file_union: &'a [String],
+    pub file_intersection: &'a [String],
+    pub file_exclusion: &'a [String],
+    pub notes_tokens: &'a [String],
+    pub transcript_tokens: &'a [String],
+    pub transcript_index: &'a std::collections::HashMap<String, String>,
+    pub extended_properties: &'a crate::extended_properties::ExtendedPropertiesFile,
+    pub extended_tokens: &'a [String],
+    pub magic_on: bool,
+    pub magic_string: &'a str,
+    pub regex_on: bool,
+    pub regex_query: &'a str,
+    pub fuzzy_on: bool,
+    pub fuzzy_query: &'a str,
+    pub starts_with_on: bool,
+    pub starts_with_query: &'a str,
+    pub dup_length_on: bool,
+    pub dup_size_on: bool,
+    pub dup_hash_on: bool,
+    pub duration_filter_on: bool,
+    pub duration_range: RangeState,
+    pub size_filter_on: bool,
+    pub size_range: RangeState,
+    pub times_played_filter_on: bool,
+    pub times_played_range: RangeState,
+    pub year_filter_on: bool,
+    pub year_range: RangeState,
+    pub resolution_filter_on: bool,
+    pub resolution_range: RangeState,
+    pub star_filter_on: bool,
+    pub star_range: RangeState,
+    pub semantic_on: bool,
+    pub semantic_query: &'a str,
+    pub similar_target: Option<&'a str>,
+    pub semantic_embedding: Option<&'a (String, Arc<Vec<f32>>)>,
+    pub semantic_index: &'a std::collections::HashMap<String, vha_core::semantic::SemanticEntry>,
+    pub sort_mode: SortMode,
+    pub sort_shuffle_seed: u64,
+    pub mode: ViewMode,
+    pub show_folders: bool,
+    pub randomize_folders_screenshots: bool,
+    pub nav_path: &'a str,
+}
+
+pub(crate) struct QueryPipelineOutput {
+    /// Display rows after every stage including the folder stage and
+    /// the sort; the exact `rows` value the render consumed before.
+    pub rows: Vec<GridRow>,
+    /// `filtered.len()` before sorting (Angular countPipe position;
+    /// sorting never changes the count).
+    pub filtered_count: usize,
+    /// Whether the folder stage applied; the render gates the
+    /// breadcrumb affordances on it.
+    pub folder_active: bool,
+    /// `filters.regex_on && regex_pattern_is_invalid(...)`: drives
+    /// the regex input error note (and repeats the `use_effect` sync
+    /// from `filters.regex_query`, unchanged).
+    pub regex_is_error: bool,
+    /// Any duplicate toggle on; the toolbar sort control is disabled
+    /// while this holds.
+    pub any_dup_on: bool,
+}
+
+pub(crate) fn run_query_pipeline(input: &QueryPipelineInput<'_>) -> QueryPipelineOutput {
+    let mut filtered: Vec<GridItem> = input
+        .items
+        .iter()
+        .filter(|item| {
+            matches_search(item, input.query)
+                && matches_person_filter(&item.hash, input.person_filter, input.persons)
+                && matches_tag_filters_for_item(
+                    item,
+                    input.manual_tags_on,
+                    input.auto_file_on,
+                    input.auto_folder_on,
+                    input.tag_colors,
+                    input.tag_union,
+                    input.tag_intersection,
+                    input.tag_exclusion,
+                )
+        })
+        .cloned()
+        .collect();
+    if input.playlist_only_on {
+        filtered.retain(|item| item.playlist.is_some());
+    }
+    if input.favorites_only_on {
+        filtered.retain(|item| item.stars == 5.5);
+    }
+    if input.hide_offline_on {
+        filtered.retain(|item| input.connected_sources.contains(&(item.input_source as i64)));
+    }
+    filtered.retain(|item| {
+        folder_token_matches(&item.partial_path, input.folder_union, TokenMode::Union)
+            && folder_token_matches(
+                &item.partial_path,
+                input.folder_intersection,
+                TokenMode::Intersection,
+            )
+            && folder_token_matches(
+                &item.partial_path,
+                input.folder_exclusion,
+                TokenMode::Exclusion,
+            )
+            && file_notes_token_matches(item, &item.file_name, input.file_union, TokenMode::Union)
+            && file_notes_token_matches(
+                item,
+                &item.file_name,
+                input.file_intersection,
+                TokenMode::Intersection,
+            )
+            && file_notes_token_matches(
+                item,
+                &item.file_name,
+                input.file_exclusion,
+                TokenMode::Exclusion,
+            )
+            && file_notes_token_matches(item, &item.notes, input.notes_tokens, TokenMode::Intersection)
+    });
+    // Transcript tokens (AND, case-insensitive substrings over the
+    // lowercased sidecar text indexed for this hub): an item without a
+    // transcript never matches a non-empty token set.
+    filtered.retain(|item| {
+        transcript_matches(
+            input.transcript_index.get(&item.hash).map(String::as_str),
+            input.transcript_tokens,
+        )
+    });
+    // Extended properties (`key=value` AND tokens over the open hub's
+    // sidecar entries): an item with no properties only matches an
+    // empty token set (see `filter_matches`).
+    filtered.retain(|item| {
+        crate::extended_properties::filter_matches(
+            input.extended_properties.for_hash(&item.hash),
+            input.extended_tokens,
+        )
+    });
+    // Magic (toggle-gated, ruling (a)): its OWN stage over its own
+    // string, independent of the main search above. Person display
+    // names per video hash: `persons_from_payload` display names
+    // (incl. `Person N` fallback) of every person whose
+    // `video_hashes` contains the item hash — the shell's reverse
+    // index for Angular's per-item `persons` ids. Built only when
+    // magic can engage.
+    if input.magic_on && !input.magic_string.is_empty() {
+        let mut magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for person in input.persons {
+            for hash in &person.video_hashes {
+                magic_names_by_hash
+                    .entry(hash.clone())
+                    .or_default()
+                    .push(person.display_name.clone());
+            }
+        }
+        let empty_names: Vec<String> = Vec::new();
+        filtered.retain(|item| {
+            magic_matches(
+                &item.partial_path,
+                &item.file_name,
+                &item.tags,
+                magic_names_by_hash.get(&item.hash).unwrap_or(&empty_names),
+                input.transcript_index.get(&item.hash).map(String::as_str),
+                input.magic_string,
+            )
+        });
+    }
+    // Regex (toggle-gated): compiled once per call; invalid ⇒
+    // pass-all (compiled stays None) with the error note shown at
+    // the regex input in the filters panel below.
+    let regex_compiled = if input.regex_on {
+        compile_regex_pattern(input.regex_query)
+    } else {
+        None
+    };
+    let regex_is_error = input.regex_on && regex_pattern_is_invalid(input.regex_query);
+    if let Some(compiled) = &regex_compiled {
+        filtered.retain(|item| compiled.is_match(&item.file_name));
+    }
+    // Fuzzy (toggle-gated): when engaged (>= 3 chars, Some), its
+    // score order replaces the input order and sorting is skipped
+    // below. Later retain stages preserve that order.
+    let mut fuzzy_active = false;
+    if input.fuzzy_on && input.fuzzy_query.chars().count() >= 3 {
+        // fuzzy_rank consumes the vec; its None path (query < 3) is
+        // excluded by the gate above, so the None arm is unreachable
+        // but must still produce a vec for the compiler.
+        match fuzzy_rank(filtered, input.fuzzy_query) {
+            Some(ranked) => {
+                filtered = ranked;
+                fuzzy_active = true;
+            }
+            None => filtered = Vec::new(),
+        }
+    }
+    if input.starts_with_on {
+        filtered.retain(|item| starts_with_matches(&item.clean_name, input.starts_with_query));
+    }
+    // Duplicates (Angular order Length→Size→Hash when several are
+    // on); sorting is skipped while any duplicate toggle is on.
+    let any_dup_on = input.dup_length_on || input.dup_size_on || input.dup_hash_on;
+    if input.dup_length_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Length);
+    }
+    if input.dup_size_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Size);
+    }
+    if input.dup_hash_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Hash);
+    }
+    // Ranges (only when their toggles are on; strict bounds).
+    // timesPlayed's right bound gets +1 per the Angular pipe;
+    // a missing year never matches; star uses the pipe's
+    // `stars || 0.5` value (0 ⇒ 0.5 sentinel).
+    if input.duration_filter_on {
+        filtered.retain(|item| in_strict_range(item.duration, &input.duration_range));
+    }
+    if input.size_filter_on {
+        filtered.retain(|item| in_strict_range(item.file_size as f64, &input.size_range));
+    }
+    if input.times_played_filter_on {
+        let range = RangeState {
+            left: input.times_played_range.left,
+            right: input.times_played_range.right + 1.0,
+        };
+        filtered.retain(|item| in_strict_range(item.times_played as f64, &range));
+    }
+    if input.year_filter_on {
+        let range = input.year_range;
+        filtered.retain(|item| {
+            item.year
+                .map(|year| in_strict_range(year as f64, &range))
+                .unwrap_or(false)
+        });
+    }
+    if input.resolution_filter_on {
+        filtered.retain(|item| in_strict_range(item.res_bucket, &input.resolution_range));
+    }
+    if input.star_filter_on {
+        let range = input.star_range;
+        filtered.retain(|item| {
+            let value = if item.stars == 0.0 { 0.5 } else { item.stars };
+            in_strict_range(value, &range)
+        });
+    }
+    // Semantic search (embedding-based): the active query vector is the
+    // context-menu similar target when set, else the cached text
+    // embedding (only while it still matches the input). Items without a
+    // stored embedding are excluded while a query is active; an empty
+    // query passes everything (AND with the filters above).
+    let semantic_vector_now = if input.semantic_on {
+        active_semantic_vector(
+            input.semantic_query,
+            input.similar_target,
+            input.semantic_embedding,
+            input.semantic_index,
+        )
+    } else {
+        None
+    };
+    let semantic_scores_now: Option<std::collections::HashMap<String, f64>> = semantic_vector_now
+        .as_deref()
+        .map(|query| semantic_scores(query, input.semantic_index));
+    if let Some(scores) = &semantic_scores_now {
+        filtered.retain(|item| scores.contains_key(&item.hash));
+        // Similarity sort is meaningful only with a query; without one
+        // the sort stage keeps the traditional order (Similarity is a
+        // no-op there, like Default).
+        if input.sort_mode == SortMode::Similarity {
+            sort_by_similarity(&mut filtered, scores);
+        }
+    }
+    // Toolbar count = filtered length before sorting (Angular
+    // countPipe position; sorting never changes the count). The
+    // count stays pre-folder-collapse: folder synthetics never
+    // change it.
+    let filtered_count = filtered.len();
+    let folder_active = folder_stage_active(input.show_folders, input.mode);
+    // Folder stage (Slice 8, Task 2): AFTER the count, BEFORE
+    // sorting, only when showFolders is on in a folder-capable
+    // view (`folder_stage_active` — the {Thumbnail, Files, Clips}
+    // set). Sorting then operates on rows
+    // (`sort_rows`, UP pinned first); without folders the existing
+    // file sort applies unchanged. Either sort is skipped while
+    // any duplicate toggle is on or fuzzy is active (the fuzzy /
+    // duplicate order stands).
+    let rows: Vec<GridRow> = if folder_active {
+        let mut folded = folder_view(filtered, input.nav_path, input.randomize_folders_screenshots);
+        if !any_dup_on && !fuzzy_active {
+            sort_rows(&mut folded, input.sort_mode, input.sort_shuffle_seed);
+        }
+        folded
+    } else {
+        let mut files = filtered;
+        if !any_dup_on && !fuzzy_active {
+            sort_items(&mut files, input.sort_mode, input.sort_shuffle_seed);
+        }
+        files.into_iter().map(GridRow::File).collect()
+    };
+    QueryPipelineOutput {
+        rows,
+        filtered_count,
+        folder_active,
+        regex_is_error,
+        any_dup_on,
+    }
+}
+
 /// Render one range bound for its numeric input: infinite bounds
 /// (`∞`, the pipe-field init right edges) render as EMPTY (the
 /// input shows the `∞` placeholder instead); finite bounds render
@@ -1773,47 +2115,18 @@ pub fn HomeView(
         .get("tagColors")
         .cloned()
         .unwrap_or(Value::Null);
-    // --- Query pipeline (Phase 3 Slice 7) ---
-    // Order: the pre-existing search/person/tag stage first (the
-    // main search ALWAYS uses the slice-3 fields — ruling (a)
-    // reverted Task 2's magic semantics switch), then in Angular
-    // `home.component.html` order: playlistOnly → favoritesOnly →
-    // hideOffline → folder/file token sets → notes tokens → magic
-    // (its own stage + string) → regex → fuzzy → startsWith →
-    // duplicates (Length→Size→Hash) → ranges → sort. Token sets
-    // apply as-is like the tag sets above (empty = pass; the
-    // settings toggle-off gesture clears a set — no
-    // double-gating here). The magic/regex/fuzzy/startsWith
-    // strings are toggle-gated (spec Goal 6; Angular clears
-    // magic/fuzzy/startsWith strings on toggle-off).
-    let mut filtered: Vec<GridItem> = items
-        .iter()
-        .filter(|item| {
-            matches_search(item, &query_now)
-                && matches_person_filter(&item.hash, &person_filter_now, &persons)
-                && matches_tag_filters_for_item(
-                    item,
-                    manual_tags_on,
-                    auto_file_on,
-                    auto_folder_on,
-                    &tag_colors,
-                    &union_now,
-                    &intersection_now,
-                    &exclusion_now,
-                )
-        })
-        .cloned()
-        .collect();
-    if filters.playlist_only_on {
-        filtered.retain(|item| item.playlist.is_some());
-    }
-    if filters.favorites_only_on {
-        filtered.retain(|item| item.stars == 5.5);
-    }
-    if filters.hide_offline_on {
-        let connected = filters.connected_sources.read().clone();
-        filtered.retain(|item| connected.contains(&(item.input_source as i64)));
-    }
+    // Query pipeline snapshot (Task 5): every Signal the render
+    // body read is cloned HERE, in the original read order, and the
+    // pure `run_query_pipeline` runs the verbatim stage sequence
+    // (see its doc comment). The locals the toolbar/grid still use
+    // (`union_now`, `extended_properties_now`, `semantic_index_now`,
+    // `transcript_index_now`, `nav_path_now`) were read at their
+    // original sites and are now read once here and shared — a
+    // Signal read is idempotent within one render, so sharing the
+    // snapshot changes nothing.
+    let mode = *view_mode.read();
+    let show_folders_now = *show_folders.read();
+    let nav_path_now = folder_path.read().clone();
     let folder_union_now = filters.folder_union.read().clone();
     let folder_intersection_now = filters.folder_intersection.read().clone();
     let folder_exclusion_now = filters.folder_exclusion.read().clone();
@@ -1821,240 +2134,94 @@ pub fn HomeView(
     let file_intersection_now = filters.file_intersection.read().clone();
     let file_exclusion_now = filters.file_exclusion.read().clone();
     let notes_now = filters.notes_tokens.read().clone();
-    filtered.retain(|item| {
-        folder_token_matches(&item.partial_path, &folder_union_now, TokenMode::Union)
-            && folder_token_matches(
-                &item.partial_path,
-                &folder_intersection_now,
-                TokenMode::Intersection,
-            )
-            && folder_token_matches(
-                &item.partial_path,
-                &folder_exclusion_now,
-                TokenMode::Exclusion,
-            )
-            && file_notes_token_matches(item, &item.file_name, &file_union_now, TokenMode::Union)
-            && file_notes_token_matches(
-                item,
-                &item.file_name,
-                &file_intersection_now,
-                TokenMode::Intersection,
-            )
-            && file_notes_token_matches(
-                item,
-                &item.file_name,
-                &file_exclusion_now,
-                TokenMode::Exclusion,
-            )
-            && file_notes_token_matches(item, &item.notes, &notes_now, TokenMode::Intersection)
-    });
-    // Transcript tokens (AND, case-insensitive substrings over the
-    // lowercased sidecar text indexed for this hub): an item without a
-    // transcript never matches a non-empty token set. The index is
-    // rebuilt on hub open and refreshed per finished transcription;
-    // reading it here keeps the grid subscribed to those refreshes.
     let transcript_tokens_now = transcript_tokens.read().clone();
-    // Arc clone: the index map itself is shared, not copied.
     let transcript_index_now = transcript_index.read().clone();
-    filtered.retain(|item| {
-        transcript_matches(
-            transcript_index_now.get(&item.hash).map(String::as_str),
-            &transcript_tokens_now,
-        )
-    });
-    // Extended properties (`key=value` AND tokens over the open hub's
-    // sidecar entries): an item with no properties only matches an
-    // empty token set (see `filter_matches`). The snapshot also feeds
-    // the details editor and the CSV export below.
-    let extended_properties_now = extended_properties.read().clone();
     let extended_tokens_now = extended_property_tokens.read().clone();
-    filtered.retain(|item| {
-        crate::extended_properties::filter_matches(
-            extended_properties_now.for_hash(&item.hash),
-            &extended_tokens_now,
-        )
-    });
-    // Magic (toggle-gated, ruling (a)): its OWN stage over its own
-    // string, independent of the main search above. Person
-    // display names per video hash: `persons_from_payload` display
-    // names (incl. `Person N` fallback) of every person whose
-    // `video_hashes` contains the item hash — the shell's reverse
-    // index for Angular's per-item `persons` ids. Built only when
-    // magic can engage.
+    let extended_properties_now = extended_properties.read().clone();
     let magic_now = filters.magic_string.read().clone();
-    if filters.magic_on && !magic_now.is_empty() {
-        let mut magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        for person in &persons {
-            for hash in &person.video_hashes {
-                magic_names_by_hash
-                    .entry(hash.clone())
-                    .or_default()
-                    .push(person.display_name.clone());
-            }
-        }
-        let empty_names: Vec<String> = Vec::new();
-        filtered.retain(|item| {
-            magic_matches(
-                &item.partial_path,
-                &item.file_name,
-                &item.tags,
-                magic_names_by_hash.get(&item.hash).unwrap_or(&empty_names),
-                transcript_index_now.get(&item.hash).map(String::as_str),
-                &magic_now,
-            )
-        });
-    }
-    // Regex (toggle-gated): compiled once this render; invalid ⇒
-    // pass-all (compiled stays None) with the error note shown at
-    // the regex input in the filters panel below.
-    let regex_now = filters.regex_query.read().clone();
-    let regex_compiled = if filters.regex_on {
-        compile_regex_pattern(&regex_now)
-    } else {
-        None
-    };
-    let regex_is_error = filters.regex_on && regex_pattern_is_invalid(&regex_now);
-    if let Some(compiled) = &regex_compiled {
-        filtered.retain(|item| compiled.is_match(&item.file_name));
-    }
-    // Fuzzy (toggle-gated): when engaged (>= 3 chars, Some), its
-    // score order replaces the input order and sorting is skipped
-    // below. Later retain stages preserve that order.
-    let fuzzy_now = filters.fuzzy_query.read().clone();
-    let mut fuzzy_active = false;
-    if filters.fuzzy_on && fuzzy_now.chars().count() >= 3 {
-        // fuzzy_rank consumes the vec; its None path (query < 3) is
-        // excluded by the gate above, so the None arm is unreachable
-        // but must still produce a vec for the compiler.
-        match fuzzy_rank(filtered, &fuzzy_now) {
-            Some(ranked) => {
-                filtered = ranked;
-                fuzzy_active = true;
-            }
-            None => filtered = Vec::new(),
-        }
-    }
-    if filters.starts_with_on {
-        let needle = filters.starts_with_query.read().clone();
-        filtered.retain(|item| starts_with_matches(&item.clean_name, &needle));
-    }
-    // Duplicates (Angular order Length→Size→Hash when several are
-    // on); sorting is skipped while any duplicate toggle is on.
-    let any_dup_on = filters.dup_length_on || filters.dup_size_on || filters.dup_hash_on;
-    if filters.dup_length_on {
-        filtered = apply_duplicate_filter(filtered, DupMode::Length);
-    }
-    if filters.dup_size_on {
-        filtered = apply_duplicate_filter(filtered, DupMode::Size);
-    }
-    if filters.dup_hash_on {
-        filtered = apply_duplicate_filter(filtered, DupMode::Hash);
-    }
-    // Ranges (only when their toggles are on; strict bounds).
-    // timesPlayed's right bound gets +1 per the Angular pipe;
-    // a missing year never matches; star uses the pipe's
-    // `stars || 0.5` value (0 ⇒ 0.5 sentinel).
-    if filters.duration_filter_on {
-        let range = *filters.duration_range.read();
-        filtered.retain(|item| in_strict_range(item.duration, &range));
-    }
-    if filters.size_filter_on {
-        let range = *filters.size_range.read();
-        filtered.retain(|item| in_strict_range(item.file_size as f64, &range));
-    }
-    if filters.times_played_filter_on {
-        let base = *filters.times_played_range.read();
-        let range = RangeState {
-            left: base.left,
-            right: base.right + 1.0,
-        };
-        filtered.retain(|item| in_strict_range(item.times_played as f64, &range));
-    }
-    if filters.year_filter_on {
-        let range = *filters.year_range.read();
-        filtered.retain(|item| {
-            item.year
-                .map(|year| in_strict_range(year as f64, &range))
-                .unwrap_or(false)
-        });
-    }
-    if filters.resolution_filter_on {
-        let range = *filters.resolution_range.read();
-        filtered.retain(|item| in_strict_range(item.res_bucket, &range));
-    }
-    if filters.star_filter_on {
-        let range = *filters.star_range.read();
-        filtered.retain(|item| {
-            let value = if item.stars == 0.0 { 0.5 } else { item.stars };
-            in_strict_range(value, &range)
-        });
-    }
-    // Semantic search (embedding-based): the active query vector is the
-    // context-menu similar target when set, else the cached text
-    // embedding (only while it still matches the input). Items without a
-    // stored embedding are excluded while a query is active; an empty
-    // query passes everything (AND with the filters above).
-    let semantic_index_now = semantic_index.read().clone();
-    let semantic_text_now = filters.semantic_query.read().clone();
-    let similar_now = filters.similar_target.read().clone();
+    let regex_now_text_snapshot = filters.regex_query.read().clone();
+    let fuzzy_now_text_snapshot = filters.fuzzy_query.read().clone();
+    let starts_with_now_text_snapshot = filters.starts_with_query.read().clone();
+    let connected_now = filters.connected_sources.read().clone();
+    let semantic_query_now = filters.semantic_query.read().clone();
+    let similar_target_now = filters.similar_target.read().clone();
     let semantic_embedding_now = filters.semantic_embedding.read().clone();
-    let semantic_vector_now = if filters.semantic_on {
-        active_semantic_vector(
-            &semantic_text_now,
-            similar_now.as_deref(),
-            semantic_embedding_now.as_ref(),
-            &semantic_index_now,
-        )
-    } else {
-        None
-    };
-    let semantic_scores_now: Option<std::collections::HashMap<String, f64>> = semantic_vector_now
-        .as_deref()
-        .map(|query| semantic_scores(query, &semantic_index_now));
-    if let Some(scores) = &semantic_scores_now {
-        filtered.retain(|item| scores.contains_key(&item.hash));
-        // Similarity sort is meaningful only with a query; without one
-        // the sort stage keeps the traditional order (Similarity is a
-        // no-op there, like Default).
-        if *filters.sort_mode.read() == SortMode::Similarity {
-            sort_by_similarity(&mut filtered, scores);
-        }
-    }
-    // Toolbar count = filtered length before sorting (Angular
-    // countPipe position; sorting never changes the count). The
-    // count stays pre-folder-collapse: folder synthetics never
-    // change it.
-    let filtered_count = filtered.len();
-    let mode = *view_mode.read();
-    let show_folders_now = *show_folders.read();
-    let folder_active = folder_stage_active(show_folders_now, mode);
-    let nav_path_now = folder_path.read().clone();
-    // Folder stage (Slice 8, Task 2): AFTER the count, BEFORE
-    // sorting, only when showFolders is on in a folder-capable
-    // view (`folder_stage_active` — the {Thumbnail, Files, Clips}
-    // set). Sorting then operates on rows
-    // (`sort_rows`, UP pinned first); without folders the existing
-    // file sort applies unchanged. Either sort is skipped while
-    // any duplicate toggle is on or fuzzy is active (the fuzzy /
-    // duplicate order stands).
-    let rows: Vec<GridRow> = if folder_active {
-        let mut folded = folder_view(filtered, &nav_path_now, display.randomize_folders_screenshots);
-        if !any_dup_on && !fuzzy_active {
-            let sort_now = *filters.sort_mode.read();
-            let seed = *filters.sort_shuffle_seed.read();
-            sort_rows(&mut folded, sort_now, seed);
-        }
-        folded
-    } else {
-        let mut files = filtered;
-        if !any_dup_on && !fuzzy_active {
-            let sort_now = *filters.sort_mode.read();
-            let seed = *filters.sort_shuffle_seed.read();
-            sort_items(&mut files, sort_now, seed);
-        }
-        files.into_iter().map(GridRow::File).collect()
-    };
+    let semantic_index_now = semantic_index.read().clone();
+    let sort_mode_now = *filters.sort_mode.read();
+    let sort_shuffle_seed_now = *filters.sort_shuffle_seed.read();
+    let duration_range_now = *filters.duration_range.read();
+    let size_range_now = *filters.size_range.read();
+    let times_played_range_now = *filters.times_played_range.read();
+    let year_range_now = *filters.year_range.read();
+    let resolution_range_now = *filters.resolution_range.read();
+    let star_range_now = *filters.star_range.read();
+    let pipeline_out = run_query_pipeline(&QueryPipelineInput {
+        items: &items,
+        query: &query_now,
+        person_filter: &person_filter_now,
+        persons: &persons,
+        manual_tags_on,
+        auto_file_on,
+        auto_folder_on,
+        tag_colors: &tag_colors,
+        tag_union: &union_now,
+        tag_intersection: &intersection_now,
+        tag_exclusion: &exclusion_now,
+        playlist_only_on: filters.playlist_only_on,
+        favorites_only_on: filters.favorites_only_on,
+        hide_offline_on: filters.hide_offline_on,
+        connected_sources: &connected_now,
+        folder_union: &folder_union_now,
+        folder_intersection: &folder_intersection_now,
+        folder_exclusion: &folder_exclusion_now,
+        file_union: &file_union_now,
+        file_intersection: &file_intersection_now,
+        file_exclusion: &file_exclusion_now,
+        notes_tokens: &notes_now,
+        transcript_tokens: &transcript_tokens_now,
+        transcript_index: &transcript_index_now,
+        extended_properties: &extended_properties_now,
+        extended_tokens: &extended_tokens_now,
+        magic_on: filters.magic_on,
+        magic_string: &magic_now,
+        regex_on: filters.regex_on,
+        regex_query: &regex_now_text_snapshot,
+        fuzzy_on: filters.fuzzy_on,
+        fuzzy_query: &fuzzy_now_text_snapshot,
+        starts_with_on: filters.starts_with_on,
+        starts_with_query: &starts_with_now_text_snapshot,
+        dup_length_on: filters.dup_length_on,
+        dup_size_on: filters.dup_size_on,
+        dup_hash_on: filters.dup_hash_on,
+        duration_filter_on: filters.duration_filter_on,
+        duration_range: duration_range_now,
+        size_filter_on: filters.size_filter_on,
+        size_range: size_range_now,
+        times_played_filter_on: filters.times_played_filter_on,
+        times_played_range: times_played_range_now,
+        year_filter_on: filters.year_filter_on,
+        year_range: year_range_now,
+        resolution_filter_on: filters.resolution_filter_on,
+        resolution_range: resolution_range_now,
+        star_filter_on: filters.star_filter_on,
+        star_range: star_range_now,
+        semantic_on: filters.semantic_on,
+        semantic_query: &semantic_query_now,
+        similar_target: similar_target_now.as_deref(),
+        semantic_embedding: semantic_embedding_now.as_ref(),
+        semantic_index: &semantic_index_now,
+        sort_mode: sort_mode_now,
+        sort_shuffle_seed: sort_shuffle_seed_now,
+        mode,
+        show_folders: show_folders_now,
+        randomize_folders_screenshots: display.randomize_folders_screenshots,
+        nav_path: &nav_path_now,
+    });
+    let rows = pipeline_out.rows;
+    let filtered_count = pipeline_out.filtered_count;
+    let folder_active = pipeline_out.folder_active;
+    let regex_is_error = pipeline_out.regex_is_error;
+    let any_dup_on = pipeline_out.any_dup_on;
     // Batch Select-all-visible target: real file indices from the
     // display rows only — folder/UP synthetics are excluded from
     // selection (navigation-only, never batch/open targets). When
@@ -2391,9 +2558,9 @@ pub fn HomeView(
     }
     let mut magic_mounted_input = search_inputs_mounted;
     let mut fuzzy_mounted_input = search_inputs_mounted;
-    let regex_now_text = regex_now.clone();
-    let fuzzy_now_text = fuzzy_now.clone();
-    let starts_with_now_text = filters.starts_with_query.read().clone();
+    let regex_now_text = regex_now_text_snapshot.clone();
+    let fuzzy_now_text = fuzzy_now_text_snapshot.clone();
+    let starts_with_now_text = starts_with_now_text_snapshot.clone();
     // Range rows: (input-id prefix, label, toggle-on, current
     // bounds, left-clear default, Signal). Left-clear defaults
     // per ruling (d): 0 everywhere except timesPlayed (-1).
@@ -5629,6 +5796,428 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+
+    // --- Task 5: run_query_pipeline stage-interaction pins ---
+    // The fixture mirrors `sample_hub` (items[0]=abc123 Jeremy Song
+    // /music/ source 0; items[1]=def456 Second Video "sub" source 1)
+    // with deterministic per-item fields the stages key on, and a
+    // no-filter default input (all toggles off, empty sets, wide
+    // ranges) so each test flips exactly the stages under test.
+
+    fn pipeline_fixture_items() -> Vec<GridItem> {
+        let mut items = map_images(&sample_hub());
+        // items[0]: abc123 "Jeremy Song.mp4" /music/ source 0, 180s,
+        // 52518988 bytes, 3 plays, 0.5 stars, tags music+live.
+        items[0].duration = 180.0;
+        items[0].file_size = 52_518_988;
+        items[0].times_played = 3;
+        items[0].year = Some(2020);
+        items[0].res_bucket = 1080.0;
+        // items[1]: def456 "Second.mkv" "sub" source 1, 65s.
+        items[1].duration = 65.0;
+        items[1].file_size = 1_000_000;
+        items[1].times_played = 0;
+        items[1].year = Some(2019);
+        items[1].res_bucket = 720.0;
+        items[1].stars = 0.0;
+        items
+    }
+
+    fn pipeline_base<'a>(
+        items: &'a [GridItem],
+        persons: &'a [PersonVm],
+        tag_colors: &'a Value,
+        connected: &'a std::collections::HashSet<i64>,
+        empty_tokens: &'a [String],
+        empty_transcript: &'a std::collections::HashMap<String, String>,
+        extended: &'a crate::extended_properties::ExtendedPropertiesFile,
+        empty_semantic: &'a std::collections::HashMap<String, vha_core::semantic::SemanticEntry>,
+    ) -> QueryPipelineInput<'a> {
+        QueryPipelineInput {
+            items,
+            query: "",
+            person_filter: "",
+            persons,
+            manual_tags_on: true,
+            auto_file_on: true,
+            auto_folder_on: true,
+            tag_colors,
+            tag_union: empty_tokens,
+            tag_intersection: empty_tokens,
+            tag_exclusion: empty_tokens,
+            playlist_only_on: false,
+            favorites_only_on: false,
+            hide_offline_on: false,
+            connected_sources: connected,
+            folder_union: empty_tokens,
+            folder_intersection: empty_tokens,
+            folder_exclusion: empty_tokens,
+            file_union: empty_tokens,
+            file_intersection: empty_tokens,
+            file_exclusion: empty_tokens,
+            notes_tokens: empty_tokens,
+            transcript_tokens: empty_tokens,
+            transcript_index: empty_transcript,
+            extended_properties: extended,
+            extended_tokens: empty_tokens,
+            magic_on: true,
+            magic_string: "",
+            regex_on: false,
+            regex_query: "",
+            fuzzy_on: true,
+            fuzzy_query: "",
+            starts_with_on: false,
+            starts_with_query: "",
+            dup_length_on: false,
+            dup_size_on: false,
+            dup_hash_on: false,
+            duration_filter_on: false,
+            duration_range: RangeState { left: 0.0, right: f64::INFINITY },
+            size_filter_on: false,
+            size_range: RangeState { left: 0.0, right: f64::INFINITY },
+            times_played_filter_on: false,
+            times_played_range: RangeState { left: 0.0, right: f64::INFINITY },
+            year_filter_on: false,
+            year_range: RangeState { left: 0.0, right: f64::INFINITY },
+            resolution_filter_on: false,
+            resolution_range: RangeState { left: 0.0, right: f64::INFINITY },
+            star_filter_on: false,
+            star_range: RangeState { left: 0.0, right: f64::INFINITY },
+            semantic_on: false,
+            semantic_query: "",
+            similar_target: None,
+            semantic_embedding: None,
+            semantic_index: empty_semantic,
+            sort_mode: SortMode::Default,
+            sort_shuffle_seed: 0,
+            mode: ViewMode::Thumbnail,
+            show_folders: false,
+            randomize_folders_screenshots: true,
+            nav_path: "",
+        }
+    }
+
+    fn pipeline_hashes(out: &QueryPipelineOutput) -> Vec<String> {
+        out.rows
+            .iter()
+            .filter_map(|row| match row {
+                GridRow::File(item) => Some(item.hash.clone()),
+                GridRow::Folder(_) | GridRow::Up { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pipeline_search_and_folder_token_sets_and_together() {
+        // Search narrows first (cleanName "Jeremy Song" hits abc123
+        // only); the folder union token then ANDs on top of search,
+        // so a search hit outside the folder token drops out — and
+        // with no folder tokens the search result stands alone.
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.query = "jeremy";
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["abc123".to_string()]);
+        assert_eq!(out.filtered_count, 1);
+        // Folder token set pointing elsewhere ("sub") empties the
+        // search hit: stages AND, never OR.
+        let sub_token = vec!["sub".to_string()];
+        input.folder_union = &sub_token;
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), Vec::<String>::new());
+        assert_eq!(out.filtered_count, 0);
+        // The "/music" slash shortcut still matches abc123's path.
+        input.query = "";
+        let music_token = vec!["/music".to_string()];
+        input.folder_union = &music_token;
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["abc123".to_string()]);
+    }
+
+    #[test]
+    fn pipeline_regex_invalid_is_pass_all_but_flagged() {
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        // Invalid pattern: pass-all + error flag (the toolbar note).
+        input.regex_on = true;
+        input.regex_query = "([unclosed";
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["abc123".to_string(), "def456".to_string()]
+        );
+        assert!(out.regex_is_error);
+        // Valid pattern filters fileName case-insensitively.
+        input.regex_query = r"second\.mkv$";
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["def456".to_string()]);
+        assert!(!out.regex_is_error);
+        // Toggle off: pattern ignored entirely, no error either.
+        input.regex_on = false;
+        input.regex_query = "([unclosed";
+        let out = run_query_pipeline(&input);
+        assert_eq!(out.filtered_count, 2);
+        assert!(!out.regex_is_error);
+    }
+
+    #[test]
+    fn pipeline_fuzzy_ranks_and_skips_sort() {
+        // Fuzzy (>=3 chars) replaces input order with score order
+        // and suppresses the sort stage: even an AlphabetDesc sort
+        // request must not re-order the fuzzy result.
+        let mut scattered = pipeline_fixture_items()[0].clone();
+        scattered.hash = "zzscatter".to_string();
+        scattered.clean_name = "Jxxexxrxexmxxxy".to_string();
+        scattered.file_name = "Jxxexxrxexmxxxy.mp4".to_string();
+        let mut exact = pipeline_fixture_items()[0].clone();
+        exact.hash = "aajermy".to_string();
+        exact.clean_name = "Jeremy".to_string();
+        exact.file_name = "Jeremy.mp4".to_string();
+        let mut other = pipeline_fixture_items()[0].clone();
+        other.hash = "mmother".to_string();
+        other.clean_name = "Completely Different".to_string();
+        other.file_name = "Different.mp4".to_string();
+        // Input order: scattered (weak), exact (best), other (no hit).
+        let items = vec![scattered, exact, other];
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.fuzzy_on = true;
+        input.fuzzy_query = "jeremy";
+        input.sort_mode = SortMode::AlphabetDesc;
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["aajermy".to_string(), "zzscatter".to_string()]
+        );
+        // Toggle off: fuzzy ignored and the sort runs (alphabetical
+        // ASC by cleanName: Completely, Jeremy, Jxx...).
+        input.fuzzy_on = false;
+        input.sort_mode = SortMode::AlphabetAsc;
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["mmother".to_string(), "aajermy".to_string(), "zzscatter".to_string()]
+        );
+    }
+
+    #[test]
+    fn pipeline_duplicate_filter_on_off_and_sort_skip() {
+        // Near-duration pair (180.0 vs 180.4) survives the Length dup
+        // filter; the unrelated item drops. With dup off everything
+        // passes and the requested sort applies; with dup on the
+        // sort stage is skipped (dup-sorted order stands).
+        let mut a = pipeline_fixture_items()[0].clone();
+        a.hash = "h180a".to_string();
+        a.duration = 180.0;
+        a.clean_name = "Alpha".to_string();
+        a.file_name = "Alpha.mp4".to_string();
+        let mut b = pipeline_fixture_items()[0].clone();
+        b.hash = "h180b".to_string();
+        b.duration = 180.4;
+        b.clean_name = "Beta".to_string();
+        b.file_name = "Beta.mp4".to_string();
+        let mut c = pipeline_fixture_items()[0].clone();
+        c.hash = "h065".to_string();
+        c.duration = 65.0;
+        c.clean_name = "Gamma".to_string();
+        c.file_name = "Gamma.mp4".to_string();
+        let items = vec![a, b, c];
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        // Dup off + AlphabetDesc: Gamma, Beta, Alpha.
+        input.sort_mode = SortMode::AlphabetDesc;
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["h065".to_string(), "h180b".to_string(), "h180a".to_string()]
+        );
+        assert!(!out.any_dup_on);
+        // Dup Length on: keeps the pair in dup-order (duration desc:
+        // 180.4 then 180.0), sort skipped despite AlphabetDesc.
+        input.dup_length_on = true;
+        let out = run_query_pipeline(&input);
+        assert!(out.any_dup_on);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["h180b".to_string(), "h180a".to_string()]
+        );
+        assert_eq!(out.filtered_count, 2);
+    }
+
+    #[test]
+    fn pipeline_sort_modes_through_folder_stage() {
+        // show_folders on + Thumbnail: folder_view collapses the
+        // two sample folders ("/music/" and "sub"); at root the
+        // rows are Folder("music"), Folder("sub") — sort_modes
+        // order the folder rows, and filtered_count stays the
+        // pre-collapse file count (2).
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.show_folders = true;
+        input.mode = ViewMode::Thumbnail;
+        input.sort_mode = SortMode::Default;
+        let out = run_query_pipeline(&input);
+        assert!(out.folder_active);
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.filtered_count, 2);
+        let labels: Vec<String> = out
+            .rows
+            .iter()
+            .map(|row| match row {
+                GridRow::Folder(folder) => folder.name.clone(),
+                GridRow::File(item) => format!("file:{}", item.hash),
+                GridRow::Up { .. } => "up".to_string(),
+            })
+            .collect();
+        assert_eq!(labels, vec!["music".to_string(), "sub".to_string()]);
+        // Descending alphabetical flips the folder rows.
+        input.sort_mode = SortMode::AlphabetDesc;
+        let out = run_query_pipeline(&input);
+        let labels: Vec<String> = out
+            .rows
+            .iter()
+            .map(|row| match row {
+                GridRow::Folder(folder) => folder.name.clone(),
+                GridRow::File(item) => format!("file:{}", item.hash),
+                GridRow::Up { .. } => "up".to_string(),
+            })
+            .collect();
+        assert_eq!(labels, vec!["sub".to_string(), "music".to_string()]);
+        // Filmstrip never collapses, even with show_folders on.
+        input.mode = ViewMode::Filmstrip;
+        input.sort_mode = SortMode::Default;
+        let out = run_query_pipeline(&input);
+        assert!(!out.folder_active);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["abc123".to_string(), "def456".to_string()]
+        );
+    }
+
+    #[test]
+    fn pipeline_ranges_are_strict_and_star_uses_sentinel() {
+        // Duration (100, 200) keeps only abc123 (180). The star
+        // sentinel (stars 0.0 reads as 0.5) means a 0-star item
+        // PASSES a mid range — asserted explicitly below.
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.duration_filter_on = true;
+        input.duration_range = RangeState { left: 100.0, right: 200.0 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["abc123".to_string()]);
+        // Strict bounds: 180 is excluded when it equals the edge.
+        input.duration_range = RangeState { left: 180.0, right: 200.0 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), Vec::<String>::new());
+        // Star sentinel: def456 (stars 0.0) reads as 0.5 and so
+        // passes (0.2, 0.6) right alongside abc123 (0.5).
+        input.duration_filter_on = false;
+        input.star_filter_on = true;
+        input.star_range = RangeState { left: 0.2, right: 0.6 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["abc123".to_string(), "def456".to_string()]
+        );
+        // ...but a range starting at 0.5 excludes both (strict).
+        input.star_range = RangeState { left: 0.5, right: 0.6 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), Vec::<String>::new());
+    }
 
     #[test]
     fn file_notes_slash_shortcut_uses_partial_path_prefix() {
