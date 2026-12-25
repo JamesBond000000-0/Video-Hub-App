@@ -123,6 +123,19 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
 - Remaining (tracked in `docs/DEBT.md`): `aria-current` provisional role on
   grid rows; 320px/200% runtime checks, live keyboard/SR walk, full GUI gate
   re-run.
+
+## 2026-12-25 delete options
+
+- Delete confirmation now offers "ハブから削除" (marks the hub entries
+  deleted and saves once via `MetaMutation::RemoveFromHub`; original files
+  stay) and "元ファイルも削除（ゴミ箱へ）" (existing core trash loop).
+- Multi-select works through the context menu, duplicates panel, and a new
+  batch-mode "選択を削除…" button (disabled at zero selection).
+- Verified in the real app with a temp copy: hub-only dropped the grid count
+  while the mp4 stayed; multi-select file delete moved both temp mp4s to the
+  trash and left the remaining item.
+- `task22-context-menu.ps1` updated for the new confirmation text and
+  original-file button label; gate scripts parse (not executed).
 - Desktop tests need `$env:LIBTORCH` pointed at the uv-cached torch
   (`...\uv\cache\archive-v0\<hash>\torch`); `cargo test --manifest-path
   apps/vha-desktop/Cargo.toml --offline` then passes (570).
