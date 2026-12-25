@@ -2142,9 +2142,17 @@ pub fn HomeView(
     let regex_now_text_snapshot = filters.regex_query.read().clone();
     let fuzzy_now_text_snapshot = filters.fuzzy_query.read().clone();
     let starts_with_now_text_snapshot = filters.starts_with_query.read().clone();
-    let connected_now = filters.connected_sources.read().clone();
-    let semantic_query_now = filters.semantic_query.read().clone();
-    let similar_target_now = filters.similar_target.read().clone();
+    // Hide-offline only: clone the connected set solely when the
+    // toggle would retain on it (an always-clone also subscribes
+    // the component to the Signal every render). Off ⇒ empty set,
+    // which the pipeline only consults under the same toggle.
+    let connected_now = if filters.hide_offline_on {
+        filters.connected_sources.read().clone()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let semantic_text_now = filters.semantic_query.read().clone();
+    let similar_now = filters.similar_target.read().clone();
     let semantic_embedding_now = filters.semantic_embedding.read().clone();
     let semantic_index_now = semantic_index.read().clone();
     let sort_mode_now = *filters.sort_mode.read();
@@ -2206,8 +2214,8 @@ pub fn HomeView(
         star_filter_on: filters.star_filter_on,
         star_range: star_range_now,
         semantic_on: filters.semantic_on,
-        semantic_query: &semantic_query_now,
-        similar_target: similar_target_now.as_deref(),
+        semantic_query: &semantic_text_now,
+        similar_target: similar_now.as_deref(),
         semantic_embedding: semantic_embedding_now.as_ref(),
         semantic_index: &semantic_index_now,
         sort_mode: sort_mode_now,
