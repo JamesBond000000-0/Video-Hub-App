@@ -2168,4 +2168,186 @@ mod tests {
     drop(events);
     let _ = fs::remove_dir_all(&dir);
   }
+
+  #[test]
+  fn split_player_args_splits_on_whitespace_and_honors_quotes() {
+    assert_eq!(split_player_args(""), Vec::<String>::new());
+    assert_eq!(split_player_args("   "), Vec::<String>::new());
+    assert_eq!(
+      split_player_args("--start-time=42 --fullscreen"),
+      ["--start-time=42", "--fullscreen"]
+    );
+    assert_eq!(
+      split_player_args("--title \"hello world\""),
+      ["--title", "hello world"]
+    );
+    assert_eq!(
+      split_player_args("--label 'a b' c"),
+      ["--label", "a b", "c"]
+    );
+    // An unterminated quote keeps the accumulated token.
+    assert_eq!(split_player_args("\"unterminated"), ["unterminated"]);
+    // Backslash escapes only inside double quotes.
+    assert_eq!(
+      split_player_args("\"a\\\"b\" c"),
+      ["a\"b", "c"]
+    );
+    assert_eq!(
+      split_player_args("a\\b c"),
+      ["a\\b", "c"]
+    );
+  }
+
+  #[test]
+  fn rename_to_path_like_name_is_rejected_without_touching_disk() {
+    let dir = temp_dir("rename-path");
+    let source = dir.join("old.mp4");
+    fs::write(&source, b"video").unwrap();
+
+    for rename_to in ["nested/new.mp4", "..", ""] {
+      let recording = Arc::new(RecordingSink::default());
+      let sink: Arc<dyn EventSink> = recording.clone();
+      let result = rename_media_file(
+        &sink,
+        vec![
+          Value::String(dir.to_string_lossy().to_string()),
+          Value::String(String::new()),
+          Value::String("old.mp4".to_string()),
+          Value::String(rename_to.to_string()),
+          Value::from(3),
+        ],
+      );
+      assert_eq!(result, Ok(()));
+      let events = recording.events.lock().unwrap();
+      assert_eq!(events.len(), 1, "rename_to={rename_to:?}");
+      assert_eq!(events[0].0, "rename-file-response");
+      assert_eq!(events[0].1[0], Value::from(3));
+      assert_eq!(events[0].1[1], Value::Bool(false));
+      assert_eq!(events[0].1[2], Value::String(rename_to.to_string()));
+      assert_eq!(events[0].1[3], Value::String("old.mp4".to_string()));
+      assert_eq!(
+        events[0].1[4],
+        Value::String("RIGHTCLICK.errorSomeError".to_string())
+      );
+      drop(events);
+    }
+    assert!(source.exists(), "rejected rename must not move the file");
+    assert!(!dir.join("new.mp4").exists());
+    assert!(!dir.join("nested").exists());
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn rename_to_plain_name_succeeds() {
+    let dir = temp_dir("rename-ok");
+    let source = dir.join("old.mp4");
+    fs::write(&source, b"video").unwrap();
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+
+    let result = rename_media_file(
+      &sink,
+      vec![
+        Value::String(dir.to_string_lossy().to_string()),
+        Value::String(String::new()),
+        Value::String("old.mp4".to_string()),
+        Value::String("new.mp4".to_string()),
+      ],
+    );
+
+    assert_eq!(result, Ok(()));
+    assert!(!source.exists());
+    assert_eq!(fs::read(dir.join("new.mp4")).unwrap(), b"video");
+    let events = recording.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "rename-file-response");
+    assert_eq!(events[0].1[1], Value::Bool(true));
+    assert_eq!(events[0].1[2], Value::String("new.mp4".to_string()));
+    assert_eq!(events[0].1[3], Value::String("old.mp4".to_string()));
+    assert_eq!(events[0].1[4], Value::Null);
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn open_media_file_checked_refuses_non_media_without_spawning_opener() {
+    let dir = temp_dir("open-non-media");
+    // Create the file so the refusal is the allowlist branch (~1447),
+    // not the missing-file branch in open_media_file.
+    let target = dir.join("shortcut.lnk");
+    fs::write(&target, b"not a real shortcut").unwrap();
+
+    let state = Arc::new(VhaState::new().expect("state"));
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let result = open_media_file_checked(
+      &state,
+      &sink,
+      vec![Value::String(target.to_string_lossy().to_string())],
+    );
+
+    assert_eq!(result, Ok(()));
+    assert!(target.exists(), "refused file must stay untouched");
+    let events = recording.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "file-not-found");
+    assert!(events[0].1.is_empty());
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn delete_media_file_missing_target_emits_nothing_in_both_modes() {
+    // Both branches (trash and dangerous unlink) fail on a missing
+    // temp target: no event, nothing real is recycled or unlinked.
+    let dir = temp_dir("delete-missing");
+    for dangerous in [false, true] {
+      let recording = Arc::new(RecordingSink::default());
+      let sink: Arc<dyn EventSink> = recording.clone();
+      let item = json!({ "partialPath": "", "fileName": "gone.mp4" });
+      let result = delete_media_file(
+        &sink,
+        vec![
+          Value::String(dir.to_string_lossy().to_string()),
+          item,
+          Value::Bool(dangerous),
+        ],
+      );
+      assert_eq!(result, Ok(()));
+      assert!(recording.events.lock().unwrap().is_empty());
+      assert!(!dir.join("gone.mp4").exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn delete_media_file_dangerous_removes_temp_file_and_emits_deleted() {
+    // The dangerous branch unlinks the target; a temp-dir file is the
+    // only safe way to cover it. The trash branch is not exercised
+    // against a real file (it would move it to the recycle bin).
+    let dir = temp_dir("delete-dangerous");
+    let target = dir.join("gone.mp4");
+    fs::write(&target, b"video").unwrap();
+
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let item = json!({ "partialPath": "", "fileName": "gone.mp4" });
+    let result = delete_media_file(
+      &sink,
+      vec![
+        Value::String(dir.to_string_lossy().to_string()),
+        item.clone(),
+        Value::Bool(true),
+      ],
+    );
+
+    assert_eq!(result, Ok(()));
+    assert!(!target.exists());
+    let events = recording.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "file-deleted");
+    assert_eq!(events[0].1[0], item);
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
+  }
 }
