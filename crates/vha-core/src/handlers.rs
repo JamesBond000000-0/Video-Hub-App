@@ -1501,6 +1501,7 @@ pub fn replace_thumbnail(
     // Bounded run (was an unbounded `.status()`): a hung ffmpeg can no
     // longer wedge this thread forever. Failure wording below is the
     // shared runner's, which names the executable and the budget.
+    // shortcut: thumbnail conversion is capped at 60s, when a huge dropped image exceeds it (or a user reports it).
     let result = tools::run_tool(
       &ffmpeg,
       vec![
