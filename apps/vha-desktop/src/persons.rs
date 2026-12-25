@@ -271,8 +271,9 @@ fn play_group_at(
     };
     let full_path =
         crate::path_resolve::resolve_playback_path(settings, &full_path.to_string_lossy());
+    let opener: Arc<dyn vha_core::Opener> = Arc::new(crate::sink::ShellOpener);
     if preferred_player.is_empty() {
-        let _ = vha_core::handlers::open_media_file(sink, vec![Value::String(full_path)]);
+        let _ = vha_core::handlers::open_media_file(sink, &opener, vec![Value::String(full_path)]);
     } else {
         let args = join_player_args(&seek_args_for_player(
             preferred_player,
@@ -281,6 +282,7 @@ fn play_group_at(
         ));
         let _ = vha_core::handlers::open_media_at_timestamp(
             sink,
+            &opener,
             vec![
                 Value::String(preferred_player.to_string()),
                 Value::String(full_path),

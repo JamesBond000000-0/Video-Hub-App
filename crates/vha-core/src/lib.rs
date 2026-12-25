@@ -48,6 +48,29 @@ pub trait AssetAccess: Send + Sync {
   fn allow_directory(&self, dir: &std::path::Path) -> Result<(), String>;
 }
 
+/// Runs OS-level actions on the shell's behalf: opening a file with
+/// the default application, launching the user's preferred player,
+/// and moving a file to the trash. Core decides *what* happens;
+/// shells decide *how* (which opener binary, spawn shape), so core
+/// never builds a `Command` itself. Errors are plain strings so the
+/// shell's message wording survives unchanged to the handler's
+/// event/log mapping.
+pub trait Opener: Send + Sync {
+  /// Hand `path` to the OS default application for it.
+  fn open_with_default_app(&self, path: &std::path::Path) -> Result<(), String>;
+  /// Spawn `executable` with `args` (argv array, no shell) and reap
+  /// it detached: the call returns once the process started, so
+  /// playback never blocks the caller. `Err` only when the spawn
+  /// itself fails.
+  fn launch_player(
+    &self,
+    executable: &std::path::Path,
+    args: &[std::ffi::OsString],
+  ) -> Result<(), String>;
+  /// Move `path` to the trash/recycle bin.
+  fn delete_to_trash(&self, path: &std::path::Path) -> Result<(), String>;
+}
+
 /// The shell-provided context handed to background jobs: the shared
 /// application state plus the event sink progress is reported
 /// through. Cloned into job threads as the Tauri `AppHandle` was

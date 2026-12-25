@@ -34,7 +34,6 @@ sha2 = "0.10"
 # onig only: the default regex backend links its own C++ library,
 # which collides at link time on Windows.
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
-trash = "5"
 wait-timeout = "0.2"
 walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }

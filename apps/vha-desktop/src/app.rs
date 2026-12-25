@@ -877,11 +877,13 @@ pub(crate) fn launch_media_path(
     let sink_state = Arc::new(LaunchSink::default());
     let sink: Arc<dyn vha_core::EventSink> = sink_state.clone();
     let preferred = preferred_video_player(settings);
+    let opener: Arc<dyn vha_core::Opener> = Arc::new(crate::sink::ShellOpener);
     let result = if preferred.is_empty() {
-        vha_core::handlers::open_media_file(&sink, vec![Value::String(path.to_string())])
+        vha_core::handlers::open_media_file(&sink, &opener, vec![Value::String(path.to_string())])
     } else {
         vha_core::handlers::open_media_at_timestamp(
             &sink,
+            &opener,
             vec![
                 Value::String(preferred),
                 Value::String(path.to_string()),

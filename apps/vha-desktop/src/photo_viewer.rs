@@ -63,10 +63,7 @@ pub(crate) fn validated_photo_position(hub: Option<&Value>, position: usize) -> 
 /// photo count)`. `None` when the position is out of range or the
 /// mapped item is gone (e.g. a hashless element `map_images`
 /// skips).
-pub(crate) fn current_photo(
-    hub: &Value,
-    position: usize,
-) -> Option<(GridItem, usize, usize)> {
+pub(crate) fn current_photo(hub: &Value, position: usize) -> Option<(GridItem, usize, usize)> {
     let indices = crate::home::photo_indices(hub.get("images")?);
     let image_index = *indices.get(position)?;
     let item = crate::home::map_images(hub)
@@ -102,8 +99,8 @@ pub fn PhotoViewer(
     // unresolvable position renders nothing (the App's render
     // gate + clear effect is the second belt).
     let open_now = *photo_viewer_open.read();
-    let Some(position) = open_now
-        .and_then(|pos| validated_photo_position(hub_object.as_ref(), pos))
+    let Some(position) =
+        open_now.and_then(|pos| validated_photo_position(hub_object.as_ref(), pos))
     else {
         return rsx! {};
     };
@@ -234,8 +231,11 @@ pub fn PhotoViewer(
                                             &settings_for_open,
                                             &path.to_string_lossy(),
                                         );
+                                        let opener: Arc<dyn vha_core::Opener> =
+                                            Arc::new(crate::sink::ShellOpener);
                                         let _ = vha_core::handlers::open_media_file(
                                             &sink_for_open,
+                                            &opener,
                                             vec![Value::String(resolved)],
                                         );
                                     }
@@ -339,8 +339,14 @@ mod tests {
         assert_eq!(validated_photo_position(Some(&hub), 2), None);
         assert_eq!(validated_photo_position(Some(&hub), 99), None);
         assert_eq!(validated_photo_position(None, 0), None);
-        assert_eq!(validated_photo_position(Some(&json!({ "hubName": "x" })), 0), None);
-        assert_eq!(validated_photo_position(Some(&json!({ "images": null })), 0), None);
+        assert_eq!(
+            validated_photo_position(Some(&json!({ "hubName": "x" })), 0),
+            None
+        );
+        assert_eq!(
+            validated_photo_position(Some(&json!({ "images": null })), 0),
+            None
+        );
     }
 
     #[test]

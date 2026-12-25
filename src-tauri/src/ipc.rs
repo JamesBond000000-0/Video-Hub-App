@@ -1,5 +1,7 @@
 use std::{
+  ffi::OsString,
   path::{Path, PathBuf},
+  process::Command,
   sync::Arc,
 };
 
@@ -7,7 +9,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use crate::{settings, state::VhaState};
-use vha_core::{AssetAccess, EventSink};
+use vha_core::{AssetAccess, EventSink, Opener};
 
 /// Emit the same argument list shape as Electron's `event.sender.send(...)`.
 /// The TypeScript bridge spreads this array when it invokes Angular callbacks.
@@ -46,6 +48,67 @@ impl AssetAccess for TauriAssetAccess {
       .allow_directory(dir, true)
       .map_err(|error| format!("Cannot allow hub media access: {error}"))
   }
+}
+
+/// Tauri adapter for `vha_core::Opener` (Task 26): the same OS
+/// actions the desktop shell runs — default-app hand-off,
+/// preferred-player spawn, trash move. This shell is scheduled for
+/// deletion (Task 32); the impl is intentionally plain.
+struct TauriOpener;
+
+impl Opener for TauriOpener {
+  fn open_with_default_app(&self, path: &Path) -> Result<(), String> {
+    open_with_default_app_command(path)
+      .stdin(std::process::Stdio::null())
+      .stdout(std::process::Stdio::null())
+      .stderr(std::process::Stdio::null())
+      .spawn()
+      .map(|_| ())
+      .map_err(|error| error.to_string())
+  }
+
+  fn launch_player(&self, executable: &Path, args: &[OsString]) -> Result<(), String> {
+    let mut child = Command::new(executable)
+      .args(args)
+      .spawn()
+      .map_err(|error| error.to_string())?;
+    std::thread::spawn(move || {
+      let _ = child.wait();
+    });
+    Ok(())
+  }
+
+  fn delete_to_trash(&self, path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|error| error.to_string())
+  }
+}
+
+/// Windows uses `explorer.exe` directly: through `cmd /c start` the
+/// path would be re-parsed by the shell, so `&` would split it into
+/// another command. As an argv entry it stays one argument.
+fn open_with_default_app_command(path: &Path) -> Command {
+  #[cfg(target_os = "windows")]
+  {
+    let mut command = Command::new("explorer.exe");
+    command.arg(path);
+    command
+  }
+  #[cfg(target_os = "macos")]
+  {
+    let mut command = Command::new("open");
+    command.arg(path);
+    command
+  }
+  #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+  {
+    let mut command = Command::new("xdg-open");
+    command.arg(path);
+    command
+  }
+}
+
+fn core_opener() -> Arc<dyn Opener> {
+  Arc::new(TauriOpener)
 }
 
 fn core_sink(window: &Window) -> Arc<dyn EventSink> {
@@ -409,16 +472,21 @@ pub fn ipc_send(
     // Media operations ported from main-ipc.ts (Electron).
     "open-media-file" => {
       let state_arc = state.inner().clone();
-      vha_core::handlers::open_media_file_checked(&state_arc, &core_sink(&window), args)
+      vha_core::handlers::open_media_file_checked(
+        &state_arc,
+        &core_sink(&window),
+        &core_opener(),
+        args,
+      )
     }
     "try-to-rename-this-file" => {
       vha_core::handlers::rename_media_file(&core_sink(&window), args)
     }
     "delete-video-file" => {
-      vha_core::handlers::delete_media_file(&core_sink(&window), args)
+      vha_core::handlers::delete_media_file(&core_sink(&window), &core_opener(), args)
     }
     "open-media-file-at-timestamp" => {
-      vha_core::handlers::open_media_at_timestamp(&core_sink(&window), args)
+      vha_core::handlers::open_media_at_timestamp(&core_sink(&window), &core_opener(), args)
     }
     "replace-thumbnail" => {
       let state_arc = state.inner().clone();
@@ -430,7 +498,7 @@ pub fn ipc_send(
     }
     "please-create-playlist" => {
       let state_arc = state.inner().clone();
-      vha_core::handlers::create_playlist(&state_arc, args)
+      vha_core::handlers::create_playlist(&state_arc, &core_opener(), args)
     }
     "clean-old-thumbnails" => {
       let state_arc = state.inner().clone();

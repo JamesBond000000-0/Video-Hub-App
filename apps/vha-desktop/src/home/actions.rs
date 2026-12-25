@@ -347,8 +347,10 @@ pub(super) fn confirm_delete(
                 &grid_item.partial_path,
                 &grid_item.file_name,
             );
+            let opener: Arc<dyn vha_core::Opener> = Arc::new(crate::sink::ShellOpener);
             if let Err(error) = vha_core::handlers::delete_media_file(
                 sink,
+                &opener,
                 vec![
                     Value::String(base_path.to_string()),
                     json_item,

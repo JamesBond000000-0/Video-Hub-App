@@ -28,14 +28,13 @@
 use std::{
   fs,
   path::{Path, PathBuf},
-  process::Command,
   sync::Arc,
 };
 
 use serde_json::{Value, json};
 
 use crate::{
-  AssetAccess, EventSink, JobCtx, hub, media, settings,
+  AssetAccess, EventSink, JobCtx, Opener, hub, media, settings,
   state::{CurrentHub, VhaState},
   tools,
 };
@@ -1361,6 +1360,7 @@ pub fn rename_media_file(
 /// Emits `file-deleted` with the element on success.
 pub fn delete_media_file(
   sink: &Arc<dyn EventSink>,
+  opener: &Arc<dyn Opener>,
   args: Vec<Value>,
 ) -> Result<(), String> {
   let base_path = path_arg(&args, 0)?;
@@ -1370,10 +1370,12 @@ pub fn delete_media_file(
   let file_name = item.get("fileName").and_then(Value::as_str).unwrap_or_default();
   let target = hub::video_path(&base_path, partial_path, file_name);
 
+  // Dangerous unlink stays plain filesystem work in core; the trash
+  // move is the shell's OS action (recycle bin integration).
   let deleted = if dangerous {
-    fs::remove_file(&target)
+    fs::remove_file(&target).map_err(|error| error.to_string())
   } else {
-    trash::delete(&target).map_err(|error| std::io::Error::other(error.to_string()))
+    opener.delete_to_trash(&target)
   };
   match deleted {
     Ok(()) => {
@@ -1392,6 +1394,7 @@ pub fn delete_media_file(
 /// (argv array, no shell) like the media pipeline spawns ffmpeg.
 pub fn open_media_at_timestamp(
   sink: &Arc<dyn EventSink>,
+  opener: &Arc<dyn Opener>,
   args: Vec<Value>,
 ) -> Result<(), String> {
   let executable = path_arg(&args, 0)?;
@@ -1401,19 +1404,13 @@ pub fn open_media_at_timestamp(
     sink.emit("file-not-found", Vec::new());
     return Ok(());
   }
-  let mut command = Command::new(&executable);
-  command.arg(&full_path).args(split_player_args(&player_args));
-  match command.spawn() {
-    Ok(mut child) => {
-      // Detached: reaping here would block the IPC thread on playback.
-      std::thread::spawn(move || {
-        let _ = child.wait();
-      });
-    }
-    Err(error) => {
-      eprintln!("cannot start preferred player {}: {error}", executable.display());
-      sink.emit("file-not-found", Vec::new());
-    }
+  // The player argv is built here (path first, then the split user
+  // args); the spawn itself is the shell's OS action.
+  let mut argv: Vec<std::ffi::OsString> = vec![full_path.into_os_string()];
+  argv.extend(split_player_args(&player_args).into_iter().map(std::ffi::OsString::from));
+  if let Err(error) = opener.launch_player(&executable, &argv) {
+    eprintln!("cannot start preferred player {}: {error}", executable.display());
+    sink.emit("file-not-found", Vec::new());
   }
   Ok(())
 }
@@ -1422,13 +1419,17 @@ pub fn open_media_at_timestamp(
 /// (the no-preferred-player branch of the frontend's openVideo).
 /// args[0] is the full media path. A missing file emits
 /// `file-not-found` like `open_media_at_timestamp` does.
-pub fn open_media_file(sink: &Arc<dyn EventSink>, args: Vec<Value>) -> Result<(), String> {
+pub fn open_media_file(
+  sink: &Arc<dyn EventSink>,
+  opener: &Arc<dyn Opener>,
+  args: Vec<Value>,
+) -> Result<(), String> {
   let full_path = path_arg(&args, 0)?;
   if !full_path.exists() {
     sink.emit("file-not-found", Vec::new());
     return Ok(());
   }
-  if let Err(error) = open_with_default_app(&full_path) {
+  if let Err(error) = opener.open_with_default_app(&full_path) {
     eprintln!("cannot open {} with default app: {error}", full_path.display());
     sink.emit("file-not-found", Vec::new());
   }
@@ -1442,6 +1443,7 @@ pub fn open_media_file(sink: &Arc<dyn EventSink>, args: Vec<Value>) -> Result<()
 pub fn open_media_file_checked(
   state: &Arc<VhaState>,
   sink: &Arc<dyn EventSink>,
+  opener: &Arc<dyn Opener>,
   args: Vec<Value>,
 ) -> Result<(), String> {
   let full_path = path_arg(&args, 0)?;
@@ -1450,7 +1452,7 @@ pub fn open_media_file_checked(
     sink.emit("file-not-found", Vec::new());
     return Ok(());
   }
-  open_media_file(sink, args)
+  open_media_file(sink, opener, args)
 }
 
 /// Replace a video's thumbnail with a user-dropped image
@@ -1541,40 +1543,11 @@ pub fn replace_thumbnail(
   Ok(())
 }
 
-/// The command that hands `path` to the OS default application.
-/// Windows uses `explorer.exe` directly: through `cmd /c start` the
-/// path would be re-parsed by the shell, so `&` would split it into
-/// another command. As an argv entry it stays one argument.
-fn open_with_default_app_command(path: &Path) -> Command {
-  #[cfg(target_os = "windows")]
-  {
-    let mut command = Command::new("explorer.exe");
-    command.arg(path);
-    command
-  }
-  #[cfg(target_os = "macos")]
-  {
-    let mut command = Command::new("open");
-    command.arg(path);
-    command
-  }
-  #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-  {
-    let mut command = Command::new("xdg-open");
-    command.arg(path);
-    command
-  }
-}
-
-/// Open a file with the OS default application (playlist hand-off).
-fn open_with_default_app(path: &Path) -> Result<(), String> {
-  open_with_default_app_command(path)
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .spawn()
-    .map(|_| ())
-    .map_err(|error| format!("Cannot open {}: {error}", path.display()))
+/// The `.pls` hand-off error wording the old core helper produced;
+/// kept here so `create_playlist`'s `?` surfaces the same message now
+/// that the spawn itself lives in the shell's `Opener` impl.
+fn cannot_open_error(path: &Path, error: &str) -> String {
+  format!("Cannot open {}: {error}", path.display())
 }
 
 /// Create and play a .pls playlist (please-create-playlist in
@@ -1582,6 +1555,7 @@ fn open_with_default_app(path: &Path) -> Result<(), String> {
 /// file, then opened with the preferred player or the OS default.
 pub fn create_playlist(
   state: &Arc<VhaState>,
+  opener: &Arc<dyn Opener>,
   args: Vec<Value>,
 ) -> Result<(), String> {
   let Some(playlist) = args.get(0).and_then(Value::as_array) else {
@@ -1639,14 +1613,16 @@ pub fn create_playlist(
     .map_err(|error| format!("Cannot write {}: {error}", save_path.display()))?;
 
   if !exec_path.is_empty() {
+    // Fire-and-forget hand-off (spawn failure was silently ignored
+    // before): the shell's launch detaches and reaps in the
+    // background; a failed spawn is logged nowhere here, as before.
     let player = PathBuf::from(&exec_path);
-    std::thread::spawn(move || {
-      if let Ok(mut child) = Command::new(&player).arg(&save_path).spawn() {
-        let _ = child.wait();
-      }
-    });
+    let argv = vec![save_path.clone().into_os_string()];
+    let _ = opener.launch_player(&player, &argv);
   } else {
-    open_with_default_app(&save_path)?;
+    opener
+      .open_with_default_app(&save_path)
+      .map_err(|error| cannot_open_error(&save_path, &error))?;
   }
   Ok(())
 }
@@ -1733,6 +1709,56 @@ mod tests {
     fn allow_directory(&self, dir: &Path) -> Result<(), String> {
       self.allowed.lock().unwrap().push(dir.to_path_buf());
       Ok(())
+    }
+  }
+
+  /// Recording `Opener` fake: pins the *intent* the handlers pass to
+  /// the shell (default-app path, player argv, trash target) without
+  /// spawning anything. `fail` makes every call return that error so
+  /// the handler's error→event mapping can be pinned too.
+  #[derive(Default)]
+  struct RecordingOpener {
+    opened: Mutex<Vec<PathBuf>>,
+    launched: Mutex<Vec<(PathBuf, Vec<std::ffi::OsString>)>>,
+    trashed: Mutex<Vec<PathBuf>>,
+    fail: Option<String>,
+  }
+
+  impl RecordingOpener {
+    fn failing(error: &str) -> Self {
+      Self {
+        fail: Some(error.to_string()),
+        ..Self::default()
+      }
+    }
+    fn fail_as_err(&self) -> Result<(), String> {
+      match &self.fail {
+        Some(error) => Err(error.clone()),
+        None => Ok(()),
+      }
+    }
+  }
+
+  impl Opener for RecordingOpener {
+    fn open_with_default_app(&self, path: &Path) -> Result<(), String> {
+      self.opened.lock().unwrap().push(path.to_path_buf());
+      self.fail_as_err()
+    }
+    fn launch_player(
+      &self,
+      executable: &Path,
+      args: &[std::ffi::OsString],
+    ) -> Result<(), String> {
+      self
+        .launched
+        .lock()
+        .unwrap()
+        .push((executable.to_path_buf(), args.to_vec()));
+      self.fail_as_err()
+    }
+    fn delete_to_trash(&self, path: &Path) -> Result<(), String> {
+      self.trashed.lock().unwrap().push(path.to_path_buf());
+      self.fail_as_err()
     }
   }
 
@@ -2061,17 +2087,109 @@ mod tests {
   }
 
   #[test]
-  fn open_with_default_app_passes_the_path_as_one_argument() {
-    let path = Path::new("C:\\v\\a&b.mp4");
-    let command = open_with_default_app_command(path);
-    #[cfg(target_os = "windows")]
-    assert_eq!(command.get_program(), std::ffi::OsStr::new("explorer.exe"));
-    #[cfg(target_os = "macos")]
-    assert_eq!(command.get_program(), std::ffi::OsStr::new("open"));
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    assert_eq!(command.get_program(), std::ffi::OsStr::new("xdg-open"));
-    let args: Vec<_> = command.get_args().collect();
-    assert_eq!(args, [std::ffi::OsStr::new("C:\\v\\a&b.mp4")]);
+  fn open_media_file_passes_the_path_to_the_opener_as_one_intent() {
+    // The path (a literal '&' included) reaches the shell untouched
+    // as one path value; per-platform opener selection is the
+    // shell impl's job now.
+    let dir = temp_dir("open-ok");
+    let target = dir.join("a&b.mp4");
+    fs::write(&target, b"video").unwrap();
+
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let opener = Arc::new(RecordingOpener::default());
+    let open: Arc<dyn Opener> = opener.clone();
+    let result = open_media_file(
+      &sink,
+      &open,
+      vec![Value::String(target.to_string_lossy().to_string())],
+    );
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(opener.opened.lock().unwrap().as_slice(), [target].as_slice());
+    assert!(recording.events.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn open_media_at_timestamp_passes_player_path_and_split_args_to_the_opener() {
+    let dir = temp_dir("open-timestamp");
+    let target = dir.join("clip.mp4");
+    fs::write(&target, b"video").unwrap();
+    let player = dir.join("player.exe");
+
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let opener = Arc::new(RecordingOpener::default());
+    let open: Arc<dyn Opener> = opener.clone();
+    let result = open_media_at_timestamp(
+      &sink,
+      &open,
+      vec![
+        Value::String(player.to_string_lossy().to_string()),
+        Value::String(target.to_string_lossy().to_string()),
+        Value::String("--start-time=42 --fullscreen".to_string()),
+      ],
+    );
+
+    assert_eq!(result, Ok(()));
+    let launched = opener.launched.lock().unwrap();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(launched[0].0, player);
+    assert_eq!(
+      launched[0].1,
+      vec![
+        target.clone().into_os_string(),
+        std::ffi::OsString::from("--start-time=42"),
+        std::ffi::OsString::from("--fullscreen"),
+      ]
+    );
+    drop(launched);
+    assert!(recording.events.lock().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn opener_failures_map_to_file_not_found_events() {
+    let dir = temp_dir("open-fail");
+    let target = dir.join("clip.mp4");
+    fs::write(&target, b"video").unwrap();
+    let player = dir.join("player.exe");
+
+    // Preferred-player spawn failure → file-not-found (unchanged).
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let opener = Arc::new(RecordingOpener::failing("spawn refused"));
+    let open: Arc<dyn Opener> = opener.clone();
+    let result = open_media_at_timestamp(
+      &sink,
+      &open,
+      vec![
+        Value::String(player.to_string_lossy().to_string()),
+        Value::String(target.to_string_lossy().to_string()),
+        Value::String(String::new()),
+      ],
+    );
+    assert_eq!(result, Ok(()));
+    let events = recording.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "file-not-found");
+    drop(events);
+
+    // Default-app failure → file-not-found (unchanged).
+    let recording = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = recording.clone();
+    let result = open_media_file(
+      &sink,
+      &open,
+      vec![Value::String(target.to_string_lossy().to_string())],
+    );
+    assert_eq!(result, Ok(()));
+    let events = recording.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "file-not-found");
+    drop(events);
+    let _ = fs::remove_dir_all(&dir);
   }
 
   #[test]
@@ -2294,13 +2412,20 @@ mod tests {
     let state = Arc::new(VhaState::new().expect("state"));
     let recording = Arc::new(RecordingSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
+    let opener = Arc::new(RecordingOpener::default());
+    let open: Arc<dyn Opener> = opener.clone();
     let result = open_media_file_checked(
       &state,
       &sink,
+      &open,
       vec![Value::String(target.to_string_lossy().to_string())],
     );
 
     assert_eq!(result, Ok(()));
+    assert!(
+      opener.opened.lock().unwrap().is_empty(),
+      "the refusal must happen before any opener call"
+    );
     assert!(target.exists(), "refused file must stay untouched");
     let events = recording.events.lock().unwrap();
     assert_eq!(events.len(), 1);
@@ -2312,15 +2437,20 @@ mod tests {
 
   #[test]
   fn delete_media_file_missing_target_emits_nothing_in_both_modes() {
-    // Both branches (trash and dangerous unlink) fail on a missing
-    // temp target: no event, nothing real is recycled or unlinked.
+    // The trash branch goes through the fake opener, which reports
+    // the missing target as an error exactly like the real trash
+    // would; the dangerous branch unlinks and fails on the missing
+    // temp target. Both modes: no event, nothing removed.
     let dir = temp_dir("delete-missing");
     for dangerous in [false, true] {
       let recording = Arc::new(RecordingSink::default());
       let sink: Arc<dyn EventSink> = recording.clone();
+      let opener = Arc::new(RecordingOpener::failing("gone.mp4 does not exist"));
+      let open: Arc<dyn Opener> = opener.clone();
       let item = json!({ "partialPath": "", "fileName": "gone.mp4" });
       let result = delete_media_file(
         &sink,
+        &open,
         vec![
           Value::String(dir.to_string_lossy().to_string()),
           item,
@@ -2330,24 +2460,36 @@ mod tests {
       assert_eq!(result, Ok(()));
       assert!(recording.events.lock().unwrap().is_empty());
       assert!(!dir.join("gone.mp4").exists());
+      if dangerous {
+        assert!(opener.trashed.lock().unwrap().is_empty());
+      } else {
+        assert_eq!(
+          opener.trashed.lock().unwrap().as_slice(),
+          [dir.join("gone.mp4")].as_slice()
+        );
+      }
     }
     let _ = fs::remove_dir_all(&dir);
   }
 
   #[test]
   fn delete_media_file_dangerous_removes_temp_file_and_emits_deleted() {
-    // The dangerous branch unlinks the target; a temp-dir file is the
-    // only safe way to cover it. The trash branch is not exercised
-    // against a real file (it would move it to the recycle bin).
+    // The dangerous branch unlinks the target in core (plain fs);
+    // a temp-dir file is the only safe way to cover it. The trash
+    // branch never reaches the filesystem here: the fake opener
+    // records the intent instead of recycling a real file.
     let dir = temp_dir("delete-dangerous");
     let target = dir.join("gone.mp4");
     fs::write(&target, b"video").unwrap();
 
     let recording = Arc::new(RecordingSink::default());
     let sink: Arc<dyn EventSink> = recording.clone();
+    let opener = Arc::new(RecordingOpener::default());
+    let open: Arc<dyn Opener> = opener.clone();
     let item = json!({ "partialPath": "", "fileName": "gone.mp4" });
     let result = delete_media_file(
       &sink,
+      &open,
       vec![
         Value::String(dir.to_string_lossy().to_string()),
         item.clone(),
@@ -2356,6 +2498,7 @@ mod tests {
     );
 
     assert_eq!(result, Ok(()));
+    assert!(opener.trashed.lock().unwrap().is_empty());
     assert!(!target.exists());
     let events = recording.events.lock().unwrap();
     assert_eq!(events.len(), 1);
