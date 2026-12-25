@@ -33,21 +33,11 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::bins::BinsFile;
-use crate::contact_sheet::{
-    SHEET_COLUMNS, SHEET_GAP, SHEET_TILE_H, SHEET_TILE_W, compose_sheet, load_thumbnail, save_sheet,
-};
-use crate::export::csv::{input_dir_paths, metadata_csv};
-use crate::export::nfo::{nfo_export_note, write_nfo_files};
 use crate::i18n::{t, t_args};
-use crate::metadata_write::{
-    metadata_targets, metadata_write_note, output_dir_is_source_dir, write_metadata_targets,
-};
 use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
-use crate::playlists::{
-    Playlist, PlaylistItem, PlaylistsFile, add_item, contains_path, unique_name,
-};
+use crate::playlists::{PlaylistItem, PlaylistsFile, contains_path};
 use crate::protocol::{face_crop_url, media_url};
 use crate::query::{
     DupMode, GridRow, RangeState, SortMode, TokenMode, apply_duplicate_filter,
@@ -59,6 +49,7 @@ use crate::tags::{
     TagMutation, display_tags, item_matches_tag_filters, manual_tag_suggestion,
 };
 
+mod actions;
 mod bins_panel;
 mod duplicates_panel;
 mod export_ui;
@@ -92,8 +83,11 @@ use self::semantic_ui::{
     sort_by_similarity,
 };
 use self::export_ui::{
-    CONTACT_SHEET_MAX_TILES, SubtitleFormat, contact_sheet_batch, contact_sheet_sources,
-    reveal_in_file_manager, start_subtitle_export, transcription_queue,
+    SubtitleFormat, reveal_in_file_manager, start_subtitle_export, transcription_queue,
+};
+use self::actions::{
+    add_to_playlist, confirm_delete, create_playlist_with_items, start_contact_sheet_export,
+    start_csv_export, start_metadata_export, start_nfo_export,
 };
 use self::filters::TagFilterRow;
 pub(crate) use self::grid::ViewMode;
@@ -108,10 +102,7 @@ use self::grid::{
     visible_rows_for,
 };
 use self::meta_editor::{ExtendedPropertiesEditor, MetaEditor};
-use self::playlists_panel::{
-    PlaylistPanel, copy_playlist_thumbnails, new_playlist_id, persist_playlists,
-    playlist_item_from_grid_item,
-};
+use self::playlists_panel::{PlaylistPanel, playlist_item_from_grid_item};
 pub(crate) use self::playlists_panel::hub_asset_folder;
 use self::smart_bins_panel::SmartBinsPanel;
 pub use self::tiles::{GridItem, map_images};
@@ -2949,220 +2940,65 @@ pub fn HomeView(
                 button {
                     class: "btn",
                     title: t("home.csv.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
+                    onclick: {
                         let hub = csv_hub.clone();
-                        let extended = csv_extended.read().clone();
-                        let mut open = export_dialog_open;
-                        let mut note = csv_export_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new()
-                                .set_file_name("video-hub-metadata.csv")
-                                .add_filter("CSV", &["csv"])
-                                .save_file()
-                                .await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let path = handle.path().to_path_buf();
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            std::thread::spawn(move || {
-                                let images = hub
-                                    .get("images")
-                                    .and_then(Value::as_array)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let csv = metadata_csv(&images, &input_dir_paths(&hub), &extended);
-                                let note_text = match std::fs::write(&path, csv.as_bytes()) {
-                                    Ok(()) => t_args(
-                                        "home.csv.exported",
-                                        &[("path", &path.display().to_string())],
-                                    ),
-                                    Err(error) => t_args(
-                                        "home.csv.failed",
-                                        &[("error", &error.to_string())],
-                                    ),
-                                };
-                                let _ = tx.send(note_text);
-                            });
-                            if let Ok(note_text) = rx.await {
-                                note.set(note_text);
-                            }
-                        });
+                        let extended_signal = csv_extended;
+                        move |_| {
+                            let extended = extended_signal.read().clone();
+                            start_csv_export(hub.clone(), extended, export_dialog_open, csv_export_status);
+                        }
                     },
                     {t("home.csv.button")}
                 }
                 button {
                     class: "btn",
                     title: t("home.nfo.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
+                    onclick: {
                         let hub = nfo_hub.clone();
-                        let mut open = export_dialog_open;
-                        let mut note = nfo_export_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let root = handle.path().to_path_buf();
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            std::thread::spawn(move || {
-                                let images = hub
-                                    .get("images")
-                                    .and_then(Value::as_array)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let note_text = match write_nfo_files(&root, &images) {
-                                    Ok((written, skipped)) => {
-                                        nfo_export_note(written, skipped)
-                                    }
-                                    Err(error) => {
-                                        t_args("home.nfo.failed", &[("error", &error.to_string())])
-                                    }
-                                };
-                                let _ = tx.send(note_text);
-                            });
-                            if let Ok(note_text) = rx.await {
-                                note.set(note_text);
-                            }
-                        });
+                        move |_| start_nfo_export(hub.clone(), export_dialog_open, nfo_export_status),
                     },
                     {t("home.nfo.button")}
                 }
                 button {
                     class: "btn",
                     title: t("home.metadata.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
+                    onclick: {
                         let hub = metadata_hub.clone();
                         let items_now = metadata_items.clone();
                         let display = metadata_display.clone();
                         let selected = metadata_selection.clone();
-                        let mut open = export_dialog_open;
-                        let mut note = metadata_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let root = handle.path().to_path_buf();
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            std::thread::spawn(move || {
-                                let targets =
-                                    metadata_targets(&root, &hub, &items_now, &display, &selected);
-                                let note_text = if targets.is_empty() {
-                                    t("home.metadata.noTargets")
-                                } else if targets
-                                    .iter()
-                                    .any(|target| output_dir_is_source_dir(&target.input, &root))
-                                {
-                                    t("home.metadata.sameFolder")
-                                } else {
-                                    let summary = write_metadata_targets(&targets);
-                                    metadata_write_note(
-                                        summary.written,
-                                        summary.skipped,
-                                        summary.failed,
-                                    )
-                                };
-                                let _ = tx.send(note_text);
-                            });
-                            if let Ok(note_text) = rx.await {
-                                note.set(note_text);
-                            }
-                        });
+                        move |_| {
+                            start_metadata_export(
+                                hub.clone(),
+                                items_now.clone(),
+                                display.clone(),
+                                selected.clone(),
+                                export_dialog_open,
+                                metadata_status,
+                            );
+                        }
                     },
                     {t("home.metadata.button")}
                 }
                 button {
                     class: "btn",
                     title: t("home.contactSheet.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
-                        let display = sheet_display.clone();
-                        let items_for_sheet = sheet_items.clone();
+                    onclick: {
                         let hub = sheet_hub.clone();
-                        let hub_path_now = hub_path.read().clone();
-                        let mut open = export_dialog_open;
-                        let mut note = sheet_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new()
-                                .set_file_name("contact-sheet.png")
-                                .add_filter("PNG", &["png"])
-                                .save_file()
-                                .await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let Some(asset_folder) = hub_asset_folder(&hub_path_now, &hub) else {
-                                note.set(t("home.contactSheet.noAssetFolder"));
-                                return;
-                            };
-                            let sources =
-                                contact_sheet_sources(&items_for_sheet, &display, &asset_folder);
-                            let (sources, truncated) = contact_sheet_batch(&sources);
-                            let mut tiles = Vec::new();
-                            for source in sources {
-                                if let Some(tile) =
-                                    load_thumbnail(source, SHEET_TILE_W, SHEET_TILE_H)
-                                {
-                                    tiles.push(tile);
-                                }
-                            }
-                            if tiles.is_empty() {
-                                note.set(t("home.contactSheet.noTargets"));
-                                return;
-                            }
-                            let skipped = sources.len() - tiles.len();
-                            let sheet = compose_sheet(
-                                &tiles,
-                                SHEET_COLUMNS,
-                                SHEET_TILE_W,
-                                SHEET_TILE_H,
-                                SHEET_GAP,
+                        let items_for_sheet = sheet_items.clone();
+                        let display = sheet_display.clone();
+                        let hub_path_signal = hub_path;
+                        move |_| {
+                            let hub_path_now = hub_path_signal.read().clone();
+                            start_contact_sheet_export(
+                                hub_path_now,
+                                hub.clone(),
+                                items_for_sheet.clone(),
+                                display.clone(),
+                                export_dialog_open,
+                                sheet_status,
                             );
-                            let limit_note = if truncated {
-                                t_args(
-                                    "home.contactSheet.truncated",
-                                    &[("limit", &CONTACT_SHEET_MAX_TILES.to_string())],
-                                )
-                            } else {
-                                String::new()
-                            };
-                            match save_sheet(handle.path(), &sheet) {
-                                Ok(()) => note.set(if skipped > 0 {
-                                    t_args(
-                                        "home.contactSheet.exportedSkipped",
-                                        &[
-                                            ("written", &tiles.len().to_string()),
-                                            ("skipped", &skipped.to_string()),
-                                            ("limit", &limit_note),
-                                        ],
-                                    )
-                                } else {
-                                    t_args(
-                                        "home.contactSheet.exported",
-                                        &[
-                                            ("written", &tiles.len().to_string()),
-                                            ("limit", &limit_note),
-                                        ],
-                                    )
-                                }),
-                                Err(error) => note.set(t_args(
-                                    "home.contactSheet.failed",
-                                    &[("error", &error.to_string())],
-                                )),
-                            }
-                        });
+                        }
                     },
                     {t("home.contactSheet.button")}
                 }
@@ -5326,20 +5162,14 @@ pub fn HomeView(
                                                                 key: "menu-playlist-{row_id}",
                                                                 class: "context-menu-item",
                                                                 onclick: move |_| {
-                                                                    let mut next = row_playlists.read().clone();
-                                                                    let mut changed = false;
-                                                                    for target in &row_targets {
-                                                                        changed |= add_item(&mut next, &row_id, target.clone());
-                                                                    }
-                                                                    if changed {
-                                                                        persist_playlists(
-                                                                            &next,
-                                                                            &mut row_playlists,
-                                                                            row_load_failed,
-                                                                            &mut row_note,
-                                                                        );
-                                                                    }
-                                                                    copy_playlist_thumbnails(&row_targets, row_asset.as_deref());
+                                                                    add_to_playlist(
+                                                                        row_playlists,
+                                                                        row_note,
+                                                                        row_load_failed,
+                                                                        &row_id,
+                                                                        &row_targets,
+                                                                        row_asset.as_deref(),
+                                                                    );
                                                                 },
                                                                 if row_all_in { span { "✓" } }
                                                                 "{row_name}"
@@ -5357,32 +5187,13 @@ pub fn HomeView(
                                                         button {
                                                             class: "context-menu-item",
                                                             onclick: move |_| {
-                                                                let mut next = new_playlists.read().clone();
-                                                                let existing: Vec<String> = next
-                                                                    .playlists
-                                                                    .iter()
-                                                                    .map(|playlist| playlist.name.clone())
-                                                                    .collect();
-                                                                let existing_refs: Vec<&str> =
-                                                                    existing.iter().map(String::as_str).collect();
-                                                                let name = unique_name("", &existing_refs);
-                                                                let id = new_playlist_id(&next.playlists);
-                                                                next.playlists.push(Playlist {
-                                                                    id: id.clone(),
-                                                                    name,
-                                                                    pinned: false,
-                                                                    items: Vec::new(),
-                                                                });
-                                                                for target in &new_targets {
-                                                                    add_item(&mut next, &id, target.clone());
-                                                                }
-                                                                persist_playlists(
-                                                                    &next,
-                                                                    &mut new_playlists,
+                                                                create_playlist_with_items(
+                                                                    new_playlists,
+                                                                    new_note,
                                                                     new_load_failed,
-                                                                    &mut new_note,
+                                                                    &new_targets,
+                                                                    new_asset.as_deref(),
                                                                 );
-                                                                copy_playlist_thumbnails(&new_targets, new_asset.as_deref());
                                                             },
                                                             {t("home.menu.newPlaylist")}
                                                         }
@@ -5516,109 +5327,15 @@ pub fn HomeView(
                                             button {
                                                 class: "btn btn-danger",
                                                 onclick: move |_| {
-                                                    // Core's `delete_media_file`
-                                                    // prints trash failures to
-                                                    // stderr and still returns
-                                                    // Ok(()), so the Err branch
-                                                    // alone can never report a
-                                                    // failed trash: the target
-                                                    // path's existence after the
-                                                    // call is the only reliable
-                                                    // success signal.
-                                                    let mut deleted_indices: Vec<usize> = Vec::new();
-                                                    let mut failed: Vec<String> = Vec::new();
-                                                    {
-                                                        let hub = &confirm_hub;
-                                                        let grid_items = map_images(hub);
-                                                        for index in confirm_targets.iter().copied() {
-                                                            let Some(grid_item) = grid_items
-                                                                .iter()
-                                                                .find(|item| item.index == index)
-                                                            else {
-                                                                continue;
-                                                            };
-                                                            let Some(json_item) = hub
-                                                                .get("images")
-                                                                .and_then(Value::as_array)
-                                                                .and_then(|images| images.get(index))
-                                                                .cloned()
-                                                            else {
-                                                                continue;
-                                                            };
-                                                            let Some(base_path) =
-                                                                source_root_for(hub, grid_item)
-                                                            else {
-                                                                failed.push(t_args(
-                                                                    "home.delete.sourceMissing",
-                                                                    &[("name", &grid_item.file_name)],
-                                                                ));
-                                                                continue;
-                                                            };
-                                                            let target = vha_core::hub::video_path(
-                                                                std::path::Path::new(base_path),
-                                                                &grid_item.partial_path,
-                                                                &grid_item.file_name,
-                                                            );
-                                                            // One item per call: core trashes the
-                                                            // file and emits `file-deleted` on
-                                                            // success.
-                                                            if let Err(error) =
-                                                                vha_core::handlers::delete_media_file(
-                                                                    &confirm_sink,
-                                                                    vec![
-                                                                        Value::String(base_path.to_string()),
-                                                                        json_item,
-                                                                        Value::Bool(false),
-                                                                    ],
-                                                                )
-                                                            {
-                                                                failed.push(format!(
-                                                                    "{}: {error}",
-                                                                    grid_item.file_name
-                                                                ));
-                                                                continue;
-                                                            }
-                                                            // The file still being there means
-                                                            // the trash did not happen (core
-                                                            // swallowed the error).
-                                                            if target.exists() {
-                                                                failed.push(t_args(
-                                                                    "home.delete.notTrashed",
-                                                                    &[("path", &target.display().to_string())],
-                                                                ));
-                                                            } else {
-                                                                deleted_indices.push(index);
-                                                            }
-                                                        }
-                                                    }
-                                                    if !failed.is_empty() {
-                                                        let more = if failed.len() > 1 {
-                                                            t_args(
-                                                                "home.delete.more",
-                                                                &[("count", &(failed.len() - 1).to_string())],
-                                                            )
-                                                        } else {
-                                                            String::new()
-                                                        };
-                                                        confirm_status.set(t_args(
-                                                            "home.delete.failed",
-                                                            &[("error", &failed[0]), ("more", &more)],
-                                                        ));
-                                                    }
-                                                    // Keep the failed items
-                                                    // selected (and in the hub)
-                                                    // so the user can retry;
-                                                    // only the items actually
-                                                    // trashed leave the
-                                                    // selection.
-                                                    {
-                                                        let mut selection = confirm_selection.write();
-                                                        for index in deleted_indices {
-                                                            selection.remove(&index);
-                                                        }
-                                                    }
-                                                    confirm_menu.set(None);
-                                                    confirm_close.set(None);
+                                                    confirm_delete(
+                                                        &confirm_targets,
+                                                        &confirm_hub,
+                                                        &confirm_sink,
+                                                        confirm_selection,
+                                                        confirm_status,
+                                                        confirm_menu,
+                                                        confirm_close,
+                                                    );
                                                 },
                                                 {t("common.delete")}
                                             }
