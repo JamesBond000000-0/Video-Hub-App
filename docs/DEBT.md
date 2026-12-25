@@ -15,3 +15,4 @@ ponytail-debt スキルで再収集できる。
 | `crates/vha-core/src/model_download.rs` (ASR) | 小型 JSON の SHA は固定リビジョンで計算した値。上流がリビジョンを変えたら更新が必要 | モデルのリビジョンを上げる時 |
 | `crates/vha-core/src/handlers.rs` (replace_thumbnail) | サムネイル変換は60秒で打ち切られる（旧来は無制限だったがハング時にスレッドを占有した） | 巨大なドロップ画像で60秒を超える報告があったら |
 | `crates/vha-core/src/face_infer.rs:265` | 到達不能な5バリアント（Cancelled/ChildStateUnavailable/Register/StdoutJoin/StdoutRead）を "ffmpeg wait failed" 1メッセージに集約 | job結合またはstdout捕捉の呼び出しが追加されたら |
+| `apps/vha-desktop/src/persons_vm.rs` | VM変換の一部（BatchMode::label/help、batch_note、scan notes）がグローバル i18n カタログ（t/t_args）を読み、厳密には純粋でない | VM層を core へ移す時、または i18n を注入可能にする時 |

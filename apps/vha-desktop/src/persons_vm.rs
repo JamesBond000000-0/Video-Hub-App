@@ -1,4 +1,4 @@
-//! Persons view-model conversions (Phase 5 Task 17): pure
+//! Persons view-model conversions (Phase 5 Task 17):
 //! payload -> VM conversions split out of `persons.rs`;
 //! the `PersonsView` component stays in `persons.rs` and
 //! re-exports these items as `crate::persons::...`.
@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
+// shortcut: BatchMode::label/help, batch_note and the scan notes read the global i18n catalog via t/t_args, so these helpers are not strictly pure; revisit when the VM layer moves to core or i18n is injected.
 use crate::i18n::{t, t_args};
 
 /// View model for one person card / sidebar row, derived from a
@@ -582,7 +583,7 @@ pub(crate) fn group_key(group: &GroupVm) -> String {
 /// Earliest sampled second per person (from that person's groups'
 /// times), for the card "first at" line. Unassigned groups and
 /// persons without times are absent from the map.
-fn earliest_time_by_person(payload: &Value) -> HashMap<String, f64> {
+pub(super) fn earliest_time_by_person(payload: &Value) -> HashMap<String, f64> {
     let mut earliest: HashMap<String, f64> = HashMap::new();
     for group in all_groups(payload) {
         if group.person_id.is_empty() {

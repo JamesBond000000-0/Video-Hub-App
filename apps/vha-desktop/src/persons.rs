@@ -4,6 +4,7 @@
 //! into view models, orderings, labels, crop-kind selection, and
 //! face-settings defaults; plus the Persons screen view (Task 4)
 //! consuming them and the detected-faces viewer panel (Task 5).
+//! The pure conversions themselves live in `persons_vm` (Phase 5 Task 17) and are re-exported below.
 
 use std::sync::Arc;
 
