@@ -20,6 +20,7 @@ pub mod sleep;
 pub mod state;
 pub mod storage;
 pub mod subtitles;
+pub mod tools;
 pub mod transcript;
 #[cfg(feature = "transcribe")]
 pub mod transcription;

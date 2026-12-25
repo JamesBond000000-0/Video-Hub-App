@@ -16,8 +16,8 @@
 //! lands on CPU, exactly like a machine without the CUDA libraries.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,11 +25,10 @@ use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use serde_json::{Value, json};
-use wait_timeout::ChildExt;
 
 use crate::face::{FaceStore, ScannedFace};
 use crate::state::VhaState;
-use crate::{EventSink, JobCtx, face_cluster};
+use crate::{EventSink, JobCtx, face_cluster, tools::{self, ToolError}};
 
 // ---------------------------------------------------------------------------
 // Raw images and image operations (image-ops.ts)
@@ -201,9 +200,7 @@ pub fn to_blob(img: &RawImage, mean: f32, std: f32) -> Vec<f32> {
 // ---------------------------------------------------------------------------
 
 fn ffmpeg_path() -> PathBuf {
-  std::env::var_os("VHA_FFMPEG_PATH")
-    .map(PathBuf::from)
-    .unwrap_or_else(|| PathBuf::from("ffmpeg"))
+  tools::ffmpeg_path()
 }
 
 /// The generateFaceFrameArgs arguments from main-extract.ts, plus
@@ -249,62 +246,33 @@ pub fn run_ffmpeg(args: &[String]) -> Result<(), String> {
 }
 
 /// Run ffmpeg and give up after `timeout`; the error carries the last
-/// 300 characters of stderr. Stderr is drained on a thread *while*
-/// ffmpeg runs: reading it only after exit deadlocks once ffmpeg fills
-/// the OS pipe buffer (~64 KB) — it would block writing while we wait
-/// out the full timeout.
+/// 300 characters of stderr. Execution lives in `tools::run_tool`
+/// (stderr is drained on a thread while ffmpeg runs, so a full pipe
+/// buffer cannot deadlock the wait); this wrapper keeps the face
+/// pipeline's long-standing error wording.
 pub fn run_ffmpeg_with_timeout(args: &[String], timeout: Duration) -> Result<(), String> {
-  use std::io::Read;
-  let mut child = Command::new(ffmpeg_path())
-    .args(args)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped())
-    .spawn()
-    .map_err(|error| format!("Cannot start ffmpeg: {error}"))?;
-  let reader = child.stderr.take().map(|mut pipe| {
-    std::thread::spawn(move || {
-      let mut buf: Vec<u8> = Vec::new();
-      let mut chunk = [0u8; 4096];
-      loop {
-        match pipe.read(&mut chunk) {
-          Ok(0) | Err(_) => break,
-          Ok(n) => {
-            buf.extend_from_slice(&chunk[..n]);
-            // Keep only a bounded tail; the full log is never needed.
-            if buf.len() > 16_384 {
-              buf.drain(..buf.len() - 8_192);
-            }
-          }
-        }
+  let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
+  let output = tools::run_tool(&ffmpeg_path(), argv, timeout, false, true, None)
+    .map_err(|error| match error {
+      ToolError::Spawn { source, .. } => format!("Cannot start ffmpeg: {source}"),
+      ToolError::Timeout { .. } => "ffmpeg timed out".to_string(),
+      ToolError::Wait { source, .. } => format!("ffmpeg wait failed: {source}"),
+      ToolError::Cancelled
+      | ToolError::ChildStateUnavailable
+      | ToolError::Register(_)
+      | ToolError::StdoutJoin
+      | ToolError::StdoutRead(_) => {
+        // shortcut: unreachable variants share one message, when a job-bound or stdout-capturing caller is added.
+        "ffmpeg wait failed".to_string()
       }
-      buf
-    })
-  });
-  let collect_stderr = |reader: Option<std::thread::JoinHandle<Vec<u8>>>| -> String {
-    match reader {
-      Some(handle) => String::from_utf8_lossy(&handle.join().unwrap_or_default()).into_owned(),
-      None => String::new(),
-    }
-  };
-  match child.wait_timeout(timeout) {
-    Ok(Some(status)) => {
-      let stderr = collect_stderr(reader);
-      if status.success() {
-        Ok(())
-      } else {
-        let tail: String = stderr.chars().rev().take(300).collect::<String>()
-          .chars().rev().collect();
-        Err(format!("ffmpeg exited {status}: {tail}"))
-      }
-    }
-    Ok(None) => {
-      let _ = child.kill();
-      let _ = child.wait();
-      let _ = collect_stderr(reader);
-      Err("ffmpeg timed out".to_string())
-    }
-    Err(error) => Err(format!("ffmpeg wait failed: {error}")),
+    })?;
+  if output.status.success() {
+    Ok(())
+  } else {
+    let stderr = String::from_utf8_lossy(&output.stderr_tail).into_owned();
+    let tail: String = stderr.chars().rev().take(300).collect::<String>()
+      .chars().rev().collect();
+    Err(format!("ffmpeg exited {}: {tail}", output.status))
   }
 }
 
@@ -1983,6 +1951,7 @@ mod tests {
   #[cfg(unix)]
   #[test]
   fn scan_pipeline_end_to_end() {
+    use std::process::Command;
     let Some(spike) = spike_dir() else {
       return;
     };

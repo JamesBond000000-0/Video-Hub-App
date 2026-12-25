@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 use crate::{
   AssetAccess, EventSink, JobCtx, hub, media, settings,
   state::{CurrentHub, VhaState},
+  tools,
 };
 
 fn required_arg<'a>(args: &'a [Value], index: usize) -> Result<&'a Value, String> {
@@ -1479,7 +1480,7 @@ pub fn replace_thumbnail(
     .max(16);
   let width = (height * 16) / 9;
   let target = hub.asset_folder.join("thumbnails").join(format!("{hash}.jpg"));
-  let ffmpeg = media::ffmpeg_executable();
+  let ffmpeg = tools::ffmpeg_path();
   let sink = sink.clone();
   std::thread::spawn(move || {
     // Write to a temp sibling first and rename over the final
@@ -1497,15 +1498,27 @@ pub fn replace_thumbnail(
     let filter = format!(
       "scale=w={width}:h={height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
     );
-    let result = Command::new(&ffmpeg)
-      .args(["-y", "-i"])
-      .arg(&incoming)
-      .args(["-vf", &filter])
-      .arg(&tmp_target)
-      .stdin(std::process::Stdio::null())
-      .stdout(std::process::Stdio::null())
-      .stderr(std::process::Stdio::null())
-      .status();
+    // Bounded run (was an unbounded `.status()`): a hung ffmpeg can no
+    // longer wedge this thread forever. Failure wording below is the
+    // shared runner's, which names the executable and the budget.
+    let result = tools::run_tool(
+      &ffmpeg,
+      vec![
+        std::ffi::OsString::from("-y"),
+        std::ffi::OsString::from("-i"),
+        incoming.clone().into_os_string(),
+        std::ffi::OsString::from("-vf"),
+        filter.into(),
+        tmp_target.clone().into_os_string(),
+      ],
+      std::time::Duration::from_secs(60),
+      false,
+      false,
+      None,
+    )
+    .map(|output| output.status);
+    // `run_tool` folds spawn/wait/timeout failures into `Err`; the
+    // match arms below keep their original per-branch diagnostics.
     match result {
       Ok(status) if status.success() => match fs::rename(&tmp_target, &target) {
         Ok(()) => sink.emit("thumbnail-replaced", Vec::new()),
