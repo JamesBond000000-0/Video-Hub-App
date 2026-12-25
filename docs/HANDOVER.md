@@ -322,9 +322,14 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   names match `build-payload.ps1` exactly, fetched ffmpeg runs), then
   `packaging/build-payload.ps1` completed end to end (`cargo build
   --release` 21m45s; `dist/payload/` = exe 28.5MiB + ffmpeg/ffprobe +
-  ORT DLLs + libtorch DLLs, 623MiB total). Remaining unverified: GUI
-  journeys (`gate-regression/*.ps1`, tray/close-veto, cancel→open AV
-  residual) unrun on this branch.
+  ORT DLLs + libtorch DLLs, 623MiB total).
+- GUI journeys (2026-12-26): launch→header buttons→real Settings
+  screen→wizard→clean close smoke passes; the cancel→open APPCRASH
+  repro (`gate-regression/task5b-cancel-open-crash.ps1`, WizardMidImport
+  configuration) **SURVIVED** in both esc and confirm variants (clean
+  exit 0, original hub SHA unchanged) — the AV residual did not
+  reproduce. Still unrun: dirty-close veto dialog journey
+  (`task7-close-trials.ps1`) and the broader gate-regression suite.
 - Carried-minor dispositions (Task 33): `set_resource_dir_hint` deleted
   (zero callers; its once-set hint was never consumed); unconsumed
   desktop `with_context(opener)` provision dropped (no
