@@ -2030,6 +2030,13 @@ pub fn HomeView(
     // Details row can be mounted simultaneously — a row attempt
     // never mirrors into the same item's pane (probe (d)).
     let rename_attempt = use_signal(|| None::<(usize, bool)>);
+    // Memo caches for the per-render derivations below (items from the
+    // hub object, persons from the face payload): keyed by exact value
+    // equality, so a hit is behavior-identical to recomputing. Declared
+    // before the no-hub early return (hooks rule); accessed only via
+    // write guards here, never subscribed to.
+    let mut items_cache = use_signal(|| None::<(Value, Vec<GridItem>)>);
+    let mut persons_cache = use_signal(|| None::<(Value, Vec<PersonVm>)>);
     // Regex error-flag sync (Task 2): the App-owned `regex_error`
     // Signal mirrors "current pattern is invalid" for Task 3's
     // note styling. The pipeline/toolbar use the same render's
@@ -2060,13 +2067,36 @@ pub fn HomeView(
         };
     };
 
-    let items = map_images(&hub_object);
-    // Persons derived from the slim payload each render (model
-    // mismatch / missing index simply yields no persons, so the
-    // sidebar stays hidden). The per-render `map_images` cost on
-    // mousemove (HANDOVER residual) is out of scope here.
+    // Memoized derivations (see cache declarations above): scroll /
+    // mousemove re-renders reuse the previous result while the hub
+    // object / face payload are unchanged.
+    let items = {
+        let mut cache = items_cache.write();
+        match cache.as_ref() {
+            Some((cached_hub, cached_items)) if *cached_hub == hub_object => cached_items.clone(),
+            _ => {
+                let items = map_images(&hub_object);
+                *cache = Some((hub_object.clone(), items.clone()));
+                items
+            }
+        }
+    };
     let face_payload = face_index.read().clone();
-    let persons = persons_from_payload(&face_payload);
+    // Persons derived from the slim payload (model mismatch / missing
+    // index simply yields no persons, so the sidebar stays hidden).
+    let persons = {
+        let mut cache = persons_cache.write();
+        match cache.as_ref() {
+            Some((cached_payload, cached_persons)) if *cached_payload == face_payload => {
+                cached_persons.clone()
+            }
+            _ => {
+                let persons = persons_from_payload(&face_payload);
+                *cache = Some((face_payload.clone(), persons.clone()));
+                persons
+            }
+        }
+    };
     let person_filter_now = person_filter.read().clone();
     // The side rail is the persons list: shown when that sidebar is
     // enabled, not hidden by the `hideSidebar` shortcut toggle, and
