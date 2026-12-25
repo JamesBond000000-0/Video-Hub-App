@@ -396,6 +396,7 @@ const ASR_MODEL_SIZES: [(&str, u64); 4] = [
   ("model.safetensors", 912_147_414),
 ];
 
+/// shortcut: small-file digests computed at the pinned revision, recompute on revision bump (docs/DEBT.md)
 /// Known SHA-256 values at [`ASR_MODEL_REVISION`], verified while the
 /// file streams in. `model.safetensors` is the LFS object id published
 /// by Hugging Face; the small JSON/tokenizer files are not LFS objects,

@@ -183,3 +183,60 @@ Key documents: `docs/superpowers/specs/2026-12-13-dioxus-desktop-migration-desig
 `tools/dioxus-spike/GATE_RESULTS.md` (entry conditions 1–11 + Phase 1B/2
 completion records), `tools/dioxus-spike/SPIKE_RESULTS.md`,
 `TAURI_MIGRATION.md`.
+
+## Full-code audit vs new AGENTS policy (2026-12-25)
+
+- `AGENTS.md` gained a 設計方針 section: separation of concerns, MVC mapped
+  to this stack (Model=`vha-core`, View=Dioxus render+forward, Controller=
+  desktop handlers/signals, shells=adapters only), DRY (identical→one
+  procedure, similar→parameterized; otherwise `shortcut:`+DEBT), tests pin
+  identical behavior for behavior-preserving changes, and tasks split to
+  <200k context. `src-tauri/` is a live adapter (audit subject);
+  Angular/Electron + spike are the frozen reference frame.
+- Method: 6 fresh read-only subagents (core / big desktop screens /
+  panels+domain / platform+query+metadata / shells+fork+spike / legacy
+  frame), grep + targeted reads, no builds/tests run. Controller
+  spot-verified load-bearing claims (core `settings.rs` 0 tests,
+  `shortcut:` absent in core, OS IO in `handlers.rs`, `query.rs`→`GridItem`).
+- Headline gaps: Model logic stranded in desktop (`query.rs` coupled to
+  View type `GridItem`, domain half of `metadata_lookup.rs`,
+  persons VM conversions, tags/playlists/bins/series/smart_bins/
+  duplicates/statistics model+stores); god components (`HomeView` ~4170
+  lines, `App` ~2827 + `handle_event` ~862); core `handlers.rs` does OS IO
+  (explorer/player/trash/ffmpeg) with no Opener trait; `state.rs` god-state
+  (domain + child processes + watchers + embedded i18n); DRY clusters
+  (`unique_name`×4, panel `persist_*`/`apply_*`×4, `commit_*`×6 despite
+  generic `commit_edit`, `string_field` across crates, sidecar save
+  duplicated in transcript/semantic bypassing `storage::write_atomic`,
+  tool resolution×3, `window_state` own atomic save).
+- Tests: attribute counts core 161 / desktop 578 / `src-tauri` 0 / legacy
+  0 spec files — the 61/62 counts above are Phase-2-era and stale; pass
+  status unverified (desktop needs `LIBTORCH`). Holes: core handlers
+  security branches (rename guard, trash delete, non-media refusal),
+  core `settings.rs` (0), `face_cluster` (~1010 lines, 1 test),
+  `meta_editor`/`duplicates_panel` (0), only 1 SSR test across
+  home/app/settings.rs, `json_store` failure branches, `query.rs`
+  dead-code predicates tested while production regex path lives in
+  `home.rs` (divergence risk).
+- Shells: Tauri `just_started` is still a handler body in the shell
+  (`ipc.rs:116-166`); desktop `AssetAccess` is a no-op vs Tauri's real
+  grant (contract divergence); `scripts/test-all.ps1` exits 0 when the
+  desktop suite is skipped and never runs fork/spike tests; desktop
+  `main.rs` includes the Tauri `icon.ico` by relative path.
+- Legacy frame: `src/` is dual-use (Electron + Tauri spike hunks), IPC
+  contract scattered 4 ways; face/extract function-name parity with core
+  is exact (good reference); face-settings defaults exist 3×.
+- Suggested order (each task <200k, characterization tests first):
+  1) pin untested security/save branches + SSR harness for the HomeView
+  pipeline; 2) low-risk DRY (`string_field`, `unique_name`, sidecar
+  helper, time seed); 3) panel persist/popover generalization and
+  `commit_*` onto `commit_edit`; 4) move query predicates, metadata
+  domain half, persons VM, and domain stores into core behind DTOs;
+  5) split god files (home/settings/app, handlers Opener trait,
+  `face_infer` image_ops, `state` watchers/children); 6) shell fixes
+  (`just_started`→core, AssetAccess contract test, test-all strict mode,
+  shared icon path); 7) legacy parity-doc (channel/function-pair tables,
+  do-not-copy security list) and spike probe retirement.
+- Not done: no code fixes beyond AGENTS/HANDOVER text and one
+  `shortcut:` comment alignment (`model_download.rs`, matching DEBT.md).
+  No tests were run during this audit.
