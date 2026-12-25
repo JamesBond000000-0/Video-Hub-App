@@ -29,10 +29,12 @@ use crate::close_state::{
 };
 use crate::i18n::{t, t_args};
 use crate::sink::EventReceiverSlot;
-use crate::smart_bins::{
-    FilterSnapshot, RangeEnabled, RangeSnapshot, SmartBinsFile, load_smart_bins,
-};
+use crate::smart_bins::{FilterSnapshot, RangeEnabled, RangeSnapshot};
 use crate::tags::{TagMutation, TagSort};
+
+mod startup;
+
+use startup::load_initial_state;
 
 /// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
 const APP_CSS: &str = include_str!("../assets/app.css");
@@ -1832,31 +1834,16 @@ pub fn App() -> Element {
     let sink = use_context::<Arc<dyn vha_core::EventSink>>();
     let assets = use_context::<Arc<dyn vha_core::AssetAccess>>();
 
-    // Startup settings load (once): core `settings::load` of the file
-    // `VhaState` resolved. Missing file => default empty object; load
-    // error => empty object + status note + the load-failed flag that
-    // blocks every later settings save (the fallback must never
-    // overwrite a malformed-but-real settings.json).
+    // Startup loads (once): settings + the four sidecar stores,
+    // with their load-failed flags. All IO lives in
+    // `app/startup.rs`; this seeds its Signals from the returned
+    // initial state (same first-render values and failure contracts).
     let state_for_load = state.clone();
-    let initial = use_hook(move || {
-        state_for_load.mark_frontend_ready();
-        let loaded = match vha_core::settings::load(&state_for_load.settings_file()) {
-            Ok(Some(value)) => (value, None, false, None),
-            Ok(None) => (serde_json::json!({}), None, false, None),
-            Err(error) => (
-                serde_json::json!({}),
-                Some(format!("settings load failed: {error}")),
-                true,
-                Some(error),
-            ),
-        };
-        // Select the UI language once at startup; the settings screen
-        // re-initializes it right after a language change is saved.
-        crate::i18n::init(&crate::settings::language(&loaded.0));
-        loaded
-    });
-    let (initial_settings, initial_note, initial_load_failed, initial_load_error) =
-        initial.clone();
+    let initial = use_hook(move || load_initial_state(&state_for_load));
+    let initial_settings = initial.settings.clone();
+    let initial_note = initial.settings_note.clone();
+    let initial_load_failed = initial.settings_load_failed;
+    let initial_load_error = initial.settings_load_error.clone();
 
     let mut screen = use_signal(|| Screen::Home);
     let mut error_dialog = use_signal(|| None::<ErrorDialog>);
@@ -1868,65 +1855,20 @@ pub fn App() -> Element {
     let settings_load_failed = use_signal(|| initial_load_failed);
     let settings_load_error =
         use_signal(|| initial_load_error.clone().unwrap_or_default());
-    // Startup playlists load (once): `playlists.json` beside
-    // `settings.json` (the same directory resolution as `VhaState`).
-    // A failed load keeps the default and sets the load-failed flag
-    // that blocks every later save (a malformed file is never
-    // overwritten); the panel shows the error.
-    let initial_playlists = use_hook(|| match playlists_config_path() {
-        Ok(path) => match crate::playlists::load_playlists(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (crate::playlists::PlaylistsFile::default(), true),
-        },
-        Err(_) => (crate::playlists::PlaylistsFile::default(), true),
-    });
-    let playlists = use_signal(|| initial_playlists.0.clone());
-    let playlists_load_failed = use_signal(|| initial_playlists.1);
+    let playlists = use_signal(|| initial.playlists.clone());
+    let playlists_load_failed = use_signal(|| initial.playlists_load_failed);
     // Top-bar playlist panel visibility (toggled in home.rs) and the
     // playlist shown in its detail view (None = the playlist list).
     let playlist_panel_open = use_signal(|| false);
     let open_playlist = use_signal(|| None::<String>);
-    // Startup smart-bins load (once): `smart_bins.json` beside
-    // `settings.json`, same failure contract as the playlists load
-    // (default kept + load-failed flag blocks every later save so a
-    // malformed file is never overwritten; the panel shows the error).
-    let initial_smart_bins = use_hook(|| match smart_bins_config_path() {
-        Ok(path) => match load_smart_bins(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (SmartBinsFile::default(), true),
-        },
-        Err(_) => (SmartBinsFile::default(), true),
-    });
-    let smart_bins = use_signal(|| initial_smart_bins.0.clone());
-    let smart_bins_load_failed = use_signal(|| initial_smart_bins.1);
+    let smart_bins = use_signal(|| initial.smart_bins.clone());
+    let smart_bins_load_failed = use_signal(|| initial.smart_bins_load_failed);
     // Smart Bins panel visibility (toggled in home.rs).
     let smart_bins_panel_open = use_signal(|| false);
-    // Startup bins load (once): `bins.json` beside `settings.json`,
-    // same failure contract as the playlists load (default kept +
-    // load-failed flag blocks every later save so a malformed file
-    // is never overwritten; the panel shows the error).
-    let initial_bins = use_hook(|| match bins_config_path() {
-        Ok(path) => match crate::bins::load_bins(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (crate::bins::BinsFile::default(), true),
-        },
-        Err(_) => (crate::bins::BinsFile::default(), true),
-    });
-    let bins = use_signal(|| initial_bins.0.clone());
-    let bins_load_failed = use_signal(|| initial_bins.1);
-    // Startup series load (once): `series.json` beside `settings.json`,
-    // same failure contract as the bins load (default kept + load-failed
-    // flag blocks every later save so a malformed file is never
-    // overwritten; the panel shows the error).
-    let initial_series = use_hook(|| match series_config_path() {
-        Ok(path) => match crate::series::load_series(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (crate::series::SeriesFile::default(), true),
-        },
-        Err(_) => (crate::series::SeriesFile::default(), true),
-    });
-    let series = use_signal(|| initial_series.0.clone());
-    let series_load_failed = use_signal(|| initial_series.1);
+    let bins = use_signal(|| initial.bins.clone());
+    let bins_load_failed = use_signal(|| initial.bins_load_failed);
+    let series = use_signal(|| initial.series.clone());
+    let series_load_failed = use_signal(|| initial.series_load_failed);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
