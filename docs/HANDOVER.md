@@ -29,15 +29,20 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
 ## Build / test commands (important quirks)
 
 - Root workspace (core + Tauri shell): `cargo test --workspace`
-  → **61 passed / 0 failed / 2 ignored** (ignored exactly
+  → vha-core measured 2026-12-25 (`cargo test -p vha-core`):
+  **145 passed / 0 failed / 5 ignored** (ignored exactly
   `face_infer::tests::manual_probe_with_downloaded_sample`,
-  `model_download::tests::download_light_pack_end_to_end`).
+  `model_download::tests::download_asr_model_end_to_end`,
+  `model_download::tests::download_light_pack_end_to_end`,
+  `model_download::tests::download_semantic_model_end_to_end`,
+  `semantic::tests::semantic_engine_real_model_probe`).
 - Desktop app is a **standalone workspace** (root `[patch]` cannot resolve:
   dioxus-desktop 0.7.10 → wry 0.53.5 pins `webkit2gtk = "=2.0.1"`, conflicting
   with the Tauri stack in one lockfile). Root `Cargo.toml` excludes
   `apps/vha-desktop` and `tools/dioxus-spike`. Always use:
   `cargo build/test --manifest-path apps/vha-desktop/Cargo.toml`
-  → desktop tests **62 passed**. `cargo build -p vha-desktop` from root fails.
+  → desktop tests 未実行（LIBTORCH未設定、2026-12-25 時点で未検証）。
+  `cargo build -p vha-desktop` from root fails.
 - All tests in one command: `pwsh scripts/test-all.ps1` runs the root
   workspace, then the desktop workspace, and aggregates the exit codes.
   When `LIBTORCH` is unset it skips the desktop run with a clear message
