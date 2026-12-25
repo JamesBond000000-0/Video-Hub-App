@@ -81,4 +81,95 @@ mod tests {
         assert!(!dir.join("store.json.tmp").exists());
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn save_fails_and_cleans_temp_when_backup_target_is_blocked() {
+        let dir = std::env::temp_dir().join(format!(
+            "vha-json-store-{}-backup-blocked",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        let first = json!({"version": 1, "value": "最初"});
+        save_json_store(&path, &first, "store.json").unwrap();
+        // A directory at the .bak path makes the backup copy fail.
+        fs::create_dir_all(dir.join("store.json.bak")).unwrap();
+
+        let second = json!({"version": 2, "value": "二回目"});
+        let error = save_json_store(&path, &second, "store.json").unwrap_err();
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!dir.join("store.json.tmp").exists());
+        assert!(dir.join("store.json.bak").is_dir());
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), first);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_with_directory_destination_fails_without_temp_or_partial_write() {
+        let dir =
+            std::env::temp_dir().join(format!("vha-json-store-{}-dest-dir", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        fs::create_dir_all(&path).unwrap();
+
+        let data = json!({"version": 1, "value": "最初"});
+        let error = save_json_store(&path, &data, "store.json").unwrap_err();
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!dir.join("store.json.tmp").exists());
+        assert!(path.is_dir());
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_fails_without_creating_destination_when_temp_target_is_blocked() {
+        let dir = std::env::temp_dir().join(format!(
+            "vha-json-store-{}-temp-blocked",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        // A directory at the .tmp path makes the temp write fail.
+        fs::create_dir_all(dir.join("store.json.tmp")).unwrap();
+
+        let data = json!({"version": 1, "value": "最初"});
+        let error = save_json_store(&path, &data, "store.json").unwrap_err();
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Renaming over a read-only destination fails on Windows but succeeds
+    // on Unix, so the rename-failure branch is pinned on Windows only.
+    #[cfg(windows)]
+    #[test]
+    fn save_over_readonly_destination_fails_and_cleans_temp() {
+        let dir = std::env::temp_dir().join(format!(
+            "vha-json-store-{}-readonly-dest",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("store.json");
+        let first = json!({"version": 1, "value": "最初"});
+        save_json_store(&path, &first, "store.json").unwrap();
+
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&path, perms).unwrap();
+
+        let second = json!({"version": 2, "value": "二回目"});
+        let error = save_json_store(&path, &second, "store.json").unwrap_err();
+        assert!(error.contains("store.json"), "unexpected error: {error}");
+        assert!(!dir.join("store.json.tmp").exists());
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), first);
+        let backup = fs::read_to_string(dir.join("store.json.bak")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&backup).unwrap(), first);
+
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(&path, perms);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
