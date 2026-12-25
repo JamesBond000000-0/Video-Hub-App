@@ -109,9 +109,12 @@ pub fn save_entry(asset_dir: &Path, hash: &str, entry: &SemanticEntry) -> Result
 /// reported on stderr and skipped; a missing directory yields an empty
 /// index.
 pub fn build_index(asset_dir: &Path) -> Result<HashMap<String, SemanticEntry>, String> {
-  storage::build_sidecar_index(&semantic_dir(asset_dir), "semantic entry", |path| {
-    storage::read_sidecar(path, SemanticEntry::from_value)
-  })
+  storage::build_sidecar_index(
+    &semantic_dir(asset_dir),
+    "semantic entry",
+    "semantic entry",
+    |path| storage::read_sidecar(path, SemanticEntry::from_value),
+  )
 }
 
 /// Scale `vector` to unit L2 length in place and return the original

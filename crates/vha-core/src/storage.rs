@@ -60,7 +60,7 @@ fn write_json_with_backup_with(
 /// `bytes_source` owns serialization and produces the exact prior
 /// `cannot serialize ...` error string. This is deliberately not
 /// `write_atomic` (which would add `.bak` semantics).
-pub fn save_sidecar(
+pub(crate) fn save_sidecar(
   path: &Path,
   bytes_source: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<(), String> {
@@ -92,7 +92,7 @@ fn save_sidecar_with(
 /// `from_value`, or `None` when absent. Read/parse errors mirror the
 /// originals (`cannot read <path>: ...` / `cannot parse <path>: ...`);
 /// `from_value` domain errors pass through unchanged.
-pub fn load_sidecar<T>(
+pub(crate) fn load_sidecar<T>(
   path: &Path,
   from_value: impl FnOnce(&Value) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
@@ -109,7 +109,7 @@ pub fn load_sidecar<T>(
 /// Per-file JSON sidecar read for index building: read/parse errors keep
 /// the prior `cannot read: ...` / `invalid JSON: ...` surface;
 /// `from_value` domain errors pass through unchanged.
-pub fn read_sidecar<T>(
+pub(crate) fn read_sidecar<T>(
   path: &Path,
   from_value: impl FnOnce(&Value) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -120,12 +120,15 @@ pub fn read_sidecar<T>(
 }
 
 /// Enumerate `<dir>/*.json` sidecars as `hash -> value`, skipping
-/// unreadable entries/files with a stderr note named by `label`
-/// (`skipping <label> entry in ...` / `skipping <label> ...`).
+/// unreadable entries/files with stderr notes `skipping <dir_label> in ...`
+/// and `skipping <file_label> ...`. The two labels are separate because
+/// the originals differ structurally (transcript: `"transcript entry"` /
+/// `"transcript"`; semantic: `"semantic entry"` / `"semantic entry"`).
 /// A missing directory yields an empty index.
-pub fn build_sidecar_index<T>(
+pub(crate) fn build_sidecar_index<T>(
   dir: &Path,
-  label: &str,
+  dir_label: &str,
+  file_label: &str,
   read_one: impl Fn(&Path) -> Result<T, String>,
 ) -> Result<HashMap<String, T>, String> {
   let entries = match fs::read_dir(dir) {
@@ -138,7 +141,7 @@ pub fn build_sidecar_index<T>(
     let path = match entry {
       Ok(entry) => entry.path(),
       Err(error) => {
-        eprintln!("skipping {label} entry in {}: {error}", dir.display());
+        eprintln!("skipping {dir_label} in {}: {error}", dir.display());
         continue;
       }
     };
@@ -156,7 +159,7 @@ pub fn build_sidecar_index<T>(
       Ok(value) => {
         index.insert(hash.to_string(), value);
       }
-      Err(error) => eprintln!("skipping {label} {}: {error}", path.display()),
+      Err(error) => eprintln!("skipping {file_label} {}: {error}", path.display()),
     }
   }
   Ok(index)

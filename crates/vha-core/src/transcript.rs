@@ -212,6 +212,7 @@ pub fn save_transcript(
 pub fn build_index(asset_dir: &Path) -> Result<HashMap<String, String>, String> {
   let texts = storage::build_sidecar_index(
     &transcripts_dir(asset_dir),
+    "transcript entry",
     "transcript",
     |path| storage::read_sidecar(path, TranscriptFile::from_value),
   )?;
