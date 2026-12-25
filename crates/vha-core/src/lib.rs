@@ -12,6 +12,7 @@ pub mod hub;
 pub(crate) mod json_util;
 pub mod media;
 pub mod media_resolver;
+pub mod metadata_lookup;
 pub mod model_download;
 pub mod photo;
 pub mod query;
