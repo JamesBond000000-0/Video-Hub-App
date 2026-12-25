@@ -1,9 +1,11 @@
 # PARITY — 旧シェルと現行ラインの対応資料
 
-旧シェル（Angular `src/` + Electron `main.ts` / `node/`）の参照価値を、
-現行ライン（Rust コア `crates/vha-core` + Dioxus デスクトップ `apps/vha-desktop`）へ
+旧シェル（`src/` + `main.ts` / `node/`）の参照価値を、
+現行ライン（`crates/vha-core` + `apps/vha-desktop`）へ
 引き継ぐための対応表。旧ラインは退避（Task 30-32）で削除されるため、
 残すべき情報はこの文書に集約する。各行は確認時点の `file:line` 証拠付き。
+
+- スナップショット: 2026-12-25、ベースコミット `60bbe567`（検証時点）。改版時は再検証すること。
 
 ## 1. IPC チャンネル表
 
@@ -29,7 +31,7 @@
 | `cancel-current-import` | `main.ts:478` | `src/app/components/home.component.ts:1157` |
 | `update-additional-extensions` | `main.ts:486` | `src/app/components/settings/settings.component.ts:191` |
 | `system-messages-updated` | `main.ts:493` | （送信元は文字列リテラル参照のみ。本表では未確認） |
-| `open-file` | `main.ts:500` | （`app.on('open-file')` 系の OS 経由。レンダラ送信なし） |
+| `open-file` | `main.ts:500` | （レンダラ送信元は本表で未確認。なお同名の `app.on('open-file')` は `main.ts:213` に別途存在する） |
 | `clear-recent-documents` | `main.ts:508` | `src/app/components/home.component.ts:1705` |
 | `un-maximize-window` | `node/main-ipc.ts:28` | `src/app/components/home.component.ts:1170` |
 | `minimize-window` | `node/main-ipc.ts:37` | `src/app/components/home.component.ts:1165` |
@@ -108,23 +110,37 @@
 | `setPersonRepresentativeInIndex`（`node/face/cluster.ts:800`） | `set_person_representative_in_index`（`crates/vha-core/src/face_cluster.rs:983`） | — |
 
 補足:
-- `meanVec`（`node/face/cluster.ts:27`）と `l2normalize`（`node/face/cluster.ts:41`）に
-  同名の `pub fn` は現行ライン側にない（`pub fn` 一覧で確認）。
+- `meanVec`（`node/face/cluster.ts:27`）と `l2normalize`（`node/face/cluster.ts:41`）は
+  現行ライン側で非公開（private）の `mean_vec`（`face_cluster.rs:22`）/
+  `l2normalize`（`face_cluster.rs:91`）に対応する。
 - 現行ライン側のみの補助: `parse_int_prefix`（`crates/vha-core/src/face_cluster.rs:354`）。
 
-### 閾値定数 0.5 の所在
+### 閾値 0.5 の所在（2系統）
 
-閾値は関数の引数ではなく設定値 `clusterThreshold` として両側に存在する:
+閾値 `0.5` は2系統あり、混同しないこと。両系統ともクラスタ関数の引数
+（`threshold` / `threshold: f64`）として渡される（旧 `node/face/cluster.ts:61`、`:177` /
+新 `face_cluster.rs:48`、`:282`）。
+
+**A. 全域クラスタ用（設定駆動）**: 設定値 `clusterThreshold` が供給源。
 
 | 側 | 所在 |
 |---|---|
 | 旧シェル（メイン） | `node/main-globals.ts:39`（`clusterThreshold: 0.5`、コメント「decision D5: T_global = 0.50」） |
 | 旧シェル（レンダラ） | `src/app/services/face.service.ts:16`（`DEFAULT_FACE_SETTINGS.clusterThreshold: 0.5`） |
-| 現行ライン | `crates/vha-core/src/face.rs:49`（`default_face_settings` の `"clusterThreshold": 0.5`） |
+| 現行ライン | `crates/vha-core/src/face.rs:49`（`default_face_settings` の `"clusterThreshold": 0.5`）。読込は `crates/vha-core/src/face_infer.rs:1296`、`:1435`（フォールバック `0.5`） |
 
 使用箇所（旧）: `node/face/main-face.ts:132`、`:312`、`:379`、`:380` ほか
 `node/face/face-store.ts:253`。
 現行ラインのテストでも `0.5` を使用（`crates/vha-core/src/face_cluster.rs:1024`、`:1037`）。
+
+**B. 動画内グルーピング用（定数）**: 設定とは独立した定数。設定値では変えられない。
+
+| 側 | 所在 |
+|---|---|
+| 旧シェル | `node/face/face-types.ts:226` の `WITHIN_VIDEO_THRESHOLD = 0.5`。使用は `node/face/face-scan.ts:232`（`groupWithinVideo(..., WITHIN_VIDEO_THRESHOLD)`） |
+| 現行ライン | 定数名はなく、呼出側にリテラル `0.5` を直書き（`crates/vha-core/src/face_infer.rs:1193` の `group_within_video(&embeddings, &qualities, 0.5)`）。設定値 `clusterThreshold` は使わない |
+
+このため「閾値を変えたい」場合は系統を確認すること。A は設定で変更可、B はコード変更が必要。
 
 ## 3. Extract / Metadata 対応と差分チェックリスト
 
@@ -252,8 +268,8 @@ MD5 化まで旧側 `node/main-support.ts` の `hashFileAsync` と一致させ�
 | 領域 | テスト | 内容 |
 |---|---|---|
 | メディア全般 | `crates/vha-core/src/media.rs:1301`（`mod tests`） | ファイル名整形とスケール文字列（`:1304`）、ハッシュ互換（`:1322`）、スキャン（`:1341`）、対応拡張子（`:1377`）、開けるパスの許可リスト（`:1384`）、写真スキャン（`:1408`） |
-| Face クラスタ | `crates/vha-core/src/face_cluster.rs:1011`（`mod tests`） | `clusterize_keeps_attributes_when_a_persons_group_set_is_unchanged`（`:1019`）1件のみ。関数ペアごとの網羅は今後の課題 |
-| Settings 保存 | `crates/vha-core/src/settings.rs:29`（`mod tests`） | 非オブジェクト拒否（`:42`）、欠落ファイル（`:57`）、不正 JSON（`:66`）、往復保存（`:80`） |
+| Face クラスタ | `crates/vha-core/src/face_cluster.rs:1011-1012`（`#[cfg(test)] mod tests`） | `clusterize_keeps_attributes_when_a_persons_group_set_is_unchanged`（`:1019`）1件のみ。関数ペアごとの網羅は今後の課題 |
+| Settings 保存 | `crates/vha-core/src/settings.rs:29-30`（`#[cfg(test)] mod tests`） | 非オブジェクト拒否（`:42`）、欠落ファイル（`:57`）、不正 JSON（`:66`）、往復保存（`:80`） |
 
 ## 使い方
 
