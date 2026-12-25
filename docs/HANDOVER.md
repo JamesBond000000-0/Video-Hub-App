@@ -117,10 +117,12 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   filtered-zero empty state with clear-filters action; minimum window size;
   context menu `role="group"`; `.field` on settings selects; full-width
   header rule; narrow-window details-pane cue; toolbar groups; narrow/short
-  Home internal scroll and grid height measured against the Home column.
-- Remaining (tracked in `docs/DEBT.md`): focus trap / `<dialog>`, dev strings
-  (`rendering …`, `status:`), 320px/200% runtime checks, live keyboard/SR
-  walk.
+  Home internal scroll and grid height measured against the Home column;
+  modal focus trap + focus restore; localized count/range/status/regex
+  strings (gates updated to match).
+- Remaining (tracked in `docs/DEBT.md`): `aria-current` provisional role on
+  grid rows; 320px/200% runtime checks, live keyboard/SR walk, full GUI gate
+  re-run.
 - Desktop tests need `$env:LIBTORCH` pointed at the uv-cached torch
   (`...\uv\cache\archive-v0\<hash>\torch`); `cargo test --manifest-path
   apps/vha-desktop/Cargo.toml --offline` then passes (570).
