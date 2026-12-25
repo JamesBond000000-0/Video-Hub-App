@@ -2266,6 +2266,8 @@ mod tests {
 
     use vha_core::state::VhaState;
 
+    use crate::close_state::CloseSnapshot;
+
     use super::*;
     use serde_json::json;
 
