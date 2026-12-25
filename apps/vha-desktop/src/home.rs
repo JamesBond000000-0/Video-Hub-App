@@ -218,6 +218,9 @@ pub(crate) enum MetaMutation {
     /// Metadata lookup apply: the catalogue title (clean name) and year
     /// for one hub element, applied together and saved once.
     SetLookupMetadata { index: usize, clean_name: String, year: Option<i64> },
+    /// Hub-only delete: flag each index deleted without touching the
+    /// original media files, then save once.
+    RemoveFromHub { indices: Vec<usize> },
 }
 
 /// Mutable view of `hub.images[image_index]` when it is an object;
@@ -276,6 +279,24 @@ pub(crate) fn mark_deleted(hub: &mut Value, image_index: usize) -> bool {
     };
     image.insert("deleted".to_string(), Value::Bool(true));
     true
+}
+
+/// Flag several hub indices as deleted in one pass; returns the number of
+/// entries newly marked (missing, out-of-range and already-deleted indices
+/// are ignored). Used by the hub-only delete action.
+pub(crate) fn mark_deleted_many(hub: &mut Value, indices: &[usize]) -> usize {
+    let mut removed = 0;
+    for &image_index in indices {
+        let Some(image) = meta_image_object_mut(hub, image_index) else {
+            continue;
+        };
+        if image.get("deleted").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        image.insert("deleted".to_string(), Value::Bool(true));
+        removed += 1;
+    }
+    removed
 }
 
 /// Validate one year-input commit, mirroring Angular meta
@@ -3164,8 +3185,10 @@ pub fn HomeView(
                             let mut select_all_selection = tag_selection;
                             let select_all_indices = filtered_indices.clone();
                             let mut clear_selection = tag_selection;
+                            let batch_delete_indices = selection_indices.clone();
+                            let mut open_delete_batch = delete_confirm;
                             rsx! {
-                                div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
+                                div { style: "display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px;",
                                     span { style: "font-weight: bold;", {t_args("home.batch.selected", &[("count", &selected_count.to_string())])} }
                                     button {
                                         title: t("home.batch.selectAllTitle"),
@@ -3182,6 +3205,15 @@ pub fn HomeView(
                                         class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
                                         {t("home.batch.clear")}
+                                    }
+                                    button {
+                                        title: t("home.batch.deleteTitle"),
+                                        class: "btn",
+                                        disabled: selected_count == 0,
+                                        onclick: move |_| {
+                                            open_delete_batch.set(Some(batch_delete_indices.clone()));
+                                        },
+                                        {t("home.batch.deleteSelected")}
                                     }
                                 }
                             }
@@ -5403,6 +5435,11 @@ pub fn HomeView(
                             let confirm_sink = sink.clone();
                             let confirm_hub = hub_object.clone();
                             let confirm_targets = delete_targets.clone();
+                            let confirm_meta = on_meta_mutate;
+                            let hub_only_targets = delete_targets.clone();
+                            let mut hub_only_close = delete_confirm;
+                            let mut hub_only_selection = tag_selection;
+                            let mut hub_only_menu = context_menu;
                             rsx! {
                                 div {
                                     style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
@@ -5413,9 +5450,10 @@ pub fn HomeView(
                                         role: "dialog",
                                         "aria-modal": "true",
                                         "aria-label": t("home.delete.title"),
+                                        "aria-describedby": "delete-confirm-desc",
                                         tabindex: "0",
                                         autofocus: true,
-                                        style: "width: min(420px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
+                                        style: "width: min(480px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
                                         onclick: move |e: MouseEvent| e.stop_propagation(),
                                         onkeydown: move |e: KeyboardEvent| {
                                             if e.key() == Key::Escape {
@@ -5426,15 +5464,35 @@ pub fn HomeView(
                                         crate::focus_trap::FocusTrap { selector: "#delete-confirm-dialog".to_string() }
                                         h2 { style: "margin-top: 0;", {t("home.delete.title")} }
                                         p { {t_args("home.delete.confirm", &[("count", &delete_count.to_string()), ("note", &hidden_note)])} }
+                                        p { id: "delete-confirm-desc", class: "meta", {t("home.delete.hint")} }
                                         if delete_count == 1 && !single_name.is_empty() {
                                             p { class: "meta", "{single_name}" }
                                         }
                                         div {
-                                            style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
+                                            style: "display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
                                             button {
                                                 class: "btn",
                                                 onclick: move |_| cancel_button.set(None),
                                                 {t("common.cancel")}
+                                            }
+                                            button {
+                                                class: "btn",
+                                                onclick: move |_| {
+                                                    confirm_meta.call(
+                                                        crate::home::MetaMutation::RemoveFromHub {
+                                                            indices: hub_only_targets.clone(),
+                                                        },
+                                                    );
+                                                    {
+                                                        let mut selection = hub_only_selection.write();
+                                                        for index in hub_only_targets.iter().copied() {
+                                                            selection.remove(&index);
+                                                        }
+                                                    }
+                                                    hub_only_menu.set(None);
+                                                    hub_only_close.set(None);
+                                                },
+                                                {t("home.delete.hubOnly")}
                                             }
                                             button {
                                                 class: "btn btn-danger",
@@ -5543,7 +5601,7 @@ pub fn HomeView(
                                                     confirm_menu.set(None);
                                                     confirm_close.set(None);
                                                 },
-                                                {t("common.delete")}
+                                                {t("home.delete.fileToo")}
                                             }
                                         }
                                     }
@@ -5971,6 +6029,20 @@ mod tests {
         assert_eq!(hub["images"][0]["fileName"], "a.mp4"); // index 0 unchanged
         assert_eq!(hub["images"][1]["deleted"], true);
         assert!(!mark_deleted(&mut hub, 9)); // out of range
+    }
+
+    #[test]
+    fn mark_deleted_many_counts_unique_new_deletions() {
+        let mut hub = serde_json::json!({ "images": [
+            {"fileName": "a.mp4"},
+            {"fileName": "b.mp4"},
+            {"fileName": "c.mp4"}
+        ] });
+        assert_eq!(mark_deleted_many(&mut hub, &[2, 0, 9, 2]), 2);
+        assert_eq!(hub["images"][0]["deleted"], true);
+        assert!(hub["images"][1].get("deleted").is_none());
+        assert_eq!(hub["images"][2]["deleted"], true);
+        assert_eq!(mark_deleted_many(&mut hub, &[0, 2]), 0);
     }
 
     #[test]

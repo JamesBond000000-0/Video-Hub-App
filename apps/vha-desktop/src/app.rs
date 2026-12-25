@@ -3192,7 +3192,8 @@ pub fn App() -> Element {
             | MetaMutation::SetNotes { .. }
             | MetaMutation::SetDefaultScreen { .. }
             | MetaMutation::MergeDuplicates { .. }
-            | MetaMutation::SetLookupMetadata { .. } => {}
+            | MetaMutation::SetLookupMetadata { .. }
+            | MetaMutation::RemoveFromHub { .. } => {}
         }
         let Some(mut updated) = hub_for_meta_mutate.read().clone() else {
             return;
@@ -3246,6 +3247,17 @@ pub fn App() -> Element {
                         ],
                     )
                 });
+            }
+            // Hub-only delete: flag the selected entries deleted and let the
+            // common save below persist the hub once; original files stay.
+            MetaMutation::RemoveFromHub { indices } => {
+                let removed = crate::home::mark_deleted_many(&mut updated, &indices);
+                if removed > 0 {
+                    status_for_meta_mutate.set(t_args(
+                        "app.removedFromHub",
+                        &[("count", &removed.to_string())],
+                    ));
+                }
             }
             MetaMutation::Rename { .. } | MetaMutation::ReplaceThumbnail { .. } => {
                 return;
