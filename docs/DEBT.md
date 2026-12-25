@@ -14,3 +14,4 @@ ponytail-debt スキルで再収集できる。
 | `apps/vha-desktop/src/window_state.rs` | 非 Windows は実測フレーム、Windows はスタイル由来の計算値（メニュー高は別扱い） | マルチモニタ・混在 DPI の実測がずれたら |
 | `crates/vha-core/src/model_download.rs` (ASR) | 小型 JSON の SHA は固定リビジョンで計算した値。上流がリビジョンを変えたら更新が必要 | モデルのリビジョンを上げる時 |
 | `crates/vha-core/src/handlers.rs` (replace_thumbnail) | サムネイル変換は60秒で打ち切られる（旧来は無制限だったがハング時にスレッドを占有した） | 巨大なドロップ画像で60秒を超える報告があったら |
+| `crates/vha-core/src/face_infer.rs:265` | 到達不能な5バリアント（Cancelled/ChildStateUnavailable/Register/StdoutJoin/StdoutRead）を "ffmpeg wait failed" 1メッセージに集約 | job結合またはstdout捕捉の呼び出しが追加されたら |
