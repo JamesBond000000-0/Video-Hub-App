@@ -15,20 +15,20 @@
 use std::{
   collections::HashMap,
   fs,
-  io::ErrorKind,
   path::{Path, PathBuf},
   sync::{Arc, Mutex, MutexGuard},
   time::{SystemTime, UNIX_EPOCH},
 };
 
 use ort::{session::Session, value::Tensor};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokenizers::Tokenizer;
 
 use crate::EventSink;
 use crate::face_infer::OrtSessionFactory;
 use crate::json_util::string_field;
 use crate::state::VhaState;
+use crate::storage;
 use crate::transcript::safe_hash;
 
 /// One stored embedding for a media file.
@@ -93,33 +93,15 @@ pub fn entry_path(asset_dir: &Path, hash: &str) -> PathBuf {
 
 /// Load the embedding for `hash`, or `None` when no sidecar exists.
 pub fn load_entry(asset_dir: &Path, hash: &str) -> Result<Option<SemanticEntry>, String> {
-  let path = entry_path(asset_dir, hash);
-  let bytes = match fs::read(&path) {
-    Ok(bytes) => bytes,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
-  };
-  let value: Value = serde_json::from_slice(&bytes)
-    .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
-  SemanticEntry::from_value(&value).map(Some)
+  storage::load_sidecar(&entry_path(asset_dir, hash), SemanticEntry::from_value)
 }
 
 /// Save `entry` for `hash` by writing `<hash>.tmp` and renaming it over
 /// the destination.
 pub fn save_entry(asset_dir: &Path, hash: &str, entry: &SemanticEntry) -> Result<(), String> {
-  let path = entry_path(asset_dir, hash);
-  let parent = path
-    .parent()
-    .ok_or_else(|| format!("cannot determine parent of {}", path.display()))?;
-  fs::create_dir_all(parent)
-    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
-  let tmp = path.with_extension("tmp");
-  let bytes = serde_json::to_vec_pretty(&entry.to_value())
-    .map_err(|error| format!("cannot serialize semantic entry {hash}: {error}"))?;
-  fs::write(&tmp, &bytes).map_err(|error| format!("cannot write {}: {error}", tmp.display()))?;
-  fs::rename(&tmp, &path).map_err(|error| {
-    let _ = fs::remove_file(&tmp);
-    format!("cannot replace {}: {error}", path.display())
+  storage::save_sidecar(&entry_path(asset_dir, hash), || {
+    serde_json::to_vec_pretty(&entry.to_value())
+      .map_err(|error| format!("cannot serialize semantic entry {hash}: {error}"))
   })
 }
 
@@ -127,46 +109,9 @@ pub fn save_entry(asset_dir: &Path, hash: &str, entry: &SemanticEntry) -> Result
 /// reported on stderr and skipped; a missing directory yields an empty
 /// index.
 pub fn build_index(asset_dir: &Path) -> Result<HashMap<String, SemanticEntry>, String> {
-  let dir = semantic_dir(asset_dir);
-  let entries = match fs::read_dir(&dir) {
-    Ok(entries) => entries,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
-    Err(error) => return Err(format!("cannot read {}: {error}", dir.display())),
-  };
-  let mut index = HashMap::new();
-  for entry in entries {
-    let path = match entry {
-      Ok(entry) => entry.path(),
-      Err(error) => {
-        eprintln!("skipping semantic entry in {}: {error}", dir.display());
-        continue;
-      }
-    };
-    if !path.is_file() {
-      continue;
-    }
-    let Some(hash) = path
-      .file_name()
-      .and_then(|name| name.to_str())
-      .and_then(|name| name.strip_suffix(".json"))
-    else {
-      continue;
-    };
-    match read_entry(&path) {
-      Ok(entry) => {
-        index.insert(hash.to_string(), entry);
-      }
-      Err(error) => eprintln!("skipping semantic entry {}: {error}", path.display()),
-    }
-  }
-  Ok(index)
-}
-
-fn read_entry(path: &Path) -> Result<SemanticEntry, String> {
-  let bytes = fs::read(path).map_err(|error| format!("cannot read: {error}"))?;
-  let value: Value =
-    serde_json::from_slice(&bytes).map_err(|error| format!("invalid JSON: {error}"))?;
-  SemanticEntry::from_value(&value)
+  storage::build_sidecar_index(&semantic_dir(asset_dir), "semantic entry", |path| {
+    storage::read_sidecar(path, SemanticEntry::from_value)
+  })
 }
 
 /// Scale `vector` to unit L2 length in place and return the original

@@ -1,6 +1,7 @@
 use std::{
+  collections::HashMap,
   fs,
-  io::Write,
+  io::{ErrorKind, Write},
   path::{Path, PathBuf},
 };
 
@@ -52,6 +53,113 @@ fn write_json_with_backup_with(
   }
 
   replace(path, &bytes)
+}
+
+/// Per-hash JSON sidecar save (`<dir>/<hash>.json`) via `<hash>.tmp` +
+/// rename — the original no-`.bak` dance shared by transcript/semantic.
+/// `bytes_source` owns serialization and produces the exact prior
+/// `cannot serialize ...` error string. This is deliberately not
+/// `write_atomic` (which would add `.bak` semantics).
+pub fn save_sidecar(
+  path: &Path,
+  bytes_source: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+  save_sidecar_with(path, bytes_source, |tmp, dest| fs::rename(tmp, dest))
+}
+
+/// Same save, with the rename step injectable for tests to pin
+/// cleanup-on-rename-failure deterministically.
+fn save_sidecar_with(
+  path: &Path,
+  bytes_source: impl FnOnce() -> Result<Vec<u8>, String>,
+  rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+  let parent = path
+    .parent()
+    .ok_or_else(|| format!("cannot determine parent of {}", path.display()))?;
+  fs::create_dir_all(parent)
+    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+  let tmp = path.with_extension("tmp");
+  let bytes = bytes_source()?;
+  fs::write(&tmp, &bytes).map_err(|error| format!("cannot write {}: {error}", tmp.display()))?;
+  rename(&tmp, path).map_err(|error| {
+    let _ = fs::remove_file(&tmp);
+    format!("cannot replace {}: {error}", path.display())
+  })
+}
+
+/// Per-hash JSON sidecar load: `<dir>/<hash>.json` → typed value via
+/// `from_value`, or `None` when absent. Read/parse errors mirror the
+/// originals (`cannot read <path>: ...` / `cannot parse <path>: ...`);
+/// `from_value` domain errors pass through unchanged.
+pub fn load_sidecar<T>(
+  path: &Path,
+  from_value: impl FnOnce(&Value) -> Result<T, String>,
+) -> Result<Option<T>, String> {
+  let bytes = match fs::read(path) {
+    Ok(bytes) => bytes,
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+    Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+  };
+  let value: Value = serde_json::from_slice(&bytes)
+    .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
+  from_value(&value).map(Some)
+}
+
+/// Per-file JSON sidecar read for index building: read/parse errors keep
+/// the prior `cannot read: ...` / `invalid JSON: ...` surface;
+/// `from_value` domain errors pass through unchanged.
+pub fn read_sidecar<T>(
+  path: &Path,
+  from_value: impl FnOnce(&Value) -> Result<T, String>,
+) -> Result<T, String> {
+  let bytes = fs::read(path).map_err(|error| format!("cannot read: {error}"))?;
+  let value: Value =
+    serde_json::from_slice(&bytes).map_err(|error| format!("invalid JSON: {error}"))?;
+  from_value(&value)
+}
+
+/// Enumerate `<dir>/*.json` sidecars as `hash -> value`, skipping
+/// unreadable entries/files with a stderr note named by `label`
+/// (`skipping <label> entry in ...` / `skipping <label> ...`).
+/// A missing directory yields an empty index.
+pub fn build_sidecar_index<T>(
+  dir: &Path,
+  label: &str,
+  read_one: impl Fn(&Path) -> Result<T, String>,
+) -> Result<HashMap<String, T>, String> {
+  let entries = match fs::read_dir(dir) {
+    Ok(entries) => entries,
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
+    Err(error) => return Err(format!("cannot read {}: {error}", dir.display())),
+  };
+  let mut index = HashMap::new();
+  for entry in entries {
+    let path = match entry {
+      Ok(entry) => entry.path(),
+      Err(error) => {
+        eprintln!("skipping {label} entry in {}: {error}", dir.display());
+        continue;
+      }
+    };
+    if !path.is_file() {
+      continue;
+    }
+    let Some(hash) = path
+      .file_name()
+      .and_then(|name| name.to_str())
+      .and_then(|name| name.strip_suffix(".json"))
+    else {
+      continue;
+    };
+    match read_one(&path) {
+      Ok(value) => {
+        index.insert(hash.to_string(), value);
+      }
+      Err(error) => eprintln!("skipping {label} {}: {error}", path.display()),
+    }
+  }
+  Ok(index)
 }
 
 /// Convert Maps tagged by the TypeScript IPC bridge into JSON objects for storage.
@@ -239,6 +347,30 @@ mod tests {
       fs::read(backup_path(&dest)).expect("read bak"),
       serde_json::to_vec(&v1).expect("serialize v1")
     );
+    fs::remove_dir_all(&dir).expect("cleanup");
+  }
+
+  #[test]
+  fn sidecar_save_rename_failure_removes_tmp_and_keeps_destination() {
+    let dir = temp_dir("sidecar-rename-fails");
+    let dest = dir.join("abc123.json");
+    fs::write(&dest, b"old").expect("write old dest");
+
+    let result = save_sidecar_with(&dest, || Ok::<_, String>(b"new".to_vec()), |_, _| {
+      Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected"))
+    });
+
+    let error = result.expect_err("rename failure must error");
+    assert!(error.starts_with("cannot replace "), "{error}");
+    assert!(error.contains(&dest.display().to_string()), "{error}");
+    assert_eq!(fs::read(&dest).expect("read dest"), b"old", "dest unchanged");
+    assert!(!dir.join("abc123.tmp").exists(), "tmp removed on failure");
+    assert!(!backup_path(&dest).exists(), "sidecar save creates no .bak");
+    let names: Vec<String> = fs::read_dir(&dir)
+      .expect("read dir")
+      .map(|entry| entry.expect("entry").file_name().to_string_lossy().to_string())
+      .collect();
+    assert_eq!(names, vec!["abc123.json".to_string()], "no remnants");
     fs::remove_dir_all(&dir).expect("cleanup");
   }
 
