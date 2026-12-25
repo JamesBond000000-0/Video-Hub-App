@@ -15,7 +15,8 @@
 //! `app.rs` (any change to the wizard Signal is merged and saved);
 //! this module only updates the wizard Signal.
 //!
-//! Submit replicates the Tauri shell wrapper (`src-tauri/src/ipc.rs`
+//! Submit replicates the (now-deleted) Tauri shell wrapper
+//! (`src-tauri/src/ipc.rs` on the archive ref `archive-pre-evacuation-2026-12-25`
 //! `start-the-import` arm + `with_error_dialog`/`show_error`):
 //! core `start_import` emits a dialog itself only for the
 //! hub-already-exists case (and returns `Ok`); every other error
@@ -275,8 +276,8 @@ pub fn can_create(wizard: &WizardOptions, importing: bool) -> bool {
         && !wizard.selected_output_folder.is_empty()
 }
 
-/// Submit the wizard to core, replicating the Tauri shell wrapper
-/// (`src-tauri/src/ipc.rs` `start-the-import` + `with_error_dialog`):
+/// Submit the wizard to core, replicating the (now-deleted) Tauri shell wrapper
+/// (`src-tauri/src/ipc.rs` `start-the-import` + `with_error_dialog` on the archive ref):
 /// on `Err`, emit `show-msg-dialog` via the sink with
 /// `[state.system_message("error", "Error"),
 /// "Could not create and import the new hub", error]` and return the

@@ -1,7 +1,8 @@
 [workspace]
-members = ["crates/vha-core", "src-tauri"]
-# apps/vha-desktop is a separate workspace: its
-# Dioxus/GTK stack cannot share one lockfile with the Tauri stack (native
-# `links` conflicts on gtk-3 and webkit2gtk). See docs/HANDOVER.md.
+members = ["crates/vha-core"]
+# apps/vha-desktop is a separate workspace: its Dioxus/GTK stack cannot
+# share one lockfile with other native stacks (native `links` conflicts
+# on gtk-3 and webkit2gtk). See docs/HANDOVER.md and
+# apps/vha-desktop/Cargo.toml.
 exclude = ["apps/vha-desktop", "third_party/dioxus-desktop"]
 resolver = "3"

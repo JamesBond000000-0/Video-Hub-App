@@ -57,12 +57,14 @@ if ($libtorchDlls.Count -eq 0) {
 
 # Sidecar source -> payload name. Core resolves ffmpeg/ffprobe beside the
 # exe first (crates/vha-core/src/media.rs bundled_tool); ORT DLLs load
-# from beside the exe as well.
+# from beside the exe as well. Sources are fetched by the sibling
+# fetch-ffmpeg.sh / fetch-ort.sh scripts into packaging/sidecars/.
+$sidecarDir = Join-Path $scriptDir 'sidecars'
 $copies = @(
-    @{ Source = (Join-Path $repoRoot 'src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe');  DestName = 'ffmpeg.exe' },
-    @{ Source = (Join-Path $repoRoot 'src-tauri\binaries\ffprobe-x86_64-pc-windows-msvc.exe'); DestName = 'ffprobe.exe' },
-    @{ Source = (Join-Path $repoRoot 'src-tauri\resources\onnxruntime.dll');                   DestName = 'onnxruntime.dll' },
-    @{ Source = (Join-Path $repoRoot 'src-tauri\resources\onnxruntime_providers_shared.dll');  DestName = 'onnxruntime_providers_shared.dll' }
+    @{ Source = (Join-Path $sidecarDir 'ffmpeg-x86_64-pc-windows-msvc.exe');  DestName = 'ffmpeg.exe' },
+    @{ Source = (Join-Path $sidecarDir 'ffprobe-x86_64-pc-windows-msvc.exe'); DestName = 'ffprobe.exe' },
+    @{ Source = (Join-Path $sidecarDir 'onnxruntime.dll');                   DestName = 'onnxruntime.dll' },
+    @{ Source = (Join-Path $sidecarDir 'onnxruntime_providers_shared.dll');  DestName = 'onnxruntime_providers_shared.dll' }
 )
 # Append the libtorch DLLs. A libtorch build may bundle its own
 # onnxruntime.dll (used only for ONNX export), which must not replace

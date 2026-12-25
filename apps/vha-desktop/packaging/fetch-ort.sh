@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Fetch the ONNX Runtime 1.31.0 shared library for the face-recognition
-# engine into src-tauri/resources/, where the platform Tauri configs
-# (tauri.windows.conf.json / tauri.linux.conf.json / tauri.macos.conf.json)
-# pick it up as a bundle resource. The app locates it at runtime through
-# the Tauri resource dir (see face_infer::onnxruntime_dylib).
+# engine into the sidecars/ folder next to this script, where
+# build-payload.ps1 picks it up for the release payload. The app locates
+# it at runtime beside the exe (workspace-external placement; see
+# face_infer::onnxruntime_dylib).
 #
-# Usage: bash src-tauri/fetch-ort.sh [windows|macos|linux]
+# Usage: bash apps/vha-desktop/packaging/fetch-ort.sh [windows|macos|linux]
 # With no argument the platform is detected from uname. The downloaded
 # binaries are git-ignored; release builds run this in CI
-# (.github/workflows/tauri-release.yml).
+# (.github/workflows/desktop-release.yml).
 set -euo pipefail
 
 ORT_VERSION="1.31.0"
@@ -35,7 +35,7 @@ verify_sha256() {
 }
 BASE="https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}"
 cd "$(dirname "$0")"
-mkdir -p resources
+mkdir -p sidecars
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -54,8 +54,8 @@ case "$platform" in
     curl -fsSL -o "$TMP/ort.zip" "$BASE/onnxruntime-win-x64-${ORT_VERSION}.zip"
     verify_sha256 "$TMP/ort.zip" "$ORT_SHA256_WIN"
     unzip -o -q "$TMP/ort.zip" -d "$TMP/ort"
-    cp "$TMP/ort/onnxruntime-win-x64-${ORT_VERSION}/lib/onnxruntime.dll" resources/
-    cp "$TMP/ort/onnxruntime-win-x64-${ORT_VERSION}/lib/onnxruntime_providers_shared.dll" resources/
+    cp "$TMP/ort/onnxruntime-win-x64-${ORT_VERSION}/lib/onnxruntime.dll" sidecars/
+    cp "$TMP/ort/onnxruntime-win-x64-${ORT_VERSION}/lib/onnxruntime_providers_shared.dll" sidecars/
     # Note: this is the CPU package. DirectML/CUDA provider libraries are
     # distributed separately (NuGet / CUDA toolkit); placing a different
     # onnxruntime.dll build next to the app (or via ORT_DYLIB_PATH)
@@ -69,14 +69,14 @@ case "$platform" in
     verify_sha256 "$TMP/ort.tgz" "$ORT_SHA256_MACOS"
     tar -xzf "$TMP/ort.tgz" -C "$TMP"
     cp -L "$TMP/onnxruntime-osx-arm64-${ORT_VERSION}/lib/libonnxruntime.${ORT_VERSION}.dylib" \
-      resources/libonnxruntime.dylib
+      sidecars/libonnxruntime.dylib
     ;;
   linux)
     curl -fsSL -o "$TMP/ort.tgz" "$BASE/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
     verify_sha256 "$TMP/ort.tgz" "$ORT_SHA256_LINUX"
     tar -xzf "$TMP/ort.tgz" -C "$TMP"
     cp -L "$TMP/onnxruntime-linux-x64-${ORT_VERSION}/lib/libonnxruntime.so.${ORT_VERSION}" \
-      resources/libonnxruntime.so
+      sidecars/libonnxruntime.so
     ;;
   *)
     echo "unknown platform: $platform (expected windows|macos|linux)" >&2
@@ -84,5 +84,5 @@ case "$platform" in
     ;;
 esac
 
-echo "ONNX Runtime $ORT_VERSION ($platform) placed in src-tauri/resources/:"
-ls -la resources/
+echo "ONNX Runtime $ORT_VERSION ($platform) placed in sidecars/:"
+ls -la sidecars/

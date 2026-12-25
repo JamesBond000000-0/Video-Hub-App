@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Fetch static ffmpeg/ffprobe builds into src-tauri/binaries/, named
-# ffmpeg-<target-triple>[.exe] as Tauri's bundle.externalBin expects
-# (the bundler strips the triple when placing them next to the app).
-# Without these, packaged builds require ffmpeg on PATH.
+# Fetch static ffmpeg/ffprobe builds into the sidecars/ folder next to
+# this script, where build-payload.ps1 picks them up for the release
+# payload (core resolves them beside the exe at runtime). Without these,
+# packaged builds require ffmpeg on PATH.
 #
-# Usage: bash src-tauri/fetch-ffmpeg.sh [windows|macos|linux] [target-triple]
+# Usage: bash apps/vha-desktop/packaging/fetch-ffmpeg.sh [windows|macos|linux] [target-triple]
 # With no arguments the platform (and an x86_64 triple) is detected.
 # The downloaded binaries are git-ignored; see fetch-ort.sh.
 set -euo pipefail
@@ -45,7 +45,7 @@ verify_sha256() {
 }
 
 cd "$(dirname "$0")"
-mkdir -p binaries
+mkdir -p sidecars
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -65,16 +65,16 @@ case "$platform" in
     curl -fL -o "$TMP/ffmpeg.zip" "https://github.com/BtbN/FFmpeg-Builds/releases/download/${FFMPEG_WINDOWS_TAG}/${FFMPEG_WINDOWS_FILE}"
     verify_sha256 "$TMP/ffmpeg.zip" "$FFMPEG_WINDOWS_SHA256"
     unzip -o -q "$TMP/ffmpeg.zip" -d "$TMP/ffmpeg"
-    find "$TMP/ffmpeg" -name 'ffmpeg.exe' -exec cp {} "binaries/ffmpeg-${triple}.exe" \;
-    find "$TMP/ffmpeg" -name 'ffprobe.exe' -exec cp {} "binaries/ffprobe-${triple}.exe" \;
+    find "$TMP/ffmpeg" -name 'ffmpeg.exe' -exec cp {} "sidecars/ffmpeg-${triple}.exe" \;
+    find "$TMP/ffmpeg" -name 'ffprobe.exe' -exec cp {} "sidecars/ffprobe-${triple}.exe" \;
     ;;
   linux)
     triple="${2:-x86_64-unknown-linux-gnu}"
     curl -fL -o "$TMP/ffmpeg.tar.xz" "https://johnvansickle.com/ffmpeg/releases/ffmpeg-${FFMPEG_LINUX_VERSION}-amd64-static.tar.xz"
     verify_sha256 "$TMP/ffmpeg.tar.xz" "$FFMPEG_LINUX_SHA256"
     tar -xJf "$TMP/ffmpeg.tar.xz" -C "$TMP/ffmpeg"
-    find "$TMP/ffmpeg" -name 'ffmpeg' -type f -exec cp {} "binaries/ffmpeg-${triple}" \;
-    find "$TMP/ffmpeg" -name 'ffprobe' -type f -exec cp {} "binaries/ffprobe-${triple}" \;
+    find "$TMP/ffmpeg" -name 'ffmpeg' -type f -exec cp {} "sidecars/ffmpeg-${triple}" \;
+    find "$TMP/ffmpeg" -name 'ffprobe' -type f -exec cp {} "sidecars/ffprobe-${triple}" \;
     ;;
   macos)
     # Native-arch triple by default; pass the triple explicitly for
@@ -94,16 +94,16 @@ case "$platform" in
     esac
     if [ "$triple" = "$native_triple" ] && command -v brew >/dev/null 2>&1; then
       brew install ffmpeg
-      cp "$(brew --prefix ffmpeg)/bin/ffmpeg" "binaries/ffmpeg-${triple}"
-      cp "$(brew --prefix ffmpeg)/bin/ffprobe" "binaries/ffprobe-${triple}"
+      cp "$(brew --prefix ffmpeg)/bin/ffmpeg" "sidecars/ffmpeg-${triple}"
+      cp "$(brew --prefix ffmpeg)/bin/ffprobe" "sidecars/ffprobe-${triple}"
     elif [ "$triple" = "x86_64-apple-darwin" ]; then
       # evermeet.cx still serves versioned Intel builds.
       curl -fL -o "$TMP/ffmpeg.zip" "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip"
       unzip -o -q "$TMP/ffmpeg.zip" -d "$TMP/ffmpeg"
-      cp "$TMP/ffmpeg/ffmpeg" "binaries/ffmpeg-${triple}"
+      cp "$TMP/ffmpeg/ffmpeg" "sidecars/ffmpeg-${triple}"
       curl -fL -o "$TMP/ffprobe.zip" "https://evermeet.cx/ffmpeg/ffprobe-9.1.zip"
       unzip -o -q "$TMP/ffprobe.zip" -d "$TMP/ffprobe"
-      cp "$TMP/ffprobe/ffprobe" "binaries/ffprobe-${triple}"
+      cp "$TMP/ffprobe/ffprobe" "sidecars/ffprobe-${triple}"
     else
       echo "no static ffmpeg source for $triple on this machine; run on a matching-arch Mac with Homebrew" >&2
       exit 1
@@ -114,6 +114,6 @@ case "$platform" in
     exit 1 ;;
 esac
 
-chmod +x "binaries/ffmpeg-${triple}"* "binaries/ffprobe-${triple}"* 2>/dev/null || true
-echo "ffmpeg/ffprobe ($platform, $triple) placed in src-tauri/binaries/:"
-ls -la binaries/
+chmod +x "sidecars/ffmpeg-${triple}"* "sidecars/ffprobe-${triple}"* 2>/dev/null || true
+echo "ffmpeg/ffprobe ($platform, $triple) placed in sidecars/:"
+ls -la sidecars/

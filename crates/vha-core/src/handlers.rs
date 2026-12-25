@@ -1,5 +1,5 @@
-//! IPC handler cores, extracted from the Tauri shell
-//! (`src-tauri/src/ipc.rs`): the hub lifecycle (open a hub, create a
+//! IPC handler cores, extracted from the (now-deleted) Tauri shell's
+//! `ipc.rs` (archive ref `archive-pre-evacuation-2026-12-25`): the hub lifecycle (open a hub, create a
 //! hub via the import wizard, save the current hub before loading
 //! another, and the save half of closing the window) plus the
 //! remaining orchestration channels — folder watching, media file

@@ -11,8 +11,11 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
 ## Where things stand
 
 - Local branch **`dioxus-migration-wip`** (not pushed; no PR created).
-  All work below is committed on it. The Electron and Tauri shells are
-  untouched behaviorally and still build.
+  All work below is committed on it. The Tauri shell was deleted in
+  Task 32 (the Electron shell in Task 31); the Dioxus desktop app is
+  the only remaining shell. Both deleted lines live on the archive ref
+  `archive-pre-evacuation-2026-12-25`;
+  `git show archive-pre-evacuation-2026-12-25:src-tauri/Cargo.toml`.
 - **Phase 0 (spike)** — done. `tools/dioxus-spike/` proves Dioxus Desktop
   viable (`SPIKE_RESULTS.md`: Conditional Go).
 - **Phase 1A (entry gates)** — done. Close-save evidence, tray Quit,
@@ -20,10 +23,11 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
 - **Phase 1B (core extraction)** — done. `crates/vha-core` (13 modules:
   face, face_cluster, face_infer, handlers, hub, media, media_resolver,
   model_download, photo, settings, sleep, state, storage) in a root Cargo
-  workspace with `src-tauri` as shell. Shell boundaries are the
+  workspace (the `src-tauri` shell was removed in Task 32; it lives on
+  the archive ref). Shell boundaries are the
   `EventSink` / `AssetAccess` / `JobCtx` traits in
   `crates/vha-core/src/lib.rs`. All ipc handler bodies live in core
-  `handlers.rs`; Tauri `ipc.rs` is adapters only.
+  `handlers.rs`; Tauri `ipc.rs` was adapters only.
 - **Phase 2 (MVP shell)** — done. `apps/vha-desktop` (standalone workspace,
   see below) implements: forked close-veto, tray Quit, media protocol
   (Range), home grid (Thumbnail/Filmstrip/Clips, hover scrub/video,
@@ -32,7 +36,8 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
 
 ## Build / test commands (important quirks)
 
-- Root workspace (core + Tauri shell): `cargo test --workspace`
+- Root workspace (**core only** since Task 32; the Tauri shell member
+  was removed): `cargo test --workspace` (== `cargo test -p vha-core`)
   → vha-core measured 2026-12-25 (`cargo test -p vha-core`):
   **145 passed / 0 failed / 5 ignored** (ignored exactly
   `face_infer::tests::manual_probe_with_downloaded_sample`,
@@ -49,10 +54,13 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
   → desktop tests 未実行（LIBTORCH未設定、2026-12-25 時点で未検証）。
   `cargo build -p vha-desktop` from root fails.
 - All tests in one command: `pwsh scripts/test-all.ps1` runs the root
-  workspace, then the desktop workspace, and aggregates the exit codes.
-  When `LIBTORCH` is unset it skips the desktop run with a clear message
-  instead of failing obscurely; `-Strict` (or `VHA_TEST_ALL_STRICT=1`)
-  makes any skipped/not-covered suite (desktop skip, fork) fail.
+  workspace (core only), then the desktop workspace, and aggregates the
+  exit codes. When `LIBTORCH` is unset it skips the desktop run with a
+  clear message instead of failing obscurely; `-Strict` (or
+  `VHA_TEST_ALL_STRICT=1`) makes a skipped runnable suite (desktop skip)
+  fail. The fork suite (`third_party/dioxus-desktop`) stays listed as
+  NOT RUN but does not fail strict mode (Task 32: fork tests launch real
+  hidden windows; it is a vendored dependency, not a repo suite).
 - Workspace merge re-checked 2026-12-18: still impossible. Adding
   `apps/vha-desktop` to the root workspace makes cargo resolution fail
   with `links` conflicts on **gtk-3** (rfd 0.18 → gtk-sys 0.19 vs
@@ -76,9 +84,14 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
   `<userData>\asr-models\cohere-transcribe-2.0-nano\`), or place the
   four files (`config.json`, `processor_config.json`,
   `tokenizer.json`, `model.safetensors`) there manually.
-- Tauri shell build needs the fetched binaries once:
-  `bash src-tauri/fetch-ort.sh` and `bash src-tauri/fetch-ffmpeg.sh`
-  (use Git Bash: `C:\Program Files\Git\bin\bash.exe`; the `bash` on PATH is WSL).
+- Release payloads fetch their sidecars with
+  `apps/vha-desktop/packaging/fetch-ort.sh` and
+  `apps/vha-desktop/packaging/fetch-ffmpeg.sh` into
+  `apps/vha-desktop/packaging/sidecars/` (gitignored), consumed by
+  `apps/vha-desktop/packaging/build-payload.ps1`. Moved here from the
+  deleted Tauri shell in Task 32 (both scripts are preserved on the
+  archive ref at `src-tauri/fetch-ort.sh` etc.). Run them with Git Bash
+  (`C:\Program Files\Git\bin\bash.exe`; the `bash` on PATH is WSL).
 - Disk: `target/` dirs are huge and regrow. Deleting regenerable
   `target/debug/build` and `target/debug/incremental` is safe and was
   needed repeatedly. Check free space before clean builds.
@@ -158,6 +171,11 @@ From the Phase 1A/1B/2 final reviews; details in each phase's
 - Shell `Cargo.toml` still declares ~13 now-unused deps
   (prune at Phase 3 kickoff); extract the fork delta as a standalone
   `.patch` against pristine 0.7.10 before any Dioxus upgrade.
+- Core count re-measured 2026-12-26 (Task 32): `cargo test -p vha-core`
+  **342 passed / 0 failed / 5 ignored** (the same 5 ignored probes).
+  Root workspace is core-only since Task 32, so `cargo test --workspace`
+  at the root is the same suite. Desktop suite remains LIBTORCH-unverified
+  in this env.
 
 ## Suggested Phase 3 order (spec §7 item 3)
 
@@ -202,7 +220,8 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   desktop handlers/signals, shells=adapters only), DRY (identical→one
   procedure, similar→parameterized; otherwise `shortcut:`+DEBT), tests pin
   identical behavior for behavior-preserving changes, and tasks split to
-  <200k context. `src-tauri/` is a live adapter (audit subject);
+  <200k context. (The Tauri shell was deleted in Task 32; the adapter
+  audit subject now is `apps/vha-desktop` only.)
   Angular/Electron + spike are the frozen reference frame.
 - Method: 6 fresh read-only subagents (core / big desktop screens /
   panels+domain / platform+query+metadata / shells+fork+spike / legacy

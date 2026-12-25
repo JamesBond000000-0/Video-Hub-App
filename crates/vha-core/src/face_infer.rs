@@ -236,9 +236,9 @@ fn execution_provider(name: &str) -> Result<ort::ep::ExecutionProviderDispatch, 
 
 static RESOURCE_DIR_HINT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-/// Tell the loader where Tauri placed the app's bundled resources
+/// Tell the loader where a shell placed the app's bundled resources
 /// (called once from the app setup; the ONNX Runtime library ships as
-/// a bundle resource, see src-tauri/fetch-ort.sh).
+/// a bundle resource, see `apps/vha-desktop/packaging/fetch-ort.sh`).
 pub fn set_resource_dir_hint(dir: PathBuf) {
   let _ = RESOURCE_DIR_HINT.set(dir);
 }
