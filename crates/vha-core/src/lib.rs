@@ -21,6 +21,7 @@ pub mod settings;
 pub mod sleep;
 pub mod state;
 pub mod storage;
+pub mod tags;
 pub mod subtitles;
 pub mod tools;
 pub mod transcript;
