@@ -21,7 +21,9 @@ pub(crate) fn number_field(object: &Map<String, Value>, key: &str) -> f64 {
 /// A trimmed, non-empty name that does not collide with `existing`:
 /// blank input becomes `default_name`, duplicates get a " (2)"
 /// suffix (then " (3)", ...).
-/// shortcut: duplicates desktop `helpers::unique_name_with_default` (Task 10) until Task 20 moves series/smart_bins and desktop helpers.rs shrinks; both pinned by identical tests.
+/// Single implementation (Task 20): the desktop duplicate in
+/// `helpers::unique_name_with_default` was deleted once series and
+/// smart_bins moved here; desktop wrappers delegate to this.
 pub(crate) fn unique_name_with_default(
     wanted: &str,
     default_name: &str,
@@ -61,7 +63,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 /// `.tmp`/`.bak`, temp cleanup on copy/rename failure); only the
 /// localized error text is injected via `format_error(label, error)`,
 /// keeping core i18n-free.
-/// shortcut: duplicates desktop `json_store::save_json_store` until Task 20 moves series/smart_bins; if the two dances must change together, consolidate then.
+/// shortcut: still duplicated by desktop `json_store::save_json_store`, kept only for `extended_properties` (Task 20 moved series/smart_bins/playlists/bins to this dance); consolidate when extended_properties moves to core or the desktop store is deleted.
 pub(crate) fn save_json_store_like<T: Serialize>(
     path: &Path,
     data: &T,

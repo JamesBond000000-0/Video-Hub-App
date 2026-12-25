@@ -1,37 +1,11 @@
-//! Pure helpers shared across desktop modules: de-duplicated display
-//! names, string fields of JSON values, hub-image tag names and the
-//! Random-sort time-nanos seed. Owner modules keep thin wrappers
-//! (their own default name or local alias), so call sites stay
+//! Pure helpers shared across desktop modules: string fields of JSON
+//! values, hub-image tag names and the Random-sort time-nanos seed.
+//! (De-duplicated display names live in core `json_util` since Task
+//! 20; the desktop duplicate was deleted.) Owner modules keep thin
+//! wrappers (their own default name or local alias), so call sites stay
 //! unchanged.
 
 use serde_json::Value;
-
-/// A trimmed, non-empty name that does not collide with `existing`:
-/// blank input becomes `default_name`, duplicates get a " (2)"
-/// suffix (then " (3)", ...).
-pub(crate) fn unique_name_with_default(
-    wanted: &str,
-    default_name: &str,
-    existing: &[&str],
-) -> String {
-    let trimmed = wanted.trim();
-    let base = if trimmed.is_empty() {
-        default_name
-    } else {
-        trimmed
-    };
-    if !existing.contains(&base) {
-        return base.to_string();
-    }
-    let mut number = 2;
-    loop {
-        let candidate = format!("{base} ({number})");
-        if !existing.contains(&candidate.as_str()) {
-            return candidate;
-        }
-        number += 1;
-    }
-}
 
 /// A string field of a JSON value, empty when missing or of another
 /// type.
@@ -78,16 +52,6 @@ pub(crate) fn shuffle_seed_from_time() -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn unique_name_with_default_trims_defaults_and_suffixes() {
-        assert_eq!(unique_name_with_default("  ", "Bin", &[]), "Bin");
-        assert_eq!(unique_name_with_default(" A ", "Bin", &["A"]), "A (2)");
-        assert_eq!(
-            unique_name_with_default("A", "Bin", &["A", "A (2)"]),
-            "A (3)"
-        );
-    }
 
     #[test]
     fn string_field_is_empty_when_missing_or_not_a_string() {
