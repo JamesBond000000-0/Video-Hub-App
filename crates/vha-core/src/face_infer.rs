@@ -31,15 +31,10 @@ use crate::state::VhaState;
 use crate::{EventSink, JobCtx, face_cluster, tools::{self, ToolError}};
 
 // ---------------------------------------------------------------------------
-// Raw images and image operations (image-ops.ts)
+// Raw image file IO (image-ops.ts; pure pixel math lives in image_ops.rs)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone)]
-pub struct RawImage {
-  pub data: Vec<u8>, // RGB, row-major, width*height*3
-  pub width: usize,
-  pub height: usize,
-}
+pub use crate::image_ops::RawImage;
 
 /// Decode a JPEG/PNG file into raw RGB (sharp's role in the TS code).
 pub fn decode_image(path: &Path) -> Result<RawImage, String> {
@@ -70,129 +65,6 @@ pub fn encode_jpeg(img: &RawImage, out_path: &Path, quality: u8) -> Result<(), S
       .map_err(|error| format!("Cannot encode JPEG: {error}"))?;
   }
   crate::storage::write_atomic(out_path, &bytes)
-}
-
-fn reflect101(mut i: i64, n: usize) -> usize {
-  if n == 1 {
-    return 0;
-  }
-  let n = n as i64;
-  while i < 0 || i >= n {
-    if i < 0 {
-      i = -i;
-    }
-    if i >= n {
-      i = 2 * n - 2 - i;
-    }
-  }
-  i as usize
-}
-
-/// Bilinear resize with cv2.resize INTER_LINEAR coordinate mapping.
-pub fn resize_bilinear(src: &RawImage, new_width: usize, new_height: usize) -> RawImage {
-  let (sw, sh) = (src.width, src.height);
-  let mut out = vec![0u8; new_width * new_height * 3];
-  let scale_x = sw as f64 / new_width as f64;
-  let scale_y = sh as f64 / new_height as f64;
-  for y in 0..new_height {
-    let fy = (y as f64 + 0.5) * scale_y - 0.5;
-    let y0 = fy.floor() as i64;
-    let wy = fy - y0 as f64;
-    let (ya, yb) = (reflect101(y0, sh), reflect101(y0 + 1, sh));
-    for x in 0..new_width {
-      let fx = (x as f64 + 0.5) * scale_x - 0.5;
-      let x0 = fx.floor() as i64;
-      let wx = fx - x0 as f64;
-      let (xa, xb) = (reflect101(x0, sw), reflect101(x0 + 1, sw));
-      let o = (y * new_width + x) * 3;
-      let i00 = (ya * sw + xa) * 3;
-      let i01 = (ya * sw + xb) * 3;
-      let i10 = (yb * sw + xa) * 3;
-      let i11 = (yb * sw + xb) * 3;
-      for c in 0..3 {
-        let v = src.data[i00 + c] as f64 * (1.0 - wx) * (1.0 - wy)
-          + src.data[i01 + c] as f64 * wx * (1.0 - wy)
-          + src.data[i10 + c] as f64 * (1.0 - wx) * wy
-          + src.data[i11 + c] as f64 * wx * wy;
-        out[o + c] = v.round() as u8;
-      }
-    }
-  }
-  RawImage {
-    data: out,
-    width: new_width,
-    height: new_height,
-  }
-}
-
-/// Affine warp with cv2.warpAffine semantics (M maps source ->
-/// destination; bilinear sampling; out-of-source samples are 0).
-pub fn warp_affine(src: &RawImage, m: [f64; 6], out_width: usize, out_height: usize) -> RawImage {
-  let [a, b, tx, c, d, ty] = m;
-  let det = a * d - b * c;
-  assert!(det != 0.0, "singular affine matrix");
-  let (ia, ib, ic, id) = (d / det, -b / det, -c / det, a / det);
-  let itx = -(ia * tx + ib * ty);
-  let ity = -(ic * tx + id * ty);
-  let (sw, sh) = (src.width as i64, src.height as i64);
-  let sample = |x: i64, y: i64, ch: usize| -> f64 {
-    if x < 0 || y < 0 || x >= sw || y >= sh {
-      0.0
-    } else {
-      src.data[((y * sw + x) * 3) as usize + ch] as f64
-    }
-  };
-  let mut out = vec![0u8; out_width * out_height * 3];
-  for y in 0..out_height {
-    for x in 0..out_width {
-      let sx = ia * x as f64 + ib * y as f64 + itx;
-      let sy = ic * x as f64 + id * y as f64 + ity;
-      let x0 = sx.floor() as i64;
-      let y0 = sy.floor() as i64;
-      let wx = sx - x0 as f64;
-      let wy = sy - y0 as f64;
-      let o = (y * out_width + x) * 3;
-      for ch in 0..3 {
-        let v = sample(x0, y0, ch) * (1.0 - wx) * (1.0 - wy)
-          + sample(x0 + 1, y0, ch) * wx * (1.0 - wy)
-          + sample(x0, y0 + 1, ch) * (1.0 - wx) * wy
-          + sample(x0 + 1, y0 + 1, ch) * wx * wy;
-        out[o + ch] = v.round() as u8;
-      }
-    }
-  }
-  RawImage {
-    data: out,
-    width: out_width,
-    height: out_height,
-  }
-}
-
-/// Place src at the top-left of a zero-filled canvas.
-pub fn pad_to_canvas(src: &RawImage, width: usize, height: usize) -> RawImage {
-  let mut out = vec![0u8; width * height * 3];
-  for y in 0..src.height {
-    let offset = y * width * 3;
-    out[offset..offset + src.width * 3]
-      .copy_from_slice(&src.data[y * src.width * 3..(y + 1) * src.width * 3]);
-  }
-  RawImage {
-    data: out,
-    width,
-    height,
-  }
-}
-
-/// NCHW float blob: (v - mean) / std per channel, RGB order preserved.
-pub fn to_blob(img: &RawImage, mean: f32, std: f32) -> Vec<f32> {
-  let n = img.width * img.height;
-  let mut blob = vec![0.0f32; 3 * n];
-  for i in 0..n {
-    for c in 0..3 {
-      blob[c * n + i] = (img.data[i * 3 + c] as f32 - mean) / std;
-    }
-  }
-  blob
 }
 
 // ---------------------------------------------------------------------------
@@ -644,9 +516,9 @@ impl Scrfd {
       (in_w, (in_w as f64 * im_ratio).trunc() as usize)
     };
     let det_scale = new_height as f64 / img.height as f64;
-    let resized = resize_bilinear(img, new_width, new_height);
-    let canvas = pad_to_canvas(&resized, in_w, in_h);
-    let blob = to_blob(&canvas, 127.5, 128.0);
+    let resized = crate::image_ops::resize_bilinear(img, new_width, new_height);
+    let canvas = crate::image_ops::pad_to_canvas(&resized, in_w, in_h);
+    let blob = crate::image_ops::to_blob(&canvas, 127.5, 128.0);
     let outs = run_session(
       &mut self.session,
       &self.input_name,
@@ -770,11 +642,11 @@ pub fn estimate_norm(lmk: &[[f64; 2]; 5], image_size: f64) -> [f64; 6] {
 /// Warp the image so the landmarks land on the template (normCrop).
 pub fn norm_crop(img: &RawImage, face: &DetectedFace, image_size: usize) -> RawImage {
   let m = estimate_norm(&face.kps, image_size as f64);
-  warp_affine(img, m, image_size, image_size)
+  crate::image_ops::warp_affine(img, m, image_size, image_size)
 }
 
 fn normalized_embedding(session: &mut Session, input_name: &str, aligned: &RawImage, validate: bool) -> Result<Vec<f32>, String> {
-  let blob = to_blob(aligned, 127.5, 127.5);
+  let blob = crate::image_ops::to_blob(aligned, 127.5, 127.5);
   let outs = run_session(session, input_name, blob, [1, 3, 112, 112])?;
   let raw = outs
     .values()
@@ -880,8 +752,8 @@ impl GenderAge {
     let cy = (y1 + y2) / 2.0;
     let s = size / (w.max(h) * 1.5);
     let m = [s, 0.0, size / 2.0 - s * cx, 0.0, s, size / 2.0 - s * cy];
-    let crop = warp_affine(img, m, Self::INPUT_SIZE, Self::INPUT_SIZE);
-    let blob = to_blob(&crop, 0.0, 1.0);
+    let crop = crate::image_ops::warp_affine(img, m, Self::INPUT_SIZE, Self::INPUT_SIZE);
+    let blob = crate::image_ops::to_blob(&crop, 0.0, 1.0);
     let outs = run_session(
       &mut self.session,
       &self.input_name,
@@ -1008,7 +880,7 @@ fn display_crop(img: &RawImage, face: &DetectedFace) -> RawImage {
       data[di + 2] = img.data[si + 2];
     }
   }
-  resize_bilinear(
+  crate::image_ops::resize_bilinear(
     &RawImage {
       data,
       width: sw as usize,

@@ -11,6 +11,7 @@ pub mod face_cluster;
 pub mod face_infer;
 pub mod handlers;
 pub mod hub;
+pub mod image_ops;
 pub(crate) mod json_util;
 pub mod media;
 pub mod media_resolver;
