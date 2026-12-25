@@ -19,6 +19,7 @@ mod helpers;
 mod home;
 mod i18n;
 mod json_store;
+mod lookup_search;
 mod metadata_lookup;
 mod metadata_write;
 mod path_resolve;

@@ -6,7 +6,11 @@
 //! search-query generation, provider ordering, response parsing,
 //! apply-plan computation) lives in core; the existing pub names are
 //! kept as thin delegations / type re-exports so call sites
-//! (`home/lookup_panel.rs`, `home/series_panel.rs`) are unchanged.
+//! (`home/lookup_panel.rs`, `home/series_panel.rs`) are unchanged. The
+//! apply plan itself is consumed by the lookup panel straight from
+//! core (`vha_core::metadata_lookup::plan_lookup_apply`); the panel
+//! converts the neutral core series reference to the series store's
+//! type at its boundary.
 //!
 //! API keys come from settings (`settings::tmdb_api_key` /
 //! `settings::tvdb_api_key` / `settings::annict_token`) and are only
@@ -27,39 +31,6 @@ pub use core::{
     providers_for_mode, search_query_from_file_name, Candidate, MediaKind, ProviderKind,
     ProviderMode,
 };
-
-/// What one candidate apply gesture writes. The shell's shape: the
-/// series reference is the series store's own type (below), while the
-/// planning itself is core's (see [`plan_lookup_apply`]).
-#[derive(Clone, Debug, PartialEq)]
-pub struct LookupApplyPlan {
-    pub clean_name: String,
-    pub year: Option<i64>,
-    pub genres: Vec<String>,
-    pub properties: Vec<(String, String)>,
-    pub series: Option<crate::series::SeriesRef>,
-    pub season: i64,
-    pub episode: Option<i64>,
-}
-
-/// Plan for one chosen candidate, delegated to core. Core plans the
-/// series reference as a neutral [`core::SeriesRef`]; this converts it
-/// to the series store's type so consumers keep the existing shape.
-pub fn plan_lookup_apply(candidate: &Candidate, detected: MediaKind) -> LookupApplyPlan {
-    let core_plan = core::plan_lookup_apply(candidate, detected);
-    LookupApplyPlan {
-        clean_name: core_plan.clean_name,
-        year: core_plan.year,
-        genres: core_plan.genres,
-        properties: core_plan.properties,
-        series: core_plan.series.map(|reference| crate::series::SeriesRef {
-            provider: reference.provider,
-            id: reference.id,
-        }),
-        season: core_plan.season,
-        episode: core_plan.episode,
-    }
-}
 
 /// Pure provider-response parsers, delegated to core (the production
 /// HTTP callers below deserialize through these).
