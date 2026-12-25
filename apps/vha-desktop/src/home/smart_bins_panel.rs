@@ -10,30 +10,33 @@ use crate::smart_bins::{
 };
 
 use super::clamped_menu_origin;
+use super::persist::{apply_panel_change, persist_panel_file};
 
 /// Persist one smart-bins mutation: mirror it into the in-memory Signal
 /// first, then save `smart_bins.json` unless the startup load failed (a
 /// malformed file must never be overwritten). A failed save keeps the
 /// in-memory state and surfaces the error in the panel note.
+fn save_smart_bins_file(file: &SmartBinsFile) -> Result<(), String> {
+    match crate::app::smart_bins_config_path() {
+        Ok(path) => save_smart_bins(&path, file),
+        Err(error) => Err(error),
+    }
+}
+
 fn persist_smart_bins(
     file: &SmartBinsFile,
     smart_bins: &mut Signal<SmartBinsFile>,
     load_failed: bool,
     error_note: &mut Signal<String>,
 ) {
-    smart_bins.set(file.clone());
-    if load_failed {
-        error_note.set(t("home.smartBins.loadFailed"));
-        return;
-    }
-    let result = match crate::app::smart_bins_config_path() {
-        Ok(path) => save_smart_bins(&path, file),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => error_note.set(String::new()),
-        Err(error) => error_note.set(error),
-    }
+    persist_panel_file(
+        file,
+        smart_bins,
+        load_failed,
+        error_note,
+        "home.smartBins.loadFailed",
+        save_smart_bins_file,
+    );
 }
 
 /// Apply `change` to a copy of the in-memory smart bins and persist it
@@ -41,13 +44,18 @@ fn persist_smart_bins(
 /// uses).
 fn apply_smart_bins_change(
     change: impl FnOnce(&mut SmartBinsFile),
-    mut smart_bins: Signal<SmartBinsFile>,
+    smart_bins: Signal<SmartBinsFile>,
     load_failed: bool,
-    mut error_note: Signal<String>,
+    error_note: Signal<String>,
 ) {
-    let mut next = smart_bins.read().clone();
-    change(&mut next);
-    persist_smart_bins(&next, &mut smart_bins, load_failed, &mut error_note);
+    apply_panel_change(
+        change,
+        smart_bins,
+        load_failed,
+        error_note,
+        "home.smartBins.loadFailed",
+        save_smart_bins_file,
+    );
 }
 
 /// Rename one smart bin: trims, ignores an empty name (the rename

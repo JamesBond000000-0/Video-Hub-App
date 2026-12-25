@@ -13,6 +13,7 @@ use crate::bins::{
 use crate::i18n::{t, t_args};
 use crate::playlists::{Playlist, PlaylistItem, contains_path};
 
+use super::persist::{apply_panel_change, persist_panel_file};
 use super::playlists_panel::{
     hub_display_name, playable_video_count, playlist_item_index, playlist_items_from_selection,
 };
@@ -48,38 +49,45 @@ fn bin_delete_confirm(name: &str, descendants: usize, items: usize) -> String {
 /// first, then save `bins.json` unless the startup load failed (a
 /// malformed file must never be overwritten). A failed save keeps the
 /// in-memory state and surfaces the error in the panel note.
+fn save_bins_file(file: &BinsFile) -> Result<(), String> {
+    match crate::app::bins_config_path() {
+        Ok(path) => save_bins(&path, file),
+        Err(error) => Err(error),
+    }
+}
+
 fn persist_bins(
     file: &BinsFile,
     bins: &mut Signal<BinsFile>,
     load_failed: bool,
     error_note: &mut Signal<String>,
 ) {
-    bins.set(file.clone());
-    if load_failed {
-        error_note.set(t("home.bins.loadFailed"));
-        return;
-    }
-    let result = match crate::app::bins_config_path() {
-        Ok(path) => save_bins(&path, file),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => error_note.set(String::new()),
-        Err(error) => error_note.set(error),
-    }
+    persist_panel_file(
+        file,
+        bins,
+        load_failed,
+        error_note,
+        "home.bins.loadFailed",
+        save_bins_file,
+    );
 }
 
 /// Apply `change` to a copy of the in-memory bins and persist it
 /// through `persist_bins` (the one save path every panel action uses).
 fn apply_bins_change(
     change: impl FnOnce(&mut BinsFile),
-    mut bins: Signal<BinsFile>,
+    bins: Signal<BinsFile>,
     load_failed: bool,
-    mut error_note: Signal<String>,
+    error_note: Signal<String>,
 ) {
-    let mut next = bins.read().clone();
-    change(&mut next);
-    persist_bins(&next, &mut bins, load_failed, &mut error_note);
+    apply_panel_change(
+        change,
+        bins,
+        load_failed,
+        error_note,
+        "home.bins.loadFailed",
+        save_bins_file,
+    );
 }
 
 /// Rename one bin: trims, ignores an empty name (the rename reverts),

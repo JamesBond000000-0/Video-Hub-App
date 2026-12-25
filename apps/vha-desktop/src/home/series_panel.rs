@@ -10,31 +10,34 @@ use crate::series::{
     unique_name as series_unique_name,
 };
 
+use super::persist::{apply_panel_change, persist_panel_file};
 use super::{GridItem, clamped_menu_origin};
 
 /// Persist one series mutation: mirror it into the in-memory Signal
 /// first, then save `series.json` unless the startup load failed (a
 /// malformed file must never be overwritten). A failed save keeps the
 /// in-memory state and surfaces the error in the panel note.
+fn save_series_file(file: &SeriesFile) -> Result<(), String> {
+    match crate::app::series_config_path() {
+        Ok(path) => save_series(&path, file),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn persist_series(
     file: &SeriesFile,
     series: &mut Signal<SeriesFile>,
     load_failed: bool,
     error_note: &mut Signal<String>,
 ) {
-    series.set(file.clone());
-    if load_failed {
-        error_note.set(t("home.series.loadFailed"));
-        return;
-    }
-    let result = match crate::app::series_config_path() {
-        Ok(path) => save_series(&path, file),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => error_note.set(String::new()),
-        Err(error) => error_note.set(error),
-    }
+    persist_panel_file(
+        file,
+        series,
+        load_failed,
+        error_note,
+        "home.series.loadFailed",
+        save_series_file,
+    );
 }
 
 /// Apply `change` to a copy of the in-memory series and persist it
@@ -42,13 +45,18 @@ pub(super) fn persist_series(
 /// uses).
 pub(super) fn apply_series_change(
     change: impl FnOnce(&mut SeriesFile),
-    mut series: Signal<SeriesFile>,
+    series: Signal<SeriesFile>,
     load_failed: bool,
-    mut error_note: Signal<String>,
+    error_note: Signal<String>,
 ) {
-    let mut next = series.read().clone();
-    change(&mut next);
-    persist_series(&next, &mut series, load_failed, &mut error_note);
+    apply_panel_change(
+        change,
+        series,
+        load_failed,
+        error_note,
+        "home.series.loadFailed",
+        save_series_file,
+    );
 }
 
 /// One flattened tree line: the series it belongs to, the nesting depth

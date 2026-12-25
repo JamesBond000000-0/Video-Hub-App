@@ -13,6 +13,7 @@ use crate::playlists::{
 };
 
 use super::export_ui::{PlaylistExportFormat, export_playlist_file};
+use super::persist::{apply_panel_change, persist_panel_file};
 use super::{GridItem, clamped_menu_origin, full_path_for};
 
 /// Confirmation copy for deleting a playlist: the media files are kept.
@@ -227,25 +228,27 @@ pub(super) fn new_playlist_id(existing: &[Playlist]) -> String {
 /// first, then save `playlists.json` unless the startup load failed (a
 /// malformed file must never be overwritten). A failed save keeps the
 /// in-memory state and surfaces the error in the panel note.
+fn save_playlists_file(file: &PlaylistsFile) -> Result<(), String> {
+    match crate::app::playlists_config_path() {
+        Ok(path) => save_playlists(&path, file),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn persist_playlists(
     file: &PlaylistsFile,
     playlists: &mut Signal<PlaylistsFile>,
     load_failed: bool,
     error_note: &mut Signal<String>,
 ) {
-    playlists.set(file.clone());
-    if load_failed {
-        error_note.set(t("home.playlists.loadFailed"));
-        return;
-    }
-    let result = match crate::app::playlists_config_path() {
-        Ok(path) => save_playlists(&path, file),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => error_note.set(String::new()),
-        Err(error) => error_note.set(error),
-    }
+    persist_panel_file(
+        file,
+        playlists,
+        load_failed,
+        error_note,
+        "home.playlists.loadFailed",
+        save_playlists_file,
+    );
 }
 
 /// Apply `change` to a copy of the in-memory playlists and persist it
@@ -253,13 +256,18 @@ pub(super) fn persist_playlists(
 /// uses).
 fn apply_playlist_change(
     change: impl FnOnce(&mut PlaylistsFile),
-    mut playlists: Signal<PlaylistsFile>,
+    playlists: Signal<PlaylistsFile>,
     load_failed: bool,
-    mut error_note: Signal<String>,
+    error_note: Signal<String>,
 ) {
-    let mut next = playlists.read().clone();
-    change(&mut next);
-    persist_playlists(&next, &mut playlists, load_failed, &mut error_note);
+    apply_panel_change(
+        change,
+        playlists,
+        load_failed,
+        error_note,
+        "home.playlists.loadFailed",
+        save_playlists_file,
+    );
 }
 
 /// Rename one playlist: trims, ignores an empty name (the rename
