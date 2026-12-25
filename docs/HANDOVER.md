@@ -1,8 +1,12 @@
 # Handover — Dioxus migration (2026-12-14)
 
-Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
-(entry conditions 1–11 + Phase 2 completion record) and
+Next session: start here, then read the gate record
+(`GATE_RESULTS.md`: entry conditions 1–11 + Phase 2 completion record) and
 `docs/superpowers/specs/2026-12-13-dioxus-desktop-migration-design.md`.
+The spike was deleted in Task 30 and is preserved on the archive ref
+`archive-pre-evacuation-2026-12-25` (branch `archive/pre-evacuation-2026-12-25`,
+tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
+`git show archive-pre-evacuation-2026-12-25:tools/dioxus-spike/GATE_RESULTS.md`.
 
 ## Where things stand
 
@@ -39,7 +43,8 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
 - Desktop app is a **standalone workspace** (root `[patch]` cannot resolve:
   dioxus-desktop 0.7.10 → wry 0.53.5 pins `webkit2gtk = "=2.0.1"`, conflicting
   with the Tauri stack in one lockfile). Root `Cargo.toml` excludes
-  `apps/vha-desktop` and `tools/dioxus-spike`. Always use:
+  `apps/vha-desktop` (the spike was removed in Task 30; see the archive
+  ref at the top). Always use:
   `cargo build/test --manifest-path apps/vha-desktop/Cargo.toml`
   → desktop tests 未実行（LIBTORCH未設定、2026-12-25 時点で未検証）。
   `cargo build -p vha-desktop` from root fails.
@@ -47,7 +52,7 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   workspace, then the desktop workspace, and aggregates the exit codes.
   When `LIBTORCH` is unset it skips the desktop run with a clear message
   instead of failing obscurely; `-Strict` (or `VHA_TEST_ALL_STRICT=1`)
-  makes any skipped/not-covered suite (desktop skip, fork, spike) fail.
+  makes any skipped/not-covered suite (desktop skip, fork) fail.
 - Workspace merge re-checked 2026-12-18: still impossible. Adding
   `apps/vha-desktop` to the root workspace makes cargo resolution fail
   with `links` conflicts on **gtk-3** (rfd 0.18 → gtk-sys 0.19 vs
@@ -75,9 +80,8 @@ Next session: start here, then read `tools/dioxus-spike/GATE_RESULTS.md`
   `bash src-tauri/fetch-ort.sh` and `bash src-tauri/fetch-ffmpeg.sh`
   (use Git Bash: `C:\Program Files\Git\bin\bash.exe`; the `bash` on PATH is WSL).
 - Disk: `target/` dirs are huge and regrow. Deleting regenerable
-  `target/debug/build`, `target/debug/incremental`, and
-  `tools/dioxus-spike/target` is safe and was needed repeatedly.
-  Check free space before clean builds.
+  `target/debug/build` and `target/debug/incremental` is safe and was
+  needed repeatedly. Check free space before clean builds.
 - Git identity is not configured in this worktree. Commit with:
   `git -c user.name="JamesBond000000-0" -c user.email="yuusei1998@gmail.com" commit ...`
 
@@ -186,9 +190,10 @@ opens behind the main window, and the committed scripts in
 `apps/vha-desktop/gate-regression/`.
 
 Key documents: `docs/superpowers/specs/2026-12-13-dioxus-desktop-migration-design.md`,
-`tools/dioxus-spike/GATE_RESULTS.md` (entry conditions 1–11 + Phase 1B/2
-completion records), `tools/dioxus-spike/SPIKE_RESULTS.md`,
-`TAURI_MIGRATION.md`.
+the gate/spike records on the archive ref
+`archive-pre-evacuation-2026-12-25` (`tools/dioxus-spike/GATE_RESULTS.md`:
+entry conditions 1–11 + Phase 1B/2 completion records;
+`tools/dioxus-spike/SPIKE_RESULTS.md`), `TAURI_MIGRATION.md`.
 
 ## Full-code audit vs new AGENTS policy (2026-12-25)
 

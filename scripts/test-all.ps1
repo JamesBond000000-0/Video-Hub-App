@@ -17,8 +17,6 @@
 #     hidden windows with multi-second sleeps and need a display /
 #     WebView2; heavy and env-fragile, so run manually if wanted:
 #       cargo test --manifest-path third_party/dioxus-desktop/Cargo.toml
-#   - spike (tools/dioxus-spike): frozen reference frame, scheduled for
-#     deletion; never run here.
 #
 # Strict mode (-Strict, or $env:VHA_TEST_ALL_STRICT=1): any skipped or
 # not-covered suite fails the run (exit 1) instead of passing silently.
@@ -56,9 +54,7 @@ try {
 
     Write-Host '==> not covered by this script' -ForegroundColor Cyan
     Write-Host 'NOT RUN: fork workspace (third_party/dioxus-desktop) - headless window-launching tests (display/WebView2 dependent); run manually: cargo test --manifest-path third_party/dioxus-desktop/Cargo.toml' -ForegroundColor Yellow
-    Write-Host 'NOT RUN: spike (tools/dioxus-spike) - frozen reference frame, scheduled for deletion; not run.' -ForegroundColor Yellow
     $skipped += 'fork workspace (third_party/dioxus-desktop)'
-    $skipped += 'spike (tools/dioxus-spike)'
 } finally {
     Pop-Location
 }
