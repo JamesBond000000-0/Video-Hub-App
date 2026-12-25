@@ -35,6 +35,7 @@ mod single_instance;
 mod sink;
 mod smart_bins;
 mod statistics;
+mod statistics_view;
 mod tags;
 mod window_state;
 mod wizard;

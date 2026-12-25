@@ -3,6 +3,7 @@
 //! added incrementally as they move out of `src-tauri`.
 
 pub mod bins;
+pub mod duplicates;
 pub mod events;
 pub mod face;
 pub mod face_batch;
@@ -24,6 +25,7 @@ pub mod settings;
 pub mod smart_bins;
 pub mod sleep;
 pub mod state;
+pub mod statistics;
 pub mod storage;
 pub mod tags;
 pub mod subtitles;
