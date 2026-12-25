@@ -145,6 +145,7 @@ pub fn PhotoViewer(
             onclick: move |_| backdrop_close.set(None),
             div {
                 class: "photo-panel",
+                id: "photo-viewer-dialog",
                 role: "dialog",
                 "aria-modal": "true",
                 tabindex: "0",
@@ -173,6 +174,7 @@ pub fn PhotoViewer(
                         _ => {}
                     }
                 },
+                crate::focus_trap::FocusTrap { selector: "#photo-viewer-dialog".to_string() }
                 div {
                     class: "photo-toolbar",
                     button {

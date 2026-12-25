@@ -2,7 +2,7 @@
 # Adapted from task2-shell-smoke.ps1 (UIAutomation pattern).
 # Flow: launch -> screenshot task4-01-start -> click open-hub ->
 #   native file dialog (screenshot task4-02-dialog) -> type the task4
-#   hub COPY path + Enter -> wait for "rendering 0..1 of 1" ->
+#   hub COPY path + Enter -> wait for "0-1 / 1" ->
 #   screenshot task4-03-grid -> hover tile -> task4-04-hover ->
 #   click tile -> details (1920x1080) -> screenshot task4-05-details ->
 #   click Play (OS default player may launch; screenshot task4-06-played;
@@ -17,7 +17,7 @@ $BtnHome     = JP @(0x30CF,0x30D6,0x3092,0x958B,0x304F)
 $BtnWizard   = JP @(0x65B0,0x898F,0x30CF,0x30D6)
 $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPlay     = JP @(0x518D,0x751F)  # play
-$NeedleRender = 'rendering 0..1 of 1'
+$NeedleRender = '0-1 / 1'
 $NeedleRes    = '1920' + [char]0xD7 + '1080'
 
 $AppDir = Split-Path $PSScriptRoot -Parent

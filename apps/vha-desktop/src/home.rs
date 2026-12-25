@@ -2717,7 +2717,7 @@ pub fn HomeView(
                 // Filtered count (pre-sort; Angular countPipe).
                 // The regex compile-error note renders at the
                 // regex input in the filters panel below.
-                span { class: "meta", "{filtered_count} items" }
+                span { class: "meta", {t_args("home.toolbar.count", &[("count", &filtered_count.to_string())])} }
                 div {
                     class: "toolbar-group",
                     role: "group",
@@ -3251,7 +3251,7 @@ pub fn HomeView(
                             class: "field search-input",
                         }
                         if regex_is_error {
-                            span { class: "meta text-danger", "regex error: invalid pattern" }
+                            span { class: "meta text-danger", {t("home.regex.invalid")} }
                         }
                     }
                 }
@@ -3628,7 +3628,7 @@ pub fn HomeView(
                     }
                 }
                 div { style: "flex: 1; min-width: 320px;",
-                    p { "rendering {start}..{end} of {total} (first row {first})" }
+                    p { {t_args("home.grid.range", &[("start", &start.to_string()), ("end", &end.to_string()), ("total", &total.to_string())])} }
                     p { class: "details-narrow-cue", {t("home.details.narrowCue")} }
                     if filtered_count == 0 && has_items {
                         div { class: "empty-state", role: "status",
@@ -5408,6 +5408,7 @@ pub fn HomeView(
                                     style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
                                     onclick: move |_| cancel_backdrop.set(None),
                                     div {
+                                        id: "delete-confirm-dialog",
                                         class: "popover",
                                         role: "dialog",
                                         "aria-modal": "true",
@@ -5422,6 +5423,7 @@ pub fn HomeView(
                                                 esc_close.set(None);
                                             }
                                         },
+                                        crate::focus_trap::FocusTrap { selector: "#delete-confirm-dialog".to_string() }
                                         h2 { style: "margin-top: 0;", {t("home.delete.title")} }
                                         p { {t_args("home.delete.confirm", &[("count", &delete_count.to_string()), ("note", &hidden_note)])} }
                                         if delete_count == 1 && !single_name.is_empty() {

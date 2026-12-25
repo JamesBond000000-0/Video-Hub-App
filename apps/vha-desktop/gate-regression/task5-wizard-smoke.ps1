@@ -3,7 +3,7 @@
 # output dir -> launch -> New Hub -> type hub name -> pick source folder
 # (dialog: type path + Enter; output prefills with the same path) ->
 # pick output folder -> screenshot filled wizard -> Create -> wait for
-# grid "rendering 0..2 of 2" (scan/import completes, hub auto-opens) ->
+# grid "0-2 / 2" (scan/import completes, hub auto-opens) ->
 # verify .vha2 + 2 thumbnails -> hash .vha2 -> submit SAME name again ->
 # hub-exists dialog + Create re-enabled (please-fix-hub-name) -> hash
 # unchanged -> original spike hub SHA unchanged -> close app.
@@ -18,7 +18,7 @@ $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
 $HubName     = 'dioxus test hub'
-$NeedleGrid  = 'rendering 0..2 of 2'
+$NeedleGrid  = '0-2 / 2'
 $NeedleDup   = 'Hub already exists with this name'
 
 $AppDir   = Split-Path $PSScriptRoot -Parent

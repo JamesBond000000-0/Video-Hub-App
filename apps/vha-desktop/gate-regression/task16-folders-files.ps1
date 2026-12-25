@@ -465,8 +465,8 @@ function Get-GridTotalNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') {
-                if ($n -match 'of (\d+)') { return [int]$Matches[1] }
+            if ($n -and $n -match '^\d+-\d+ / \d+') {
+                if ($n -match '/ (\d+)') { return [int]$Matches[1] }
             }
         } catch {}
     }
@@ -476,7 +476,7 @@ function Get-RenderingTextNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') { return "$n" }
+            if ($n -and $n -match '^\d+-\d+ / \d+') { return "$n" }
         } catch {}
     }
     return '(none)'
@@ -485,7 +485,7 @@ function Get-CountTextNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^\d+ items$') { return [int]($n -replace ' items$','') }
+            if ($n -and $n -match '^\d+ (items|\u4EF6)$') { return [int]($n -replace ' (items|\u4EF6)$','') }
         } catch {}
     }
     return -1

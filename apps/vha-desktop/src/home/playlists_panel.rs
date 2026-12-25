@@ -629,6 +629,7 @@ fn PlaylistRow(
                 style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
                 onclick: move |_| cancel_backdrop.set(false),
                 div {
+                    id: "playlists-dialog",
                     class: "popover",
                     role: "dialog",
                     "aria-modal": "true",
@@ -643,6 +644,7 @@ fn PlaylistRow(
                             esc_confirm.set(false);
                         }
                     },
+                    crate::focus_trap::FocusTrap { selector: "#playlists-dialog".to_string() }
                     h2 { style: "margin-top: 0;", {t("home.playlists.deleteTitle")} }
                     p { "{confirm_text}" }
                     div {

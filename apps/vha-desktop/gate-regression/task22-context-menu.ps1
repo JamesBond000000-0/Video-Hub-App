@@ -69,7 +69,7 @@ $HeaderSuffix  = JP @(0x4EF6,0x3092,0x5BFE,0x8C61)
 $ModalSuffix   = JP @(0x4EF6,0x306E,0x52D5,0x753B,0x3092)
 $TwoItems      = "2$HeaderSuffix"
 $OneItem       = "1$HeaderSuffix"
-$NeedleGrid2   = 'rendering 0..2 of 2'
+$NeedleGrid2   = '0-2 / 2'
 
 $SpikeDir     = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $HubName      = 'dioxus task22 hub'
@@ -603,8 +603,8 @@ function Get-GridTotalNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') {
-                if ($n -match 'of (\d+)') { return [int]$Matches[1] }
+            if ($n -and $n -match '^\d+-\d+ / \d+') {
+                if ($n -match '/ (\d+)') { return [int]$Matches[1] }
             }
         } catch {}
     }
@@ -620,7 +620,7 @@ function Wait-GridTotal([int]$expected, [int]$seconds) {
 }
 function Get-RenderY {
     foreach ($el in (Get-AllElements (Get-Root))) {
-        try { if ("$($el.Current.Name)" -like 'rendering *') { return [int]$el.Current.BoundingRectangle.Y } } catch {}
+        try { if ("$($el.Current.Name)" -match '^\d+-\d+ / \d+') { return [int]$el.Current.BoundingRectangle.Y } } catch {}
     }
     return 0
 }

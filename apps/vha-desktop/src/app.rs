@@ -4585,7 +4585,7 @@ pub fn App() -> Element {
                                 folder_path,
                                 status_note,
                             }
-                            p { role: "status", "aria-live": "polite", "status: {status_now}" }
+                            p { role: "status", "aria-live": "polite", {t_args("app.status", &[("status", &status_now)])} }
                         }
                     },
                     Screen::Wizard => rsx! {

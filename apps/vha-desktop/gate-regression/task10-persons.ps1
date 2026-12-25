@@ -81,8 +81,8 @@ $RestoreWord     = JP @(0x5FA9,0x5143)                                          
 $MarkFalseWord   = JP @(0x8AA4,0x691C,0x51FA,0x3068,0x3057,0x3066,0x9664,0x5916)                          # mark false detection
 $FalseDetWord    = JP @(0x8AA4,0x691C,0x51FA)                                                             # false detection
 $CloseDetected   = JP @(0x691C,0x51FA,0x3057,0x305F,0x9854,0x3092,0x9589,0x3058,0x308B)                   # close detected faces
-$NeedleGrid1 = 'rendering 0..1 of 1'
-$NeedleGrid0 = 'rendering 0..0 of 0'
+$NeedleGrid1 = '0-1 / 1'
+$NeedleGrid0 = '0-0 / 0'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $ExactInput  = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $RenamedName = 'Task10 Renamed'
@@ -744,7 +744,7 @@ try {
     $note += "openCopy1Dialogs=$dlgCount"
     $grid = Wait-Text (Get-Root) $NeedleGrid1 20
     $note += "gridAfterOpen=[$grid]"
-    if ($null -eq $grid) { throw "grid 'rendering 0..1 of 1' not found after opening copy1" }
+    if ($null -eq $grid) { throw "grid '0-1 / 1' not found after opening copy1" }
     $p1 = Wait-Text (Get-Root) 'Person 1' 25
     $p4 = Wait-Text (Get-Root) 'Person 4' 25
     $note += "sidebarPerson1=[$p1] sidebarPerson4=[$p4]"
