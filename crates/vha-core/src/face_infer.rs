@@ -234,18 +234,8 @@ fn execution_provider(name: &str) -> Result<ort::ep::ExecutionProviderDispatch, 
   ))
 }
 
-static RESOURCE_DIR_HINT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-/// Tell the loader where a shell placed the app's bundled resources
-/// (called once from the app setup; the ONNX Runtime library ships as
-/// a bundle resource, see `apps/vha-desktop/packaging/fetch-ort.sh`).
-pub fn set_resource_dir_hint(dir: PathBuf) {
-  let _ = RESOURCE_DIR_HINT.set(dir);
-}
-
 /// Locate the ONNX Runtime shared library: ORT_DYLIB_PATH, then next
-/// to the executable, then the Tauri resource dir (the bundle
-/// placement), else None (system loader search via ort::init).
+/// to the executable, else None (system loader search via ort::init).
 pub fn onnxruntime_dylib() -> Option<PathBuf> {
   if let Some(path) = std::env::var_os("ORT_DYLIB_PATH") {
     return Some(PathBuf::from(path));
@@ -263,11 +253,6 @@ pub fn onnxruntime_dylib() -> Option<PathBuf> {
       search_dirs.push(dir.to_path_buf());
       search_dirs.push(dir.join("lib"));
     }
-  }
-  if let Some(dir) = RESOURCE_DIR_HINT.get() {
-    search_dirs.push(dir.clone());
-    search_dirs.push(dir.join("lib"));
-    search_dirs.push(dir.join("resources"));
   }
   for dir in search_dirs {
     let candidate = dir.join(file_name);

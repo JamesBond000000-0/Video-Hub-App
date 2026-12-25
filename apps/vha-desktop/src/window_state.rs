@@ -258,6 +258,7 @@ pub(crate) fn clamp_to_visible(
 /// capture scale to the target monitor's scale when both are
 /// known. Legacy sidecars (frame 0, outer = inner) reduce to the
 /// pre-fix derivation.
+/// shortcut: non-Windows uses the measured frame, Windows a style-derived value (menu height separate), revisit if measured geometry drifts on multi-monitor/mixed-DPI setups.
 pub(crate) fn builder_inner_size(data: &WindowStateData, monitors: &[MonitorRect]) -> (u32, u32) {
     // Target monitor: the one whose work area contains the
     // (already clamped) origin; else the first; else unknown.

@@ -38,8 +38,8 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
 
 - Root workspace (**core only** since Task 32; the Tauri shell member
   was removed): `cargo test --workspace` (== `cargo test -p vha-core`)
-  → vha-core measured 2026-12-25 (`cargo test -p vha-core`):
-  **145 passed / 0 failed / 5 ignored** (ignored exactly
+  → vha-core measured 2026-12-26 (Task 33, `cargo test -p vha-core`):
+  **342 passed / 0 failed / 5 ignored** (ignored exactly
   `face_infer::tests::manual_probe_with_downloaded_sample`,
   `model_download::tests::download_asr_model_end_to_end`,
   `model_download::tests::download_light_pack_end_to_end`,
@@ -92,6 +92,9 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
   deleted Tauri shell in Task 32 (both scripts are preserved on the
   archive ref at `src-tauri/fetch-ort.sh` etc.). Run them with Git Bash
   (`C:\Program Files\Git\bin\bash.exe`; the `bash` on PATH is WSL).
+  The old worktree placeholder sidecars were cleaned with the deleted
+  tree in Task 32, so runtime tests in this worktree need a real fetch
+  first (no placeholder payloads remain).
 - Disk: `target/` dirs are huge and regrow. Deleting regenerable
   `target/debug/build` and `target/debug/incremental` is safe and was
   needed repeatedly. Check free space before clean builds.
@@ -190,6 +193,8 @@ From the Phase 1A/1B/2 final reviews; details in each phase's
 5. Phase 4 (distribution) only after parity: installer vs portable
    choice, sidecar bundling, `.vha2` association, single-instance,
    window-state; Electron/Tauri removal is a separate later decision.
+   (Done in Task 31/32 of the full-refactor plan below; see the
+   completion block at the end of this file.)
 
 ## How work was done (user preference)
 
@@ -285,3 +290,34 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   shared `Arc<Infra>`, `tools::run_tool`'s job seam takes `&Infra`. i18n
   `include_str!` left in place (`shortcut:` + DEBT row) — injection touches
   ~10 construction sites across both shells and tests, not low-cost.
+- Tasks 29–33 (final): desktop channel/panel refactors landed (Task 29);
+  spike deleted (Task 30); Electron legacy deleted (Task 31); Tauri shell
+  deleted and root workspace made core-only (Task 32); final verification
+  sweep + record updates (Task 33, this block). All deleted lines are on
+  the archive ref `archive-pre-evacuation-2026-12-25` (branch
+  `archive/pre-evacuation-2026-12-25`, both at `8d282a87`); retrieve any
+  deleted file with
+  `git show archive-pre-evacuation-2026-12-25:<path>`.
+  Final measured counts (Task 33): core **342 passed / 0 failed /
+  5 ignored**; `pwsh scripts/test-all.ps1` exits 0 (desktop skipped,
+  LIBTORCH unset) and `-Strict` exits 1 by design. Desktop compile/tests
+  remain **未検証** (LIBTORCH absent in this env) — do not upgrade that
+  claim until a real run passes.
+- Remaining unverified items: (1) desktop compile + tests under
+  LIBTORCH; (2) first desktop-release run exercising the relocated
+  `apps/vha-desktop/packaging/fetch-*.sh` scripts; (3) `-Strict` green
+  once LIBTORCH is present. (`apps/vha-desktop/Cargo.lock` already
+  contains the `trash 5.4.1` package entry, but the `vha-desktop`
+  package's dependency list omits `trash`; fix on the first desktop
+  cargo run under LIBTORCH — a lock-only regeneration in this env
+  rewrote unrelated pins, so it was reverted.)
+- Carried-minor dispositions (Task 33): `set_resource_dir_hint` deleted
+  (zero callers; its once-set hint was never consumed); unconsumed
+  desktop `with_context(opener)` provision dropped (no
+  `use_context::<Arc<dyn Opener>>` exists); `scripts/test-all.ps1`
+  header qualified (no longer claims every suite); placeholder
+  sidecars confirmed gone with the deleted tree (see the fetch note
+  above); DEBT line references repointed to current sites (query
+  folder-token row now cites core `query.rs`, home `showTags`/filter
+  rows repointed; the two pre-existing DEBT rows that had no
+  `shortcut:` comment — nle EDL ×2, window_state — gained comments).

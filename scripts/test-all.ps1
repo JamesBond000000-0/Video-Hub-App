@@ -1,4 +1,5 @@
-# Runs every Cargo test in the repo and aggregates the exit codes.
+# Runs the runnable Cargo test suites (root core + desktop when LIBTORCH
+# is set) and aggregates the exit codes; the fork suite stays NOT RUN.
 #
 # The repo has two workspaces: the root one (crates/vha-core only) and
 # apps/vha-desktop, which is its own workspace root because its

@@ -268,11 +268,6 @@ fn main() {
     // the media protocol resolves only the open hub itself.
     let asset_access: Arc<dyn vha_core::AssetAccess> = Arc::new(sink::NoopAssetAccess);
 
-    // OS execution (default-app open, preferred-player spawn, trash)
-    // for the core open/delete handlers: the shell impl lives in
-    // `sink.rs` beside the other adapters.
-    let opener: Arc<dyn vha_core::Opener> = Arc::new(sink::ShellOpener);
-
     // The `vha-media` protocol handler captures its own clone of the
     // shared state and reads the currently open hub at request time.
     let media_state = state.clone();
@@ -323,7 +318,6 @@ fn main() {
         .with_context(state)
         .with_context(event_sink)
         .with_context(asset_access)
-        .with_context(opener)
         .with_context(rx_slot)
         .with_cfg(desktop! {
             desktop_config
