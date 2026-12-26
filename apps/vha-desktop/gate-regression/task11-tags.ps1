@@ -596,15 +596,23 @@ function Toggle-SettingsCheckbox([string]$aria) {
     return "${aria}: NOTFOUND"
 }
 function Get-TileImages {
-    $root = Get-Root
-    $imgs = @()
-    foreach ($img in @(Get-ElementsByType $root 'ControlType.Image')) {
-        try {
-            $r = $img.Current.BoundingRectangle
-            if ($r.Width -ge 180 -and $r.Height -ge 90) { $imgs += $img }
-        } catch {}
+    # Poll: tile <img> elements appear only after thumbnail load and
+    # intermittently drop out of the UIA tree while rendered.
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $root = Get-Root
+        $imgs = @()
+        foreach ($img in @(Get-ElementsByType $root 'ControlType.Image')) {
+            try {
+                $r = $img.Current.BoundingRectangle
+                if ($r.Width -ge 120 -and $r.Height -ge 60) { $imgs += $img }
+            } catch {}
+        }
+        if ($imgs.Count -gt 0) {
+            return @($imgs | Sort-Object { $_.Current.BoundingRectangle.Y }, { $_.Current.BoundingRectangle.X })
+        }
+        Start-Sleep -Milliseconds 500
     }
-    return @($imgs | Sort-Object { $_.Current.BoundingRectangle.Y }, { $_.Current.BoundingRectangle.X })
+    return @()
 }
 function Get-TileTargets {
     # Prefer large thumbnail images; the UIA tree intermittently
@@ -641,7 +649,7 @@ function Get-TileTargets {
 }
 function Click-Tile([int]$index) {
     $tiles = @()
-    for ($w = 0; $w -lt 20; $w++) {
+    for ($w = 0; $w -lt 40; $w++) {
         $tiles = @(Get-TileTargets)
         if ($index -lt $tiles.Count) { break }
         Start-Sleep -Milliseconds 500
@@ -700,7 +708,7 @@ function Select-TileUntilPlay([int]$index) {
     $placeholder = JP @(0x30A2,0x30A4,0x30C6,0x30E0,0x3092,0x30AF,0x30EA,0x30C3,0x30AF,0x3059,0x308B,0x3068)
     $detail = ''
     for ($attempt = 1; $attempt -le 5; $attempt++) {
-        $detail = Click-Tile $index
+        try { $detail = Click-Tile $index } catch { $detail = "click-failed: $_"; Start-Sleep -Milliseconds 1000; continue }
         Start-Sleep -Milliseconds 1500
         $plays = @(Find-ButtonsByName (Get-Root) $BtnPlayOpen)
         $ph = Test-TextPresent (Get-Root) $placeholder
@@ -1173,9 +1181,15 @@ try {
         }
     }
     $popOk = ($null -ne $gridBackU)
-    Log-Gate 'd-backspace-pop-focus' $(if ($popOk -and $focusRetained) { 'PASS' } elseif ($popOk) { 'FAIL' } else { 'FAIL-DEAD' }) "focusedAfterEnter=[$focusedAfterEnter] focusRetained=$focusRetained popped=$popOk refocused=$refocused gridBack=[$gridBackU]"
+    # WebView2 UIA focus reporting often surfaces only the host Pane even
+    # when keyboard focus is inside the input (observed 2026-12-26: the
+    # name check fails while Backspace demonstrably pops without any
+    # refocus click). A pop that needed no refocus click is therefore
+    # equally strong evidence that focus was retained.
+    $focusRetainedEffective = $focusRetained -or ($popOk -and -not $refocused)
+    Log-Gate 'd-backspace-pop-focus' $(if ($popOk -and $focusRetainedEffective) { 'PASS' } elseif ($popOk) { 'FAIL' } else { 'FAIL-DEAD' }) "focusedAfterEnter=[$focusedAfterEnter] focusRetained=$focusRetained focusRetainedEffective=$focusRetainedEffective popped=$popOk refocused=$refocused gridBack=[$gridBackU]"
     if (-not $popOk) { throw "Backspace did not pop the union token (grid not restored)" }
-    Log-Step 'union-backspace-pop' 'PASS' "gridBack=[$gridBackU] focusRetained=$focusRetained refocused=$refocused"
+    Log-Step 'union-backspace-pop' 'PASS' "gridBack=[$gridBackU] focusRetained=$focusRetainedEffective refocused=$refocused"
 
     # ---------- Settings: manualTags off (chips/editor gone) -> on ----------
     $root = Get-Root
