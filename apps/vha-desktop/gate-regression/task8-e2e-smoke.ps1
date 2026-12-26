@@ -28,7 +28,7 @@ $AriaHubName = JP @(0x30CF,0x30D6,0x540D)
 $BtnSelect   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x9078,0x629E)
 $BtnChange   = JP @(0x30D5,0x30A9,0x30EB,0x30C0,0x3092,0x5909,0x66F4)
 $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
-$DlgSaveFail = JP @(0x30CF,0x30D6,0x3078,0x306E,0x5909,0x66F4,0x3092,0x4FDD,0x5B58,0x3067,0x304D,0x306A,0x304B,0x3063,0x305F)
+$DlgSaveFail = JP @(0x30A8,0x30E9,0x30FC) # error dialog heading (current UI; verified in task7 trials 2026-12-26)
 $NeedleSpikeGrid = 'rendering 0..1 of 1'
 $NeedleGrid2     = 'rendering 0..2 of 2'
 $NeedleRes       = '1920' + [char]0xD7 + '1080'
@@ -183,14 +183,31 @@ function Click-CloseX([IntPtr]$hwnd) {
     return "x=$x y=$y rect=($($r.Left),$($r.Top))-($($r.Right),$($r.Bottom))"
 }
 function Find-TileRect($root) {
-    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($el in $all) {
-        try {
-            if ($el.Current.ControlType.ProgrammaticName -match 'Image') {
-                $r = $el.Current.BoundingRectangle
-                if ($r.Width -gt 100 -and $r.Height -gt 60) { return $r }
-            }
-        } catch {}
+    # Poll: tile elements appear only after thumbnail load and their UIA
+    # type/size vary with grid rendering. Accept the largest
+    # clickable-looking element below the "rendering ..." text.
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $gridTop = 0
+        foreach ($el in $all) {
+            try {
+                if ($el.Current.Name -match '^rendering') { $gridTop = $el.Current.BoundingRectangle.Bottom; break }
+            } catch {}
+        }
+        $best = $null; $bestArea = 0
+        foreach ($el in $all) {
+            try {
+                if ($el.Current.ControlType.ProgrammaticName -match 'Image|Button|Group') {
+                    $r = $el.Current.BoundingRectangle
+                    if ($r.Width -gt 80 -and $r.Height -gt 40 -and $r.Top -ge ($gridTop - 5)) {
+                        $area = $r.Width * $r.Height
+                        if ($area -gt $bestArea) { $bestArea = $area; $best = $r }
+                    }
+                }
+            } catch {}
+        }
+        if ($best) { return $best }
+        Start-Sleep -Milliseconds 500
     }
     return $null
 }
@@ -379,8 +396,25 @@ try {
     $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)
     $cbs = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
     $cb = $null
-    foreach ($c in $cbs) { if ($c.Current.Name -eq 'dark mode') { $cb = $c; break } }
-    if ($null -eq $cb) { throw "dark mode checkbox not found" }
+    # Current UI: the dark-mode checkbox has no accessible name; the
+    # localized "dark mode" label text sits right of it on the same row.
+    # Pick the checkbox nearest (same row) to that label.
+    $darkLabel = JP @(0x30C0,0x30FC,0x30AF,0x30E2,0x30FC,0x30C9)
+    $allEls = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $labelY = -1
+    foreach ($el in $allEls) {
+        try { if ($el.Current.Name -like "*$darkLabel*") { $labelY = $el.Current.BoundingRectangle.Y + $el.Current.BoundingRectangle.Height / 2; break } } catch {}
+    }
+    $bestDy = 1e9
+    foreach ($c in $cbs) {
+        try {
+            if ($c.Current.Name -eq 'dark mode') { $cb = $c; break }
+            $cy = $c.Current.BoundingRectangle.Y + $c.Current.BoundingRectangle.Height / 2
+            $dy = [Math]::Abs($cy - $labelY)
+            if ($dy -lt $bestDy) { $bestDy = $dy; $cb = $c }
+        } catch {}
+    }
+    if ($null -eq $cb -or $bestDy -gt 40) { throw "dark mode checkbox not found" }
     $cb.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     $expectDark = -not [bool]$darkBefore
     $darkPersisted = $false; $darkAfter = $null
