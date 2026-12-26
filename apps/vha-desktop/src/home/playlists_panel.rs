@@ -305,11 +305,10 @@ fn commit_playlist_rename(
     );
 }
 
-/// Top-bar 「プレイリスト」 button plus the popover panel it toggles: one
-/// row per playlist (sorted pinned-first), create footer, and the
-/// load/save note - or, while a playlist is open, its detail view
-/// (`PlaylistDetail`). Anchored under the button with the context
-/// menu's clamp helper; Esc or the backdrop closes it.
+/// Top-bar 「プレイリスト」 button plus the popover panel it toggles: the
+/// list view (`PlaylistList`) under its title, or, while a playlist is
+/// open, its detail view (`PlaylistDetail`). Anchored under the button
+/// with the context menu's clamp helper; Esc or the backdrop closes it.
 #[component]
 pub(super) fn PlaylistPanel(
     playlists: Signal<PlaylistsFile>,
@@ -335,15 +334,6 @@ pub(super) fn PlaylistPanel(
 
     let open_now = *playlist_panel_open.read();
     let open_id_now = open_playlist.read().clone();
-    let load_failed_now = *playlists_load_failed.read();
-    let note_now = playlist_error.read().clone();
-    let note_display = if !note_now.is_empty() {
-        note_now
-    } else if load_failed_now {
-        t("home.playlists.loadFailed")
-    } else {
-        String::new()
-    };
 
     let mut close_panel = playlist_panel_open;
     let mut close_detail = open_playlist;
@@ -369,15 +359,14 @@ pub(super) fn PlaylistPanel(
         if open_now {
             {
                 let file = playlists.read().clone();
-                let order = sorted_indices(&file.playlists);
                 let (anchor_x, anchor_y) = *playlist_anchor.read();
-                let create_playlists = playlists;
-                let create_note = playlist_error;
                 // Detail only while the open id still names a playlist: a
                 // deleted or hand-edited file falls back to the list.
                 let detail_id = open_id_now
                     .clone()
                     .filter(|id| file.playlists.iter().any(|playlist| &playlist.id == id));
+                let mut back_detail = open_playlist;
+                let on_back = EventHandler::new(move |_: ()| back_detail.set(None));
                 rsx! {
                     PopoverShell {
                         open: open_now,
@@ -391,63 +380,234 @@ pub(super) fn PlaylistPanel(
                                 playlists,
                                 playlists_load_failed,
                                 error_note: playlist_error,
-                                open_playlist,
+                                show_back: true,
+                                on_back: Some(on_back),
                                 settings,
                                 thumb_cache,
                                 hub: hub.clone(),
                             }
                         } else {
                             div { class: "playlist-header", "{title_now}" }
-                            if file.playlists.is_empty() {
-                                p { class: "playlist-empty", {t("home.playlists.empty")} }
+                            PlaylistList {
+                                playlists,
+                                playlists_load_failed,
+                                error_note: playlist_error,
+                                selected: open_playlist,
+                                on_open_popover: None,
                             }
-                            for index in order {
-                                {
-                                    let row = file.playlists[index].clone();
-                                    rsx! {
-                                        PlaylistRow {
-                                            key: "{row.id}",
-                                            playlist: row,
-                                            playlists,
-                                            playlists_load_failed,
-                                            error_note: playlist_error,
-                                            open_playlist,
-                                        }
-                                    }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One row context-menu request: the target playlist plus the clamped
+/// viewport origin (pointer coordinates, or the focused row's origin
+/// for the keyboard route).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaylistRowMenuRequest {
+    pub id: String,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Open a row's context menu at `pointer` (clamped into the viewport)
+/// or at the focused row's origin for the keyboard route.
+fn request_row_menu(
+    mut menu: Signal<Option<PlaylistRowMenuRequest>>,
+    id: String,
+    name: String,
+    pointer: Option<(f64, f64)>,
+) {
+    spawn(async move {
+        let (x, y) = crate::home::clamped_menu_origin(pointer).await;
+        menu.set(Some(PlaylistRowMenuRequest { id, name, x, y }));
+    });
+}
+
+/// Playlist list: empty message, sorted rows, load/save note and create
+/// footer. Shared by the Home popover (`on_open_popover: None`) and the
+/// playlist screen; the row context menu is active only when
+/// `on_open_popover` is given.
+#[component]
+pub fn PlaylistList(
+    playlists: Signal<PlaylistsFile>,
+    playlists_load_failed: Signal<bool>,
+    error_note: Signal<String>,
+    selected: Signal<Option<String>>,
+    #[props(default)] on_open_popover: Option<EventHandler<String>>,
+) -> Element {
+    let renaming_id = use_signal(|| None::<String>);
+    let rename_draft = use_signal(String::new);
+    let confirming_id = use_signal(|| None::<String>);
+    let menu = use_signal(|| None::<PlaylistRowMenuRequest>);
+
+    let file = playlists.read().clone();
+    let order = sorted_indices(&file.playlists);
+    let load_failed_now = *playlists_load_failed.read();
+    let note_now = error_note.read().clone();
+    let note_display = if !note_now.is_empty() {
+        note_now
+    } else if load_failed_now {
+        t("home.playlists.loadFailed")
+    } else {
+        String::new()
+    };
+    let menu_enabled = on_open_popover.is_some();
+    let menu_now = menu.read().clone();
+    let confirming_now = confirming_id.read().clone();
+    let confirm_playlist = confirming_now
+        .as_ref()
+        .and_then(|id| file.playlists.iter().find(|playlist| &playlist.id == id).cloned());
+    let create_playlists = playlists;
+    let create_note = error_note;
+
+    rsx! {
+        if file.playlists.is_empty() {
+            p { class: "playlist-empty", {t("home.playlists.empty")} }
+        }
+        for index in order {
+            {
+                let row = file.playlists[index].clone();
+                rsx! {
+                    PlaylistRow {
+                        key: "{row.id}",
+                        playlist: row,
+                        playlists,
+                        playlists_load_failed,
+                        error_note,
+                        selected,
+                        renaming_id,
+                        rename_draft,
+                        confirming_id,
+                        menu,
+                        menu_enabled,
+                    }
+                }
+            }
+        }
+        if !note_display.is_empty() {
+            p { class: "playlist-empty", "{note_display}" }
+        }
+        div { class: "playlist-create",
+            button {
+                class: "btn",
+                "aria-label": t("home.playlists.newAria"),
+                onclick: move |_| {
+                    apply_playlist_change(
+                        |file| {
+                            let existing: Vec<String> = file
+                                .playlists
+                                .iter()
+                                .map(|playlist| playlist.name.clone())
+                                .collect();
+                            let existing_refs: Vec<&str> =
+                                existing.iter().map(String::as_str).collect();
+                            let name = unique_name("", &existing_refs);
+                            let id = new_playlist_id(&file.playlists);
+                            file.playlists.push(Playlist {
+                                id,
+                                name,
+                                pinned: false,
+                                items: Vec::new(),
+                            });
+                        },
+                        create_playlists,
+                        load_failed_now,
+                        create_note,
+                    );
+                },
+                {t("home.playlists.new")}
+            }
+        }
+        if let Some(request) = menu_now {
+            {
+                let request_id = request.id.clone();
+                let request_name = request.name.clone();
+                let mut rename_id = renaming_id;
+                let mut rename_text = rename_draft;
+                let on_rename = EventHandler::new(move |_: ()| {
+                    rename_id.set(Some(request_id.clone()));
+                    rename_text.set(request_name.clone());
+                });
+                let mut delete_id = confirming_id;
+                let delete_request_id = request.id.clone();
+                let on_delete = EventHandler::new(move |_: ()| {
+                    delete_id.set(Some(delete_request_id.clone()));
+                });
+                let mut close_menu = menu;
+                let on_close = EventHandler::new(move |_: ()| close_menu.set(None));
+                let forward_open = EventHandler::new(move |id: String| {
+                    if let Some(handler) = on_open_popover {
+                        handler.call(id);
+                    }
+                });
+                rsx! {
+                    PlaylistRowContextMenu {
+                        request,
+                        on_open_popover: forward_open,
+                        on_rename,
+                        on_delete,
+                        on_close,
+                    }
+                }
+            }
+        }
+        if let Some(playlist) = confirm_playlist {
+            {
+                let confirm_id = playlist.id.clone();
+                let confirm_text = playlist_delete_confirm(&playlist.name);
+                let confirm_playlists = playlists;
+                let confirm_note = error_note;
+                let mut cancel_backdrop = confirming_id;
+                let mut cancel_button = confirming_id;
+                let mut esc_confirm = confirming_id;
+                let mut close_confirm = confirming_id;
+                rsx! {
+                    div {
+                        style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
+                        onclick: move |_| cancel_backdrop.set(None),
+                        div {
+                            id: "playlists-dialog",
+                            class: "popover",
+                            role: "dialog",
+                            "aria-modal": "true",
+                            "aria-label": t("home.playlists.deleteTitle"),
+                            tabindex: "0",
+                            autofocus: true,
+                            style: "width: min(460px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
+                            onclick: move |e: MouseEvent| e.stop_propagation(),
+                            onkeydown: move |e: KeyboardEvent| {
+                                if e.key() == Key::Escape {
+                                    e.stop_propagation();
+                                    esc_confirm.set(None);
                                 }
-                            }
-                            if !note_display.is_empty() {
-                                p { class: "playlist-empty", "{note_display}" }
-                            }
-                            div { class: "playlist-create",
+                            },
+                            crate::focus_trap::FocusTrap { selector: "#playlists-dialog".to_string() }
+                            h2 { style: "margin-top: 0;", {t("home.playlists.deleteTitle")} }
+                            p { "{confirm_text}" }
+                            div {
+                                style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
                                 button {
                                     class: "btn",
-                                    "aria-label": t("home.playlists.newAria"),
+                                    onclick: move |_| cancel_button.set(None),
+                                    {t("common.cancel")}
+                                }
+                                button {
+                                    class: "btn btn-danger",
                                     onclick: move |_| {
                                         apply_playlist_change(
-                                            |file| {
-                                                let existing: Vec<String> = file
-                                                    .playlists
-                                                    .iter()
-                                                    .map(|playlist| playlist.name.clone())
-                                                    .collect();
-                                                let existing_refs: Vec<&str> =
-                                                    existing.iter().map(String::as_str).collect();
-                                                let name = unique_name("", &existing_refs);
-                                                let id = new_playlist_id(&file.playlists);
-                                                file.playlists.push(Playlist {
-                                                    id,
-                                                    name,
-                                                    pinned: false,
-                                                    items: Vec::new(),
-                                                });
-                                            },
-                                            create_playlists,
+                                            |file| file.playlists.retain(|other| other.id != confirm_id),
+                                            confirm_playlists,
                                             load_failed_now,
-                                            create_note,
+                                            confirm_note,
                                         );
+                                        close_confirm.set(None);
                                     },
-                                    {t("home.playlists.new")}
+                                    {t("common.delete")}
                                 }
                             }
                         }
@@ -458,60 +618,86 @@ pub(super) fn PlaylistPanel(
     }
 }
 
-/// One playlist row inside the panel: pin toggle, name (inline rename),
-/// item count, rename/delete actions, and the delete confirmation modal.
-/// Clicking the row opens the playlist detail.
+/// One playlist row inside the shared list: pin toggle, selectable name
+/// button (inline rename while renaming), item count, rename/delete
+/// actions and the right-click menu trigger when enabled.
 #[component]
 fn PlaylistRow(
     playlist: Playlist,
     playlists: Signal<PlaylistsFile>,
     playlists_load_failed: Signal<bool>,
     error_note: Signal<String>,
-    open_playlist: Signal<Option<String>>,
+    selected: Signal<Option<String>>,
+    renaming_id: Signal<Option<String>>,
+    rename_draft: Signal<String>,
+    confirming_id: Signal<Option<String>>,
+    menu: Signal<Option<PlaylistRowMenuRequest>>,
+    menu_enabled: bool,
 ) -> Element {
     let load_failed = *playlists_load_failed.read();
-    let mut renaming = use_signal(|| false);
-    let mut draft = use_signal(|| playlist.name.clone());
-    let confirming_delete = use_signal(|| false);
-
     let id = playlist.id.clone();
     let name = playlist.name.clone();
     let pinned = playlist.pinned;
     let item_count = playlist.items.len();
-    let renaming_now = *renaming.read();
-    let draft_now = draft.read().clone();
-    let confirming_now = *confirming_delete.read();
+    let selected_now = selected.read().as_deref() == Some(id.as_str());
+    let renaming_now = renaming_id.read().as_deref() == Some(id.as_str());
+    let draft_now = rename_draft.read().clone();
+    let row_class = match (pinned, selected_now) {
+        (true, true) => "playlist-row is-pinned is-selected",
+        (true, false) => "playlist-row is-pinned",
+        (false, true) => "playlist-row is-selected",
+        (false, false) => "playlist-row",
+    };
 
-    let mut open_row = open_playlist;
-    let open_row_id = id.clone();
+    let mut select_row = selected;
+    let select_row_id = id.clone();
     let pin_playlists = playlists;
     let pin_note = error_note;
     let pin_id = id.clone();
-    let name_for_open = name.clone();
-    let mut cancel_rename = renaming;
-    let mut rename_enter = renaming;
+    let mut select_name = selected;
+    let select_name_id = id.clone();
+    let mut input_draft = rename_draft;
+    let enter_draft = rename_draft;
+    let mut cancel_rename = renaming_id;
+    let mut rename_enter = renaming_id;
     let rename_enter_playlists = playlists;
     let rename_enter_note = error_note;
     let rename_enter_id = id.clone();
-    let mut rename_ok = renaming;
+    let ok_draft = rename_draft;
+    let mut rename_ok = renaming_id;
     let rename_ok_playlists = playlists;
     let rename_ok_note = error_note;
     let rename_ok_id = id.clone();
-    let mut open_confirm = confirming_delete;
-    let mut cancel_backdrop = confirming_delete;
-    let mut cancel_button = confirming_delete;
-    let mut esc_confirm = confirming_delete;
-    let mut close_confirm = confirming_delete;
-    let confirm_playlists = playlists;
-    let confirm_note = error_note;
-    let confirm_id = id.clone();
-    let confirm_name = name.clone();
-    let confirm_text = playlist_delete_confirm(&confirm_name);
+    let mut start_rename = renaming_id;
+    let mut start_rename_draft = rename_draft;
+    let start_rename_id = id.clone();
+    let start_rename_name = name.clone();
+    let mut open_confirm = confirming_id;
+    let open_confirm_id = id.clone();
+    let ctx_menu = menu;
+    let ctx_menu_id = id.clone();
+    let ctx_menu_name = name.clone();
+    let key_menu = menu;
+    let key_menu_id = id.clone();
+    let key_menu_name = name.clone();
 
     rsx! {
         div {
-            class: if pinned { "playlist-row is-pinned" } else { "playlist-row" },
-            onclick: move |_| open_row.set(Some(open_row_id.clone())),
+            class: row_class,
+            onclick: move |_| select_row.set(Some(select_row_id.clone())),
+            oncontextmenu: move |e: MouseEvent| {
+                if !menu_enabled {
+                    return;
+                }
+                e.prevent_default();
+                let pointer = Some((e.client_coordinates().x, e.client_coordinates().y));
+                request_row_menu(
+                    ctx_menu,
+                    ctx_menu_id.clone(),
+                    ctx_menu_name.clone(),
+                    pointer,
+                );
+            },
             button {
                 class: "btn btn-icon playlist-pin",
                 title: if pinned { t("common.unpin") } else { t("common.pin") },
@@ -541,12 +727,12 @@ fn PlaylistRow(
                     value: "{draft_now}",
                     autofocus: true,
                     onclick: move |e: MouseEvent| e.stop_propagation(),
-                    oninput: move |e: FormEvent| draft.set(e.value()),
+                    oninput: move |e: FormEvent| input_draft.set(e.value()),
                     onkeydown: move |e: KeyboardEvent| {
                         match e.key() {
                             Key::Enter => {
                                 e.prevent_default();
-                                let wanted = draft.read().clone();
+                                let wanted = enter_draft.read().clone();
                                 commit_playlist_rename(
                                     &rename_enter_id,
                                     &wanted,
@@ -554,11 +740,11 @@ fn PlaylistRow(
                                     load_failed,
                                     rename_enter_note,
                                 );
-                                rename_enter.set(false);
+                                rename_enter.set(None);
                             }
                             Key::Escape => {
                                 e.stop_propagation();
-                                cancel_rename.set(false);
+                                cancel_rename.set(None);
                             }
                             _ => {}
                         }
@@ -570,7 +756,7 @@ fn PlaylistRow(
                     "aria-label": t("common.confirm"),
                     onclick: move |e: MouseEvent| {
                         e.stop_propagation();
-                        let wanted = draft.read().clone();
+                        let wanted = ok_draft.read().clone();
                         commit_playlist_rename(
                             &rename_ok_id,
                             &wanted,
@@ -578,12 +764,38 @@ fn PlaylistRow(
                             load_failed,
                             rename_ok_note,
                         );
-                        rename_ok.set(false);
+                        rename_ok.set(None);
                     },
                     "✓"
                 }
             } else {
-                span { class: "playlist-name", "{name}" }
+                button {
+                    r#type: "button",
+                    class: "btn playlist-name",
+                    style: "justify-content: flex-start; text-align: left;",
+                    "aria-pressed": if selected_now { "true" } else { "false" },
+                    onclick: move |e: MouseEvent| {
+                        e.stop_propagation();
+                        select_name.set(Some(select_name_id.clone()));
+                    },
+                    onkeydown: move |e: KeyboardEvent| {
+                        if !menu_enabled {
+                            return;
+                        }
+                        let is_menu_key = e.key() == Key::ContextMenu
+                            || (e.key() == Key::F10 && e.modifiers().contains(Modifiers::SHIFT));
+                        if is_menu_key {
+                            e.prevent_default();
+                            request_row_menu(
+                                key_menu,
+                                key_menu_id.clone(),
+                                key_menu_name.clone(),
+                                None,
+                            );
+                        }
+                    },
+                    "{name}"
+                }
                 span { class: "meta", {t_args("home.playlists.itemCount", &[("count", &item_count.to_string())])} }
                 button {
                     class: "btn btn-icon",
@@ -591,8 +803,8 @@ fn PlaylistRow(
                     "aria-label": t("common.rename"),
                     onclick: move |e: MouseEvent| {
                         e.stop_propagation();
-                        draft.set(name_for_open.clone());
-                        renaming.set(true);
+                        start_rename_draft.set(start_rename_name.clone());
+                        start_rename.set(Some(start_rename_id.clone()));
                     },
                     "✎"
                 }
@@ -602,73 +814,98 @@ fn PlaylistRow(
                     "aria-label": t("common.delete"),
                     onclick: move |e: MouseEvent| {
                         e.stop_propagation();
-                        open_confirm.set(true);
+                        open_confirm.set(Some(open_confirm_id.clone()));
                     },
                     "🗑"
-                }
-            }
-        }
-        if confirming_now {
-            div {
-                style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
-                onclick: move |_| cancel_backdrop.set(false),
-                div {
-                    id: "playlists-dialog",
-                    class: "popover",
-                    role: "dialog",
-                    "aria-modal": "true",
-                    "aria-label": t("home.playlists.deleteTitle"),
-                    tabindex: "0",
-                    autofocus: true,
-                    style: "width: min(460px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
-                    onclick: move |e: MouseEvent| e.stop_propagation(),
-                    onkeydown: move |e: KeyboardEvent| {
-                        if e.key() == Key::Escape {
-                            e.stop_propagation();
-                            esc_confirm.set(false);
-                        }
-                    },
-                    crate::focus_trap::FocusTrap { selector: "#playlists-dialog".to_string() }
-                    h2 { style: "margin-top: 0;", {t("home.playlists.deleteTitle")} }
-                    p { "{confirm_text}" }
-                    div {
-                        style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
-                        button {
-                            class: "btn",
-                            onclick: move |_| cancel_button.set(false),
-                            {t("common.cancel")}
-                        }
-                        button {
-                            class: "btn btn-danger",
-                            onclick: move |_| {
-                                apply_playlist_change(
-                                    |file| file.playlists.retain(|other| other.id != confirm_id),
-                                    confirm_playlists,
-                                    load_failed,
-                                    confirm_note,
-                                );
-                                close_confirm.set(false);
-                            },
-                            {t("common.delete")}
-                        }
-                    }
                 }
             }
         }
     }
 }
 
-/// Playlist detail inside the panel: the back row 「‹ 一覧へ」, the name,
-/// the ▶ button (disabled when no playable video exists) and one row
-/// per item. Everything renders from the stored item data, so switching
-/// hubs while the panel is open changes nothing here.
+/// Context menu for a playlist row: `ポップオーバーで開く`, rename and
+/// delete. The fixed backdrop (click or right-click) and Esc close it;
+/// only the first item hands the playlist to `on_open_popover`. Every
+/// item also calls `on_close` so the menu never stays over its action.
 #[component]
-fn PlaylistDetail(
+fn PlaylistRowContextMenu(
+    request: PlaylistRowMenuRequest,
+    on_open_popover: EventHandler<String>,
+    on_rename: EventHandler<()>,
+    on_delete: EventHandler<()>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let backdrop_close = on_close;
+    let backdrop_right = on_close;
+    let esc_close = on_close;
+    let open_close = on_close;
+    let rename_close = on_close;
+    let delete_close = on_close;
+    let open_popover = on_open_popover;
+    let rename = on_rename;
+    let delete = on_delete;
+    let open_id = request.id.clone();
+    rsx! {
+        div {
+            style: "position: fixed; inset: 0; z-index: 59;",
+            onclick: move |_| backdrop_close.call(()),
+            oncontextmenu: move |e: MouseEvent| {
+                e.prevent_default();
+                backdrop_right.call(());
+            },
+        }
+        div {
+            class: "context-menu",
+            style: format!("left: {}px; top: {}px;", request.x, request.y),
+            role: "group",
+            tabindex: "0",
+            autofocus: true,
+            onkeydown: move |e: KeyboardEvent| {
+                if e.key() == Key::Escape {
+                    e.stop_propagation();
+                    esc_close.call(());
+                }
+            },
+            button {
+                class: "context-menu-item",
+                onclick: move |_| {
+                    open_close.call(());
+                    open_popover.call(open_id.clone());
+                },
+                {t("home.playlists.openInPopover")}
+            }
+            button {
+                class: "context-menu-item",
+                onclick: move |_| {
+                    rename_close.call(());
+                    rename.call(());
+                },
+                {t("common.rename")}
+            }
+            button {
+                class: "context-menu-item is-danger",
+                onclick: move |_| {
+                    delete_close.call(());
+                    delete.call(());
+                },
+                {t("common.delete")}
+            }
+        }
+    }
+}
+
+/// Playlist detail inside the panel: the optional back row 「‹ 一覧へ」,
+/// the name, the ▶ button (disabled when no playable video exists) and
+/// one row per item. Everything renders from the stored item data, so
+/// switching hubs while the panel is open changes nothing here.
+#[component]
+pub fn PlaylistDetail(
     playlist_id: String,
     playlists: Signal<PlaylistsFile>,
     playlists_load_failed: Signal<bool>,
     error_note: Signal<String>,
-    open_playlist: Signal<Option<String>>,
+    #[props(default)] show_back: bool,
+    #[props(default)] on_back: Option<EventHandler<()>>,
     settings: Signal<Value>,
     thumb_cache: Signal<std::collections::HashMap<String, String>>,
     /// The open hub's object (or `Value::Null`): `resolve_durations`
@@ -694,7 +931,6 @@ fn PlaylistDetail(
     let playable = playable_video_count(&items);
     let note = error_note.read().clone();
 
-    let mut back = open_playlist;
     let play_target = playlist_now.clone();
     let play_settings = settings;
     let mut play_note = error_note;
@@ -713,12 +949,18 @@ fn PlaylistDetail(
 
     rsx! {
         div { class: "playlist-detail-header",
-            button {
-                class: "btn",
-                title: t("common.backToList"),
-                "aria-label": t("common.backToList"),
-                onclick: move |_| back.set(None),
-                {t("common.backToListShort")}
+            if show_back && on_back.is_some() {
+                button {
+                    class: "btn",
+                    title: t("common.backToList"),
+                    "aria-label": t("common.backToList"),
+                    onclick: move |_| {
+                        if let Some(handler) = on_back {
+                            handler.call(());
+                        }
+                    },
+                    {t("common.backToListShort")}
+                }
             }
             span { class: "playlist-detail-name", "{name}" }
             button {
@@ -964,6 +1206,147 @@ mod tests {
     use super::*;
     use crate::home::{item_at, map_images, sample_hub};
     use serde_json::json;
+
+    fn test_playlists_file() -> PlaylistsFile {
+        PlaylistsFile {
+            version: 1,
+            playlists: vec![
+                Playlist {
+                    id: "a".into(),
+                    name: "Alpha".into(),
+                    pinned: true,
+                    items: vec![item_at("C:\\v\\one.mp4", "video")],
+                },
+                Playlist {
+                    id: "b".into(),
+                    name: "Beta".into(),
+                    pinned: false,
+                    items: vec![],
+                },
+            ],
+        }
+    }
+
+    /// Wraps `PlaylistList` in a real component scope: its props are
+    /// Signals, and `Signal::new` panics outside a Dioxus runtime, so
+    /// the signals must come from `use_signal` during a render.
+    #[component]
+    fn PlaylistListHarness(playlists: PlaylistsFile, selected: Option<String>) -> Element {
+        let playlists = use_signal(|| playlists);
+        let load_failed = use_signal(|| false);
+        let error_note = use_signal(String::new);
+        let selected = use_signal(|| selected);
+        rsx! {
+            PlaylistList {
+                playlists,
+                playlists_load_failed: load_failed,
+                error_note,
+                selected,
+            }
+        }
+    }
+
+    /// Wraps `PlaylistDetail` the same way (all props are Signals or
+    /// values; `on_back` is optional).
+    #[component]
+    fn PlaylistDetailHarness(show_back: bool, with_back: bool) -> Element {
+        let playlists = use_signal(test_playlists_file);
+        let load_failed = use_signal(|| false);
+        let error_note = use_signal(String::new);
+        let settings = use_signal(|| Value::Null);
+        let thumb_cache = use_signal(std::collections::HashMap::<String, String>::new);
+        let on_back = with_back.then(|| EventHandler::new(|_: ()| {}));
+        rsx! {
+            PlaylistDetail {
+                playlist_id: "a".to_string(),
+                playlists,
+                playlists_load_failed: load_failed,
+                error_note,
+                show_back,
+                on_back,
+                settings,
+                thumb_cache,
+                hub: Value::Null,
+            }
+        }
+    }
+
+    #[component]
+    fn PlaylistRowContextMenuHarness() -> Element {
+        rsx! {
+            PlaylistRowContextMenu {
+                request: PlaylistRowMenuRequest {
+                    id: "a".to_string(),
+                    name: "Alpha".to_string(),
+                    x: 10.0,
+                    y: 10.0,
+                },
+                on_open_popover: EventHandler::new(|_: String| {}),
+                on_rename: EventHandler::new(|_: ()| {}),
+                on_delete: EventHandler::new(|_: ()| {}),
+                on_close: EventHandler::new(|_: ()| {}),
+            }
+        }
+    }
+
+    /// The opening tag of the element containing `needle`.
+    fn opening_tag_with<'a>(html: &'a str, needle: &str) -> &'a str {
+        let at = html
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}: {html}"));
+        let start = html[..at].rfind('<').expect("tag start");
+        let end = start + html[start..].find('>').expect("tag end");
+        &html[start..=end]
+    }
+
+    #[test]
+    fn playlist_list_renders_rows_and_marks_the_selected_one() {
+        let html = dioxus_ssr::render_element(rsx! {
+            PlaylistListHarness { playlists: test_playlists_file(), selected: Some("a".to_string()) }
+        });
+        assert!(html.contains("Alpha"), "{html}");
+        assert!(html.contains("Beta"), "{html}");
+        assert!(
+            html.contains(r#"class="playlist-row is-pinned is-selected""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"class="playlist-row""#), "{html}");
+        // The name is a button and announces the selected state.
+        let alpha_tag = opening_tag_with(&html, "Alpha");
+        assert!(alpha_tag.contains(r#"aria-pressed="true""#), "{alpha_tag}");
+        let beta_tag = opening_tag_with(&html, "Beta");
+        assert!(beta_tag.contains(r#"aria-pressed="false""#), "{beta_tag}");
+    }
+
+    #[test]
+    fn playlist_detail_hides_back_button_when_show_back_is_false() {
+        let hidden = dioxus_ssr::render_element(rsx! {
+            PlaylistDetailHarness { show_back: false, with_back: false }
+        });
+        assert!(hidden.contains("Alpha"), "{hidden}");
+        assert!(!hidden.contains(&t("common.backToList")), "{hidden}");
+
+        let shown = dioxus_ssr::render_element(rsx! {
+            PlaylistDetailHarness { show_back: true, with_back: true }
+        });
+        assert!(shown.contains("Alpha"), "{shown}");
+        assert!(shown.contains(&t("common.backToList")), "{shown}");
+    }
+
+    #[test]
+    fn playlist_row_context_menu_lists_the_three_actions() {
+        let html = dioxus_ssr::render_element(rsx! {
+            PlaylistRowContextMenuHarness {}
+        });
+        assert!(html.contains(&t("home.playlists.openInPopover")), "{html}");
+        assert!(html.contains(&t("common.rename")), "{html}");
+        assert!(html.contains(&t("common.delete")), "{html}");
+        let delete_tag = opening_tag_with(&html, &t("common.delete"));
+        assert!(
+            delete_tag.contains("context-menu-item is-danger"),
+            "{delete_tag}"
+        );
+    }
 
     #[test]
     fn playlist_delete_confirm_names_the_playlist_and_keeps_the_videos() {

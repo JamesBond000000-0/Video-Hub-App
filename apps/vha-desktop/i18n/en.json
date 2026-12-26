@@ -574,6 +574,8 @@
   "home.playlists.moveDown": "Move down",
   "home.playlists.removeItem": "Remove from playlist",
   "home.playlists.deleteTitle": "Delete playlist",
+  "home.playlists.openInPopover": "Open in popover",
+  "home.playlists.selectHint": "Select a playlist",
   "home.playlists.exportEdl": "Export EDL",
   "home.playlists.exportXml": "Export Final Cut XML",
   "home.playlists.exportCsv": "Export CSV",

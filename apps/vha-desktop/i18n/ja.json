@@ -574,6 +574,8 @@
   "home.playlists.moveDown": "下へ移動",
   "home.playlists.removeItem": "プレイリストから外す",
   "home.playlists.deleteTitle": "プレイリストを削除",
+  "home.playlists.openInPopover": "ポップオーバーで開く",
+  "home.playlists.selectHint": "プレイリストを選んでください",
   "home.playlists.exportEdl": "EDL を書き出し",
   "home.playlists.exportXml": "Final Cut XML を書き出し",
   "home.playlists.exportCsv": "CSV を書き出し",
