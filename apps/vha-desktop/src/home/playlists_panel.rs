@@ -613,6 +613,7 @@ fn PlaylistRow(
                 style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
                 onclick: move |_| cancel_backdrop.set(false),
                 div {
+                    id: "playlists-dialog",
                     class: "popover",
                     role: "dialog",
                     "aria-modal": "true",
@@ -627,6 +628,7 @@ fn PlaylistRow(
                             esc_confirm.set(false);
                         }
                     },
+                    crate::focus_trap::FocusTrap { selector: "#playlists-dialog".to_string() }
                     h2 { style: "margin-top: 0;", {t("home.playlists.deleteTitle")} }
                     p { "{confirm_text}" }
                     div {
@@ -826,6 +828,7 @@ fn PlaylistItemRow(
 
     let launch_settings = settings;
     let launch_item = item.clone();
+    let button_item = item.clone();
     let mut launch_note = error_note;
     let up_id = playlist_id.clone();
     let up_path = path.clone();
@@ -843,6 +846,9 @@ fn PlaylistItemRow(
     rsx! {
         div {
             class: if missing { "playlist-item-row is-missing" } else { "playlist-item-row" },
+            // Pointer users can click anywhere on the row; the keyboard path
+            // is the thumbnail button (WCAG 2.1.1). The title stays plain text
+            // so it keeps reading as content, not as part of a button's name.
             onclick: move |_| {
                 let settings_now = launch_settings.read().clone();
                 match crate::app::launch_playlist_item(&launch_item, &settings_now) {
@@ -850,15 +856,28 @@ fn PlaylistItemRow(
                     Err(error) => launch_note.set(error),
                 }
             },
-            if let Some(src) = thumb_src {
-                img {
-                    class: "playlist-thumb thumb-sm",
-                    src: "{src}",
-                    alt: "",
-                }
-            } else {
-                span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
-                    if is_photo { "🖼" } else { "▶" }
+            button {
+                r#type: "button",
+                class: "playlist-item-main",
+                "aria-label": t_args("home.playlists.playAria", &[("title", &title)]),
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    let settings_now = launch_settings.read().clone();
+                    match crate::app::launch_playlist_item(&button_item, &settings_now) {
+                        Ok(()) => launch_note.set(String::new()),
+                        Err(error) => launch_note.set(error),
+                    }
+                },
+                if let Some(src) = thumb_src {
+                    img {
+                        class: "playlist-thumb thumb-sm",
+                        src: "{src}",
+                        alt: "",
+                    }
+                } else {
+                    span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
+                        if is_photo { "🖼" } else { "▶" }
+                    }
                 }
             }
             div { class: "playlist-item-text",

@@ -66,10 +66,11 @@ $BtnText       = JP @(0x30C6,0x30AD,0x30B9,0x30C8,0x8868,0x793A)
 $HeartOn       = JP @(0x304A,0x6C17,0x306B,0x5165,0x308A,0x3092,0x53D6,0x308A,0x6D88,0x3059)
 $HeartOff      = JP @(0x304A,0x6C17,0x306B,0x5165,0x308A,0x306B,0x8FFD,0x52A0)
 $HeaderSuffix  = JP @(0x4EF6,0x3092,0x5BFE,0x8C61)
-$ModalSuffix   = JP @(0x4EF6,0x306E,0x52D5,0x753B,0x3092)
+$ModalSuffix   = JP @(0x4EF6,0x306E,0x52D5,0x753B)
+$BtnDeleteFile = JP @(0x5143,0x30D5,0x30A1,0x30A4,0x30EB,0x3082,0x524A,0x9664,0xFF08,0x30B4,0x30DF,0x7BB1,0x3078,0xFF09)
 $TwoItems      = "2$HeaderSuffix"
 $OneItem       = "1$HeaderSuffix"
-$NeedleGrid2   = 'rendering 0..2 of 2'
+$NeedleGrid2   = '0-2 / 2'
 
 $SpikeDir     = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $HubName      = 'dioxus task22 hub'
@@ -603,8 +604,8 @@ function Get-GridTotalNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') {
-                if ($n -match 'of (\d+)') { return [int]$Matches[1] }
+            if ($n -and $n -match '^\d+-\d+ / \d+') {
+                if ($n -match '/ (\d+)') { return [int]$Matches[1] }
             }
         } catch {}
     }
@@ -620,7 +621,7 @@ function Wait-GridTotal([int]$expected, [int]$seconds) {
 }
 function Get-RenderY {
     foreach ($el in (Get-AllElements (Get-Root))) {
-        try { if ("$($el.Current.Name)" -like 'rendering *') { return [int]$el.Current.BoundingRectangle.Y } } catch {}
+        try { if ("$($el.Current.Name)" -match '^\d+-\d+ / \d+') { return [int]$el.Current.BoundingRectangle.Y } } catch {}
     }
     return 0
 }
@@ -739,6 +740,17 @@ function Find-TagInput {
             }
         } catch {}
     }
+    # The context menu is a role=group, so UIA may not expose a Menu
+    # control type. Fall back to the tag edit left of the details rail.
+    try {
+        $root = Get-Root
+        $wr = $root.Current.BoundingRectangle
+        foreach ($e in (Get-Edits $root)) {
+            $r = $e.Current.BoundingRectangle
+            $n = "$($e.Current.Name)"
+            if ($r.X -lt ($wr.X + $wr.Width * 0.72) -and ($n -eq $TagPlaceholder -or $n.Contains($TagPlaceholder))) { return $e }
+        }
+    } catch {}
     return $null
 }
 function Get-EditValue($el) {
@@ -1153,7 +1165,7 @@ try {
     $delClick6 = Click-MenuItem $MenuDelete
     $cancelEl6 = Wait-DeleteModal 15
     $modalText6 = if ($null -ne $cancelEl6) { Test-TextPresent (Get-Root) $ModalSuffix } else { $null }
-    $confirmClick = if ($null -ne $cancelEl6) { Click-ButtonNear $MenuDelete $cancelEl6 } else { 'no-modal' }
+    $confirmClick = if ($null -ne $cancelEl6) { Click-ButtonNear $BtnDeleteFile $cancelEl6 } else { 'no-modal' }
     $gridDropped = Wait-GridTotal 1 40
     # hub::save drops deleted elements from disk (app.rs file-deleted
     # comment), so the disk proof is the B entry disappearing, not a

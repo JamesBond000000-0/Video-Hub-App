@@ -5,7 +5,7 @@ ponytail-debt スキルで再収集できる。
 
 | 場所 | 限界 | 再検討する条件 |
 |---|---|---|
-| `apps/vha-desktop/src/home.rs:1913` | ResizeObserver: 再マウントされずに破棄されたコンポーネントの observer は次世代開始時にしか切断されない | Eval に drop フックが付いたら |
+<| `apps/vha-desktop/src/home.rs:1913` | ResizeObserver: 再マウントされずに破棄されたコンポーネントの observer は次世代開始時にしか切断されない | Eval に drop フックが付いたら |
 | `apps/vha-desktop/src/home.rs:3715` | `showTags`: タイルキャプション下のタグ名表示は Thumbnail グリッドのみ、行予算は固定 | 他ビューでもタグ表示が必要になったら |
 | `apps/vha-desktop/src/home.rs:5932` | 先頭トークンが `/` の時、file/notes の集合でも partialPath に対して判定される | フィルタ構文を分ける時に |
 | `crates/vha-core/src/query.rs:755` | フォルダトークン: 先頭トークンが `/` ならモード・残りトークンに関係なく case-sensitive な接頭辞一致 | フィルタ構文を統一する時に |
@@ -20,3 +20,4 @@ ponytail-debt スキルで再収集できる。
 | `apps/vha-desktop/src/metadata_lookup.rs:321` | TVDB のエピソード一覧は最初の50ページのみ取得する | 50ページ超のシリーズが出てきたら |
 | `apps/vha-desktop/src/single_instance.rs:345` | 2つの起動が同時に古いソケットを奪い合うと両方 bind して両方起動しうる（unlink と bind が原子的でない） | その事象が問題になったら OS レベルのロックを追加する |
 | `apps/vha-desktop/src/window_state.rs:157` (`save`) | tmp+rename のアトミック保存をローカルに再実装しており、共有の保存パス（core/json_store）と重複する | 共有保存側に必要なオプション（pretty/backup variants）が付いたら |
+| `apps/vha-desktop/src/home.rs` (グリッド行) | 選択中の行は `aria-current="true"` で伝える。`aria-selected` は `listbox`/`option` ロールでのみ有効なため、行を `button`/`group` のまま使う限りこの形 | グリッドを `listbox` + roving tabindex に作り替える時 |

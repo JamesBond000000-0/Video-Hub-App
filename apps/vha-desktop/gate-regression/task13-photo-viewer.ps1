@@ -70,8 +70,8 @@ $LblDuration = JP @(0x957F,0x3055)
 $WatchStart  = JP @(0x76E3,0x8996,0x3092,0x958B,0x59CB)
 $WatchMark   = JP @(0x20,0x28,0x76E3,0x8996,0x4E2D,0x29)
 $TimesChar   = [string][char]0xD7
-$NeedleGrid2 = 'rendering 0..2 of 2'
-$NeedleGrid4 = 'rendering 0..4 of 4'
+$NeedleGrid2 = '0-2 / 2'
+$NeedleGrid4 = '0-4 / 4'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $SpikeDir    = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
 $HubName     = 'dioxus task13 hub'
@@ -541,7 +541,7 @@ function Get-TileTitleRects {
             if ($el.Current.ControlType.ProgrammaticName -ne 'ControlType.Text') { continue }
             $n = $el.Current.Name
             if (-not $n) { continue }
-            if ($n -like 'rendering*' -or $n -like 'status:*' -or $n -like 'done *') { continue }
+            if ($n -match '^\d+-\d+ / \d+' -or $n -match '^(status|\u72B6\u614B):' -or $n -like 'done *') { continue }
             $r = $el.Current.BoundingRectangle
             if ($r.Width -lt 40 -or $r.Height -lt 14) { continue }
             $cx = $r.X + $r.Width / 2; $cy = $r.Y + $r.Height / 2

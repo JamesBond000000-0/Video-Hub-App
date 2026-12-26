@@ -497,6 +497,7 @@ fn BinTreeRow(
                 style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
                 onclick: move |_| cancel_backdrop.set(false),
                 div {
+                    id: "bins-dialog",
                     class: "popover",
                     role: "dialog",
                     "aria-modal": "true",
@@ -511,6 +512,7 @@ fn BinTreeRow(
                             esc_confirm.set(false);
                         }
                     },
+                    crate::focus_trap::FocusTrap { selector: "#bins-dialog".to_string() }
                     h2 { style: "margin-top: 0;", {t("home.bins.deleteTitle")} }
                     p { "{confirm_text}" }
                     div {
@@ -712,6 +714,7 @@ fn BinItemRow(
 
     let launch_settings = settings;
     let launch_item = item.clone();
+    let button_item = item.clone();
     let mut launch_note = error_note;
     let remove_id = bin_id;
     let remove_path = path;
@@ -721,6 +724,9 @@ fn BinItemRow(
     rsx! {
         div {
             class: if missing { "playlist-item-row is-missing" } else { "playlist-item-row" },
+            // Pointer users can click anywhere on the row; the thumbnail is the
+            // keyboard path (WCAG 2.1.1). The title stays plain text so it keeps
+            // reading as content rather than part of a button's name.
             onclick: move |_| {
                 let settings_now = launch_settings.read().clone();
                 match crate::app::launch_playlist_item(&launch_item, &settings_now) {
@@ -728,8 +734,21 @@ fn BinItemRow(
                     Err(error) => launch_note.set(error),
                 }
             },
-            span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
-                if is_photo { "🖼" } else { "▶" }
+            button {
+                r#type: "button",
+                class: "playlist-item-main",
+                "aria-label": t_args("home.bins.playAria", &[("title", &title)]),
+                onclick: move |e: MouseEvent| {
+                    e.stop_propagation();
+                    let settings_now = launch_settings.read().clone();
+                    match crate::app::launch_playlist_item(&button_item, &settings_now) {
+                        Ok(()) => launch_note.set(String::new()),
+                        Err(error) => launch_note.set(error),
+                    }
+                },
+                span { class: "playlist-thumb thumb-sm", "aria-hidden": "true",
+                    if is_photo { "🖼" } else { "▶" }
+                }
             }
             div { class: "playlist-item-text",
                 span { class: "playlist-item-title", title: "{title}", "{title}" }

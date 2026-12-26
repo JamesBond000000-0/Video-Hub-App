@@ -97,7 +97,7 @@ use self::grid::{
     effective_film_row_width, filmstrip_bg_pos_x_px, filmstrip_thumb_index_from_x,
     folder_stage_active, full_computed_width, full_prefix_heights, full_row_height,
     full_strip_rows, full_thumb_index_at, full_title_height, full_visible_window, grid_columns_for,
-    grid_geometry, grid_viewport_height, pan_fraction_from_x, row_file_indices,
+    grid_geometry, grid_viewport_height, pan_fraction_from_x, row_file_indices, row_role_for,
     thumb_index_from_frac, thumbnail_image_width, thumbnail_row_height, trace_film, visible_range,
     visible_rows_for,
 };
@@ -211,6 +211,9 @@ pub(crate) enum MetaMutation {
     /// Metadata lookup apply: the catalogue title (clean name) and year
     /// for one hub element, applied together and saved once.
     SetLookupMetadata { index: usize, clean_name: String, year: Option<i64> },
+    /// Hub-only delete: flag each index deleted without touching the
+    /// original media files, then save once.
+    RemoveFromHub { indices: Vec<usize> },
 }
 
 /// Mutable view of `hub.images[image_index]` when it is an object;
@@ -269,6 +272,24 @@ pub(crate) fn mark_deleted(hub: &mut Value, image_index: usize) -> bool {
     };
     image.insert("deleted".to_string(), Value::Bool(true));
     true
+}
+
+/// Flag several hub indices as deleted in one pass; returns the number of
+/// entries newly marked (missing, out-of-range and already-deleted indices
+/// are ignored). Used by the hub-only delete action.
+pub(crate) fn mark_deleted_many(hub: &mut Value, indices: &[usize]) -> usize {
+    let mut removed = 0;
+    for &image_index in indices {
+        let Some(image) = meta_image_object_mut(hub, image_index) else {
+            continue;
+        };
+        if image.get("deleted").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        image.insert("deleted".to_string(), Value::Bool(true));
+        removed += 1;
+    }
+    removed
 }
 
 /// Validate one year-input commit, mirroring Angular meta
@@ -1744,6 +1765,9 @@ pub fn HomeView(
     /// Open the hub file picker (the same handler as the header's
     /// 「ハブを開く」 button); used by the no-hub empty state.
     on_open_hub: EventHandler<()>,
+    /// Clear every active filter (same handler as the "0" shortcut);
+    /// used by the empty filtered-grid state.
+    on_clear_filters: EventHandler<()>,
     /// App-owned cross-hub playlists (loaded once at startup beside
     /// settings). The panel mutates and persists them through
     /// `persist_playlists`.
@@ -1944,11 +1968,28 @@ pub fn HomeView(
                         const push = () => {
                             if (!isCurrent()) { return; }
                             const rect = el.getBoundingClientRect();
-                            // Document-space top: the height must not grow
-                            // when the page itself is scrolled.
-                            const top = rect.top + window.scrollY;
-                            const clientH = document.documentElement.clientHeight;
-                            dioxus.send([el.clientWidth, Math.max(0, clientH - top - bottomReserve(el))]);
+                            const elStyle = getComputedStyle(el);
+                            const ownBottom = parseFloat(elStyle.marginBottom) || 0;
+                            // Prefer the Home column's bottom edge: it already
+                            // excludes the app-level status line below it, so
+                            // the grid height fits without pushing content over
+                            // the status line on shorter windows.
+                            const host = el.closest('.home-fill');
+                            let available;
+                            if (host) {
+                                const hr = host.getBoundingClientRect();
+                                const hs = getComputedStyle(host);
+                                const hostInset = (parseFloat(hs.paddingBottom) || 0)
+                                    + (parseFloat(hs.borderBottomWidth) || 0);
+                                available = hr.bottom - hostInset - rect.top - ownBottom;
+                            } else {
+                                // Document-space top: the height must not grow
+                                // when the page itself is scrolled.
+                                const top = rect.top + window.scrollY;
+                                const clientH = document.documentElement.clientHeight;
+                                available = clientH - top - bottomReserve(el);
+                            }
+                            dioxus.send([el.clientWidth, Math.max(0, available)]);
                         };
                         const ro = new ResizeObserver(push);
                         ro.observe(el);
@@ -2231,6 +2272,7 @@ pub fn HomeView(
     });
     let rows = pipeline_out.rows;
     let filtered_count = pipeline_out.filtered_count;
+    let has_items = !items.is_empty();
     let folder_active = pipeline_out.folder_active;
     let regex_is_error = pipeline_out.regex_is_error;
     let any_dup_on = pipeline_out.any_dup_on;
@@ -2875,39 +2917,53 @@ pub fn HomeView(
                 // Filtered count (pre-sort; Angular countPipe).
                 // The regex compile-error note renders at the
                 // regex input in the filters panel below.
-                span { class: "meta", "{filtered_count} items" }
-                // Inactive branches spell out `font-weight: normal`
-                // (never ""): the interpreter's style setter
-                // restores omitted inline properties, so an empty
-                // style would leave a previously-bold button bold
-                // forever (fix wave, P2 bold evidence).
-                button {
-                    onclick: move |_| view_mode.set(ViewMode::Thumbnail),
+                span { class: "meta", {t_args("home.toolbar.count", &[("count", &filtered_count.to_string())])} }
+                div {
+                    class: "toolbar-group",
+                    role: "group",
+                    "aria-label": t("home.toolbar.viewGroup"),
+                    // Inactive branches spell out `font-weight: normal`
+                    // (never ""): the interpreter's style setter
+                    // restores omitted inline properties, so an empty
+                    // style would leave a previously-bold button bold
+                    // forever (fix wave, P2 bold evidence).
+                    button {
+                        onclick: move |_| view_mode.set(ViewMode::Thumbnail),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Thumbnail,
                     style: if mode == ViewMode::Thumbnail { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.thumbnail")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Filmstrip),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Filmstrip,
                     style: if mode == ViewMode::Filmstrip { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.filmstrip")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Clips),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Clips,
                     style: if mode == ViewMode::Clips { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.clips")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Files),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Files,
                     style: if mode == ViewMode::Files { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.files")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Full),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Full,
                     style: if mode == ViewMode::Full { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.full")}
                 }
@@ -2919,19 +2975,27 @@ pub fn HomeView(
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Details,
                     style: if mode == ViewMode::Details { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.details")}
                 }
                 button {
                     onclick: move |_| view_mode.set(ViewMode::Details2),
                     class: "btn",
+                    // Selection is announced, not only bold (WCAG 1.4.1 / 4.1.2).
+                    "aria-pressed": mode == ViewMode::Details2,
                     style: if mode == ViewMode::Details2 { "font-weight: bold;" } else { "font-weight: normal;" },
                     {t("home.view.details2")}
                 }
                 button {
-                    "aria-label": "batchModeButton",
+                    // Name comes from the visible label; the title carries the
+                    // longer description (WCAG 2.5.3: the name must contain the
+                    // visible text).
                     title: t("home.batch.title"),
                     class: "btn",
+                    // Toggle state, announced (WCAG 4.1.2).
+                    "aria-pressed": batch_on,
                     style: if batch_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !batch_button_on;
@@ -2943,9 +3007,10 @@ pub fn HomeView(
                     {t("home.batch.label")}
                 }
                 button {
-                    "aria-label": "showFolders",
                     title: t("home.folders.title"),
                     class: "btn",
+                    // Toggle state, announced (WCAG 4.1.2).
+                    "aria-pressed": show_folders_button_on,
                     style: if show_folders_button_on { "font-weight: bold;" } else { "font-weight: normal;" },
                     onclick: move |_| {
                         let next = !show_folders_button_on;
@@ -2962,11 +3027,21 @@ pub fn HomeView(
                     },
                     {t("home.folders.label")}
                 }
-                PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: playlist_panel_hub }
-                SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
-                BinsPanel { bins, bins_load_failed, panel_open: bins_panel_open, hub_path, hub_object: bins_panel_hub, selection: tag_selection, items: items.clone(), settings }
-                SeriesPanel { series, series_load_failed, panel_open: series_panel_open, items: items.clone(), on_open }
-                DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
+                }
+                div {
+                    class: "toolbar-group",
+                    role: "group",
+                    "aria-label": t("home.toolbar.panelsGroup"),
+                    PlaylistPanel { playlists, playlists_load_failed, playlist_panel_open, open_playlist, settings, hub: playlist_panel_hub }
+                    SmartBinsPanel { smart_bins, smart_bins_load_failed, smart_bins_panel_open, current_filter, on_apply_smart_bin }
+                    BinsPanel { bins, bins_load_failed, panel_open: bins_panel_open, hub_path, hub_object: bins_panel_hub, selection: tag_selection, items: items.clone(), settings }
+                    SeriesPanel { series, series_load_failed, panel_open: series_panel_open, items: items.clone(), on_open }
+                    DuplicatesPanel { duplicate_panel_open, duplicate_mode: filters.duplicate_mode, items: items.clone(), delete_confirm, on_meta_mutate }
+                }
+                div {
+                    class: "toolbar-group",
+                    role: "group",
+                    "aria-label": t("home.toolbar.exportGroup"),
                 button {
                     class: "btn",
                     title: t("home.csv.title"),
@@ -3091,6 +3166,7 @@ pub fn HomeView(
                     },
                     {t("home.semantic.button")}
                 }
+                }
             }
             if !union_now.is_empty()
                 || !intersection_now.is_empty()
@@ -3106,7 +3182,6 @@ pub fn HomeView(
                         label: t("home.filters.tagUnion"),
                         input_id: "tagUnion",
                         placeholder: t("home.filters.tagUnionPlaceholder"),
-                        clear_aria: "clear tagUnion",
                         set: filters.tag_union,
                         toggle_on: filters.union_on,
                         mounted_inputs: search_inputs_mounted,
@@ -3116,7 +3191,6 @@ pub fn HomeView(
                         label: t("home.filters.tagIntersection"),
                         input_id: "tagIntersection",
                         placeholder: t("home.filters.tagIntersectionPlaceholder"),
-                        clear_aria: "clear tagIntersection",
                         set: filters.tag_intersection,
                         toggle_on: filters.intersection_on,
                         mounted_inputs: search_inputs_mounted,
@@ -3126,7 +3200,6 @@ pub fn HomeView(
                         label: t("home.filters.tagExclusion"),
                         input_id: "tagExclusion",
                         placeholder: t("home.filters.tagExclusionPlaceholder"),
-                        clear_aria: "clear tagExclusion",
                         set: filters.tag_exclusion,
                         toggle_on: filters.exclusion_on,
                         mounted_inputs: search_inputs_mounted,
@@ -3136,11 +3209,12 @@ pub fn HomeView(
                             let mut select_all_selection = tag_selection;
                             let select_all_indices = filtered_indices.clone();
                             let mut clear_selection = tag_selection;
+                            let batch_delete_indices = selection_indices.clone();
+                            let mut open_delete_batch = delete_confirm;
                             rsx! {
-                                div { style: "display: flex; gap: 8px; align-items: center; margin-top: 4px;",
+                                div { style: "display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px;",
                                     span { style: "font-weight: bold;", {t_args("home.batch.selected", &[("count", &selected_count.to_string())])} }
                                     button {
-                                        "aria-label": "select all visible",
                                         title: t("home.batch.selectAllTitle"),
                                         class: "btn",
                                         onclick: move |_| {
@@ -3151,11 +3225,19 @@ pub fn HomeView(
                                         {t("home.batch.selectAll")}
                                     }
                                     button {
-                                        "aria-label": "clear batch selection",
                                         title: t("home.batch.clearTitle"),
                                         class: "btn",
                                         onclick: move |_| clear_selection.set(std::collections::HashSet::new()),
                                         {t("home.batch.clear")}
+                                    }
+                                    button {
+                                        title: t("home.batch.deleteTitle"),
+                                        class: "btn",
+                                        disabled: selected_count == 0,
+                                        onclick: move |_| {
+                                            open_delete_batch.set(Some(batch_delete_indices.clone()));
+                                        },
+                                        {t("home.batch.deleteSelected")}
                                     }
                                 }
                             }
@@ -3176,7 +3258,7 @@ pub fn HomeView(
                         label {
                             {t("home.filters.sort")} " "
                             select {
-                                "aria-label": "sort",
+                                "aria-label": t("home.filters.sort"),
                                 disabled: any_dup_on,
                                 onchange: move |e: FormEvent| {
                                     let mode = SortMode::from_setting(&e.value());
@@ -3201,7 +3283,7 @@ pub fn HomeView(
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.magic")} }
                         input {
                             id: "magic",
-                            "aria-label": "magic",
+                            "aria-label": t("home.filters.magic"),
                             r#type: "text",
                             placeholder: t("home.filters.magicPlaceholder"),
                             value: "{magic_now_text}",
@@ -3217,7 +3299,7 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.regex")} }
                         input {
-                            "aria-label": "regex",
+                            "aria-label": t("home.filters.regex"),
                             r#type: "text",
                             placeholder: t("home.filters.regexPlaceholder"),
                             value: "{regex_now_text}",
@@ -3225,7 +3307,7 @@ pub fn HomeView(
                             class: "field search-input",
                         }
                         if regex_is_error {
-                            span { class: "meta text-danger", "regex error: invalid pattern" }
+                            span { class: "meta text-danger", {t("home.regex.invalid")} }
                         }
                     }
                 }
@@ -3234,7 +3316,7 @@ pub fn HomeView(
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.fuzzy")} }
                         input {
                             id: "fuzzy",
-                            "aria-label": "fuzzy",
+                            "aria-label": t("home.filters.fuzzy"),
                             r#type: "text",
                             placeholder: t("home.filters.fuzzyPlaceholder"),
                             value: "{fuzzy_now_text}",
@@ -3250,7 +3332,7 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.startsWith")} }
                         input {
-                            "aria-label": "startsWith",
+                            "aria-label": t("home.filters.startsWith"),
                             r#type: "text",
                             placeholder: t("home.filters.startsWithPlaceholder"),
                             value: "{starts_with_now_text}",
@@ -3264,7 +3346,6 @@ pub fn HomeView(
                     label: t("home.filters.folderUnion"),
                     input_id: "folderUnion",
                     placeholder: t("home.filters.folderUnionPlaceholder"),
-                    clear_aria: "clear folderUnion",
                     set: filters.folder_union,
                     toggle_on: filters.folder_union_on,
                     mounted_inputs: search_inputs_mounted,
@@ -3274,7 +3355,6 @@ pub fn HomeView(
                     label: t("home.filters.folderIntersection"),
                     input_id: "folderIntersection",
                     placeholder: t("home.filters.folderIntersectionPlaceholder"),
-                    clear_aria: "clear folderIntersection",
                     set: filters.folder_intersection,
                     toggle_on: filters.folder_intersection_on,
                     mounted_inputs: search_inputs_mounted,
@@ -3284,7 +3364,6 @@ pub fn HomeView(
                     label: t("home.filters.folderExclusion"),
                     input_id: "folderExclusion",
                     placeholder: t("home.filters.folderExclusionPlaceholder"),
-                    clear_aria: "clear folderExclusion",
                     set: filters.folder_exclusion,
                     toggle_on: filters.folder_exclusion_on,
                     mounted_inputs: search_inputs_mounted,
@@ -3294,7 +3373,6 @@ pub fn HomeView(
                     label: t("home.filters.fileUnion"),
                     input_id: "fileUnion",
                     placeholder: t("home.filters.fileUnionPlaceholder"),
-                    clear_aria: "clear fileUnion",
                     set: filters.file_union,
                     toggle_on: filters.file_union_on,
                     mounted_inputs: search_inputs_mounted,
@@ -3304,7 +3382,6 @@ pub fn HomeView(
                     label: t("home.filters.fileIntersection"),
                     input_id: "fileIntersection",
                     placeholder: t("home.filters.fileIntersectionPlaceholder"),
-                    clear_aria: "clear fileIntersection",
                     set: filters.file_intersection,
                     toggle_on: filters.file_intersection_on,
                     mounted_inputs: search_inputs_mounted,
@@ -3314,7 +3391,6 @@ pub fn HomeView(
                     label: t("home.filters.fileExclusion"),
                     input_id: "exclude",
                     placeholder: t("home.filters.fileExclusionPlaceholder"),
-                    clear_aria: "clear exclude",
                     set: filters.file_exclusion,
                     toggle_on: filters.file_exclusion_on,
                     mounted_inputs: search_inputs_mounted,
@@ -3324,7 +3400,6 @@ pub fn HomeView(
                     label: t("home.filters.videoNotes"),
                     input_id: "videoNotes",
                     placeholder: t("home.filters.videoNotesPlaceholder"),
-                    clear_aria: "clear videoNotes",
                     set: filters.notes_tokens,
                     toggle_on: filters.notes_on,
                     mounted_inputs: search_inputs_mounted,
@@ -3334,7 +3409,6 @@ pub fn HomeView(
                     label: t("home.filters.transcript"),
                     input_id: "transcript",
                     placeholder: t("home.filters.transcriptPlaceholder"),
-                    clear_aria: "clear transcript",
                     set: transcript_tokens,
                     toggle_on: true,
                     split_whitespace: true,
@@ -3344,7 +3418,7 @@ pub fn HomeView(
                     div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px; flex-wrap: wrap;",
                         span { style: "font-weight: bold; font-size: 12px;", {t("home.filters.semantic")} }
                         input {
-                            "aria-label": "semantic search",
+                            "aria-label": t("home.filters.semantic"),
                             r#type: "text",
                             placeholder: t("home.filters.semanticPlaceholder"),
                             value: "{semantic_text_now}",
@@ -3394,7 +3468,6 @@ pub fn HomeView(
                     label: t("home.filters.extendedProperties"),
                     input_id: "extendedProperties",
                     placeholder: t("home.filters.extendedPropertiesPlaceholder"),
-                    clear_aria: "clear extendedProperties",
                     set: extended_property_tokens,
                     toggle_on: true,
                     mounted_inputs: search_inputs_mounted,
@@ -3415,7 +3488,6 @@ pub fn HomeView(
                                 label { style: "font-size: 12px;",
                                     input {
                                         r#type: "checkbox",
-                                        "aria-label": "{toggle_key}",
                                         checked: toggle_checked,
                                         onclick: move |_| query_toggle_box.call((toggle_key, next_value)),
                                     }
@@ -3425,7 +3497,7 @@ pub fn HomeView(
                         }
                     }
                 }
-                for (range_id, range_label, range_on, range_now, left_default, range_sig) in range_specs {
+                for (_range_id, range_label, range_on, range_now, left_default, range_sig) in range_specs {
                     if range_on {
                         {
                             let mut min_sig = range_sig;
@@ -3437,7 +3509,7 @@ pub fn HomeView(
                                 div { style: "display: flex; gap: 6px; align-items: center; margin-bottom: 4px;",
                                     span { style: "font-weight: bold; font-size: 12px;", "{range_label}" }
                                     input {
-                                        "aria-label": "{range_id} min",
+                                        "aria-label": t_args("home.range.minAria", &[("label", &range_label)]),
                                         r#type: "number",
                                         step: "any",
                                         placeholder: "{left_placeholder}",
@@ -3452,7 +3524,7 @@ pub fn HomeView(
                                     }
                                     span { style: "font-size: 12px;", "〜" }
                                     input {
-                                        "aria-label": "{range_id} max",
+                                        "aria-label": t_args("home.range.maxAria", &[("label", &range_label)]),
                                         r#type: "number",
                                         step: "any",
                                         placeholder: "∞",
@@ -3562,6 +3634,8 @@ pub fn HomeView(
                                         tabindex: "0",
                                         role: "button",
                                         "aria-label": t_args("home.sidebar.personFilterAria", &[("name", &row_name_key)]),
+                                        // Active filter state, announced (WCAG 4.1.2).
+                                        "aria-pressed": is_active,
                                         onkeydown: move |e: KeyboardEvent| {
                                             let activate = matches!(e.key(), Key::Enter)
                                                 || matches!(&e.key(), Key::Character(text) if text == " ");
@@ -3610,7 +3684,18 @@ pub fn HomeView(
                     }
                 }
                 div { style: "flex: 1; min-width: 320px;",
-                    p { "rendering {start}..{end} of {total} (first row {first})" }
+                    p { {t_args("home.grid.range", &[("start", &start.to_string()), ("end", &end.to_string()), ("total", &total.to_string())])} }
+                    p { class: "details-narrow-cue", {t("home.details.narrowCue")} }
+                    if filtered_count == 0 && has_items {
+                        div { class: "empty-state", role: "status",
+                            p { {t("home.emptyFiltered")} }
+                            button {
+                                class: "btn",
+                                onclick: move |_| on_clear_filters.call(()),
+                                {t("home.clearAllFilters")}
+                            }
+                        }
+                    }
                     div {
                         id: "grid-scroller",
                         onscroll: move |e: ScrollEvent| {
@@ -3849,6 +3934,17 @@ pub fn HomeView(
                                         } else {
                                             "tile"
                                         };
+                                        // Rows that hold real controls (the Files
+                                        // and Full hearts, the Details MetaEditor
+                                        // inputs) must not claim `role="button"`:
+                                        // ARIA makes a button's entire subtree
+                                        // presentational, which hides those
+                                        // controls from assistive tech (WCAG
+                                        // 4.1.2). They stay focusable named groups
+                                        // with the same Enter/Space activation
+                                        // (WCAG 2.1.1). Media-only rows keep the
+                                        // button role.
+                                        let row_role = row_role_for(mode);
                                         let scrub_pct = (*scrub.read() * 100.0).clamp(0.0, 100.0);
                                         // Filmstrip pixel pan (fix wave):
                                         // container = strip content width
@@ -3896,8 +3992,16 @@ pub fn HomeView(
                                                 // measurement note by
                                                 // `trace_film`).
                                                 tabindex: "0",
-                                                role: "button",
+                                                role: "{row_role}",
                                                 "aria-label": "{title}",
+                                                // Selection state, announced (WCAG 1.4.1 /
+                                                // 4.1.2): otherwise only the ring colour
+                                                // changes. `aria-current` is global, so it is
+                                                // valid on both the button and the group role.
+                                                // shortcut: aria-current, not aria-selected
+                                                // (rows are button/group, not option); revisit
+                                                // if the grid becomes a listbox.
+                                                "aria-current": if is_selected || is_batch_selected { "true" } else { "false" },
                                                 onkeydown: move |e: KeyboardEvent| {
                                                     match e.key() {
                                                         Key::Enter => {
@@ -4544,7 +4648,14 @@ pub fn HomeView(
                                                         );
                                                         rsx! {
                                                             div { style: "display: flex; gap: 8px; height: 100%; min-height: 0;",
-                                                                div { style: "flex: none;",
+                                                                // The thumbnail is the row's keyboard "open"
+                                                                // target: a real button, never a wrapper role
+                                                                // over the MetaEditor inputs (WCAG 4.1.2).
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "row-open",
+                                                                    "aria-label": t_args("home.meta.openAria", &[("title", &title)]),
+                                                                    onclick: move |_| on_open.call((item_index, None)),
                                                                     if is_hovered {
                                                                         div {
                                                                             style: format!(
@@ -4887,7 +4998,7 @@ pub fn HomeView(
                                         "left: {}px; top: {}px;",
                                         target.x, target.y
                                     ),
-                                    role: "menu",
+                                    role: "group",
                                     tabindex: "0",
                                     autofocus: true,
                                     onkeydown: move |e: KeyboardEvent| {
@@ -5323,18 +5434,25 @@ pub fn HomeView(
                             let confirm_sink = sink.clone();
                             let confirm_hub = hub_object.clone();
                             let confirm_targets = delete_targets.clone();
+                            let confirm_meta = on_meta_mutate;
+                            let hub_only_targets = delete_targets.clone();
+                            let mut hub_only_close = delete_confirm;
+                            let mut hub_only_selection = tag_selection;
+                            let mut hub_only_menu = context_menu;
                             rsx! {
                                 div {
                                     style: "position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center;",
                                     onclick: move |_| cancel_backdrop.set(None),
                                     div {
+                                        id: "delete-confirm-dialog",
                                         class: "popover",
                                         role: "dialog",
                                         "aria-modal": "true",
                                         "aria-label": t("home.delete.title"),
+                                        "aria-describedby": "delete-confirm-desc",
                                         tabindex: "0",
                                         autofocus: true,
-                                        style: "width: min(420px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
+                                        style: "width: min(480px, calc(100vw - 48px)); box-shadow: var(--shadow-2);",
                                         onclick: move |e: MouseEvent| e.stop_propagation(),
                                         onkeydown: move |e: KeyboardEvent| {
                                             if e.key() == Key::Escape {
@@ -5342,17 +5460,38 @@ pub fn HomeView(
                                                 esc_close.set(None);
                                             }
                                         },
+                                        crate::focus_trap::FocusTrap { selector: "#delete-confirm-dialog".to_string() }
                                         h2 { style: "margin-top: 0;", {t("home.delete.title")} }
                                         p { {t_args("home.delete.confirm", &[("count", &delete_count.to_string()), ("note", &hidden_note)])} }
+                                        p { id: "delete-confirm-desc", class: "meta", {t("home.delete.hint")} }
                                         if delete_count == 1 && !single_name.is_empty() {
                                             p { class: "meta", "{single_name}" }
                                         }
                                         div {
-                                            style: "display: flex; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
+                                            style: "display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: var(--sp-4);",
                                             button {
                                                 class: "btn",
                                                 onclick: move |_| cancel_button.set(None),
                                                 {t("common.cancel")}
+                                            }
+                                            button {
+                                                class: "btn",
+                                                onclick: move |_| {
+                                                    confirm_meta.call(
+                                                        crate::home::MetaMutation::RemoveFromHub {
+                                                            indices: hub_only_targets.clone(),
+                                                        },
+                                                    );
+                                                    {
+                                                        let mut selection = hub_only_selection.write();
+                                                        for index in hub_only_targets.iter().copied() {
+                                                            selection.remove(&index);
+                                                        }
+                                                    }
+                                                    hub_only_menu.set(None);
+                                                    hub_only_close.set(None);
+                                                },
+                                                {t("home.delete.hubOnly")}
                                             }
                                             button {
                                                 class: "btn btn-danger",
@@ -5367,7 +5506,7 @@ pub fn HomeView(
                                                         confirm_close,
                                                     );
                                                 },
-                                                {t("common.delete")}
+                                                {t("home.delete.fileToo")}
                                             }
                                         }
                                     }
@@ -6217,6 +6356,20 @@ mod tests {
         assert_eq!(hub["images"][0]["fileName"], "a.mp4"); // index 0 unchanged
         assert_eq!(hub["images"][1]["deleted"], true);
         assert!(!mark_deleted(&mut hub, 9)); // out of range
+    }
+
+    #[test]
+    fn mark_deleted_many_counts_unique_new_deletions() {
+        let mut hub = serde_json::json!({ "images": [
+            {"fileName": "a.mp4"},
+            {"fileName": "b.mp4"},
+            {"fileName": "c.mp4"}
+        ] });
+        assert_eq!(mark_deleted_many(&mut hub, &[2, 0, 9, 2]), 2);
+        assert_eq!(hub["images"][0]["deleted"], true);
+        assert!(hub["images"][1].get("deleted").is_none());
+        assert_eq!(hub["images"][2]["deleted"], true);
+        assert_eq!(mark_deleted_many(&mut hub, &[0, 2]), 0);
     }
 
     #[test]

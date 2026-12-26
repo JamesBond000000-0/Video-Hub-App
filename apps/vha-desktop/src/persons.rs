@@ -667,6 +667,7 @@ pub fn PersonsView(
                                     class: "field",
                                     style: "width: 90px;",
                                     value: "{match_threshold:.2}",
+                                    onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
                                     onchange: move |e: FormEvent| {
                                         if let Ok(value) = e.value().parse::<f64>() {
                                             on_face_match_threshold.call(
@@ -881,6 +882,13 @@ pub fn PersonsView(
                             );
                             let attributes_text = person.attributes_label.clone();
                             let hidden_now = person.hidden;
+                            // Keyboard path (WCAG 2.1.1): the "filter gallery"
+                            // button below applies the same filter as a card
+                            // click. The card div keeps its click for pointer
+                            // users but carries no button role, so the rename
+                            // input and the action buttons inside it stay their
+                            // own controls (WCAG 4.1.2).
+                            let gallery_pid = person.person_id.clone();
                             rsx! {
                                 div {
                                     key: "{person.person_id}",
@@ -920,6 +928,9 @@ pub fn PersonsView(
                                             {t("persons.selectForMerge")}
                                         }
                                     }
+                                    // The image is content; the card's filter action is
+                                    // the explicit button in the action row below
+                                    // (WCAG 2.1.1 without a duplicate control).
                                     match thumb_url {
                                         Some(url) => rsx! {
                                             img {
@@ -944,6 +955,9 @@ pub fn PersonsView(
                                                 let s = state_card.clone();
                                                 let k = sink_card.clone();
                                                 move |e: KeyboardEvent| {
+                                                    // Typing must not reach the root shortcut
+                                                    // dispatcher (plain digit/letter chords).
+                                                    e.stop_propagation();
                                                     match e.key() {
                                                         Key::Enter => {
                                                             e.stop_propagation();
@@ -1006,6 +1020,20 @@ pub fn PersonsView(
                                         div { class: "meta", "{label}" }
                                     }
                                     div { style: "display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;",
+                                        // Keyboard path for "filter the gallery by this
+                                        // person" (WCAG 2.1.1): the card's own click
+                                        // stays pointer-only because the card also
+                                        // holds the rename input and these buttons,
+                                        // and a button role would flatten them
+                                        // (WCAG 4.1.2).
+                                        button {
+                                            class: "btn",
+                                            onclick: move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                on_apply_filter.call(gallery_pid.clone());
+                                            },
+                                            {t("persons.filterGallery")}
+                                        }
                                         button {
                                             class: "btn",
                                             onclick: {

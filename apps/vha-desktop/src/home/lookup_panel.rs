@@ -271,6 +271,7 @@ pub(super) fn LookupPanel(
                         close_lookup(esc_close);
                     }
                 },
+                crate::focus_trap::FocusTrap { selector: "#lookup-dialog".to_string() }
                 h2 { style: "margin-top: 0;", {t("home.lookup.title")} }
                 p { class: "meta", "{item_file_name}" }
                 div { style: "display: flex; gap: 8px; align-items: center; margin-bottom: 8px;",

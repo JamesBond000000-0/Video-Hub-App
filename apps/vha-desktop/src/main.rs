@@ -15,6 +15,7 @@ mod contact_sheet;
 mod duplicates;
 mod export;
 mod extended_properties;
+mod focus_trap;
 mod helpers;
 mod home;
 mod i18n;
@@ -282,6 +283,11 @@ fn main() {
     // leaves the defaults untouched.
     let mut window_builder =
         dioxus::desktop::tao::window::WindowBuilder::new().with_title("Video Hub App 3");
+    // Keep the header, filter panel and details pane usable when the
+    // window is shrunk; the OS clamps restored sizes to this too.
+    window_builder = window_builder.with_min_inner_size(
+        dioxus::desktop::tao::dpi::LogicalSize::new(720.0, 520.0),
+    );
     if let Some(saved) = window_state::load_saved() {
         let monitors = window_state::visible_monitors();
         let restored = window_state::clamp_to_visible(saved, &monitors);

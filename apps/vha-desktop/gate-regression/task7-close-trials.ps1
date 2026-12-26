@@ -33,8 +33,8 @@ $BtnHome     = JP @(0x30CF,0x30D6,0x3092,0x958B,0x304F)
 $BtnWizard   = JP @(0x65B0,0x898F,0x30CF,0x30D6)
 $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPlay     = JP @(0x518D,0x751F)
-$DlgSaveFail = JP @(0x30A8,0x30E9,0x30FC) # error dialog heading (verified 2026-12-26 screenshot; body text is not reliably UIA-named)
-$NeedleRender = 'rendering 0..1 of 1'
+<$DlgSaveFail = JP @(0x30A8,0x30E9,0x30FC) # error dialog heading (verified 2026-12-26 screenshot; body text is not reliably UIA-named)
+$NeedleRender = '0-1 / 1'
 $NeedleCloseErr = 'Changes could not be saved'
 $NeedleUnsaved = 'visible but unsaved'
 

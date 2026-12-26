@@ -53,8 +53,8 @@ $BtnCreate   = JP @(0x30CF,0x30D6,0x3092,0x4F5C,0x6210)
 $LblSizeAsc  = JP @(0x30B5,0x30A4,0x30BA,0x20,0x25B2)
 $LblSizeDesc = JP @(0x30B5,0x30A4,0x30BA,0x20,0x25BC)
 $LblDefault  = JP @(0x30C7,0x30D5,0x30A9,0x30EB,0x30C8)
-$NeedleGrid2 = 'rendering 0..2 of 2'
-$RegexErrNote = 'regex error: invalid pattern'
+$NeedleGrid2 = '0-2 / 2'
+$RegexErrNote = JP @(0x6B63,0x898F,0x8868,0x73FE,0x304C,0x6B63,0x3057,0x304F,0x3042,0x308A,0x307E,0x305B,0x3093)
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $KnownSettingsSha = '49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F'
 $SpikeDir    = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
@@ -517,8 +517,8 @@ function Get-GridTotalNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') {
-                if ($n -match 'of (\d+)') { return [int]$Matches[1] }
+            if ($n -and $n -match '^\d+-\d+ / \d+') {
+                if ($n -match '/ (\d+)') { return [int]$Matches[1] }
             }
         } catch {}
     }
@@ -536,7 +536,7 @@ function Get-CountTextNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^\d+ items$') { return [int]($n -replace ' items$','') }
+            if ($n -and $n -match '^\d+ (items|\u4EF6)$') { return [int]($n -replace ' (items|\u4EF6)$','') }
         } catch {}
     }
     return -1
@@ -553,8 +553,8 @@ function Get-TileTitleRects {
             if ($el.Current.ControlType.ProgrammaticName -ne 'ControlType.Text') { continue }
             $n = $el.Current.Name
             if (-not $n) { continue }
-            if ($n -like 'rendering*' -or $n -like 'status:*' -or $n -like 'done *') { continue }
-            if ($n -match '^\d+ items$') { continue }
+            if ($n -match '^\d+-\d+ / \d+' -or $n -match '^(status|\u72B6\u614B):' -or $n -like 'done *') { continue }
+            if ($n -match '^\d+ (items|\u4EF6)$') { continue }
             $r = $el.Current.BoundingRectangle
             if ($r.Width -lt 40 -or $r.Height -lt 14) { continue }
             $cx = $r.X + $r.Width / 2; $cy = $r.Y + $r.Height / 2

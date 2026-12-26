@@ -344,7 +344,7 @@ function Wait-GridOf([int]$of, [int]$seconds) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
         foreach ($n in (Get-AllNames)) {
-            if ($n -match 'rendering' -and $n -match ("of " + $of + "\b")) { return $n }
+            if ($n -match '^\d+-\d+ / \d+' -and $n -match ("/ " + $of + "\b")) { return $n }
         }
         Start-Sleep -Milliseconds 500
     }

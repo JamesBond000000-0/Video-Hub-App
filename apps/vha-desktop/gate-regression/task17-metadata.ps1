@@ -76,7 +76,7 @@ $RenameAria  = JP @(0x540D,0x524D,0x3092,0x5909,0x66F4)
 $ReplaceBtn  = JP @(0x30B5,0x30E0,0x30CD,0x30A4,0x30EB,0x3092,0x7F6E,0x304D,0x63DB,0x3048,0x308B)
 $BitrateWord = JP @(0x30D3,0x30C3,0x30C8,0x30EC,0x30FC,0x30C8)
 $ErrExists   = JP @(0x65E2,0x306B,0x5B58,0x5728,0x3057,0x307E,0x3059)
-$NeedleGrid2 = 'rendering 0..2 of 2'
+$NeedleGrid2 = '0-2 / 2'
 $KnownHubSha = '2BBF4BD65D0737C9E3C85B3D4F9F242205C46EB701A72593508431D4CA5AB04B'
 $KnownSettingsSha = '49386FF09EF8F3FBDDCF7485E6549182F7E240594CD4B5A9F80710A69977924F'
 $SpikeDir    = 'C:\Users\match\AppData\Local\Temp\opencode\dioxus-spike-videos'
@@ -592,8 +592,8 @@ function Get-GridTotalNow {
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if ($n -and $n -match '^rendering ') {
-                if ($n -match 'of (\d+)') { return [int]$Matches[1] }
+            if ($n -and $n -match '^\d+-\d+ / \d+') {
+                if ($n -match '/ (\d+)') { return [int]$Matches[1] }
             }
         } catch {}
     }
@@ -619,8 +619,8 @@ function Get-TileTitleRects {
             if ($el.Current.ControlType.ProgrammaticName -ne 'ControlType.Text') { continue }
             $n = $el.Current.Name
             if (-not $n) { continue }
-            if ($n -like 'rendering*' -or $n -like 'status:*' -or $n -like 'done *') { continue }
-            if ($n -match '^\d+ items$') { continue }
+            if ($n -match '^\d+-\d+ / \d+' -or $n -match '^(status|\u72B6\u614B):' -or $n -like 'done *') { continue }
+            if ($n -match '^\d+ (items|\u4EF6)$') { continue }
             $r = $el.Current.BoundingRectangle
             if ($r.Width -lt 40 -or $r.Height -lt 14) { continue }
             $cx = $r.X + $r.Width / 2; $cy = $r.Y + $r.Height / 2
@@ -711,7 +711,7 @@ function Select-ItemByDiskImage($img, [string]$label) {
             $renderY = -100000
             foreach ($el in (Get-AllElements (Get-Root))) {
                 try {
-                    if ("$($el.Current.Name)" -like 'rendering*') { $renderY = [int]$el.Current.BoundingRectangle.Y }
+                    if ("$($el.Current.Name)" -match '^\d+-\d+ / \d+') { $renderY = [int]$el.Current.BoundingRectangle.Y }
                 } catch {}
             }
             $cands = @($rects | Where-Object { $_.W -ge 150 -and $_.Y -gt $renderY })

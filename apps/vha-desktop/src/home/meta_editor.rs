@@ -339,6 +339,9 @@ pub(super) fn MetaEditor(
                                     year_input_wip.set(Some((year_index, e.value())));
                                 },
                                 onkeydown: move |e: KeyboardEvent| {
+                                    // Editor keys never reach the row wrapper's
+                                    // Enter/Space activation (WCAG 4.1.2).
+                                    e.stop_propagation();
                                     if year_key_is_blocked(&e.key()) {
                                         e.prevent_default();
                                         return;
@@ -464,56 +467,60 @@ pub(super) fn MetaEditor(
                                     // Data-driven tag colors stay inline; shape
                                     // and typography come from `.chip-tag`.
                                     style: format!("background: {chip_bg}; color: {chip_fg};"),
-                                    onclick: move |e: MouseEvent| {
-                                        e.stop_propagation();
-                                        let modifiers = e.modifiers();
-                                        // Gesture precedence: batch > Alt-remove-batch >
-                                        // Shift-exclusion > plain. In batch mode the
-                                        // mutation targets the SELECTION indices.
-                                        if chip_batch {
-                                            if chip_selection.is_empty() {
-                                                return;
-                                            }
-                                            let mutation = if modifiers.contains(Modifiers::ALT) {
-                                                TagMutation::RemoveTag {
-                                                    indices: chip_selection.clone(),
-                                                    tag: click_name.clone(),
+                                    // The tag name is the real control (WCAG
+                                    // 2.1.1 keyboard path + 4.1.2: a button may
+                                    // not wrap the × / color buttons beside it).
+                                    button {
+                                        r#type: "button",
+                                        class: "chip-tag-main",
+                                        "aria-label": chip_name.clone(),
+                                        onclick: move |e: MouseEvent| {
+                                            e.stop_propagation();
+                                            let modifiers = e.modifiers();
+                                            // Gesture precedence: batch > Alt-remove-batch >
+                                            // Shift-exclusion > plain. In batch mode the
+                                            // mutation targets the SELECTION indices.
+                                            if chip_batch {
+                                                if chip_selection.is_empty() {
+                                                    return;
+                                                }
+                                                let mutation = if modifiers.contains(Modifiers::ALT) {
+                                                    TagMutation::RemoveTag {
+                                                        indices: chip_selection.clone(),
+                                                        tag: click_name.clone(),
+                                                    }
+                                                } else {
+                                                    TagMutation::AddTag {
+                                                        indices: chip_selection.clone(),
+                                                        tag: click_name.clone(),
+                                                    }
+                                                };
+                                                chip_mutate.call(mutation);
+                                            } else if modifiers.contains(Modifiers::SHIFT) {
+                                                chip_autoset.call(TagSort::Exclusion);
+                                                let mut set = chip_exclusion.write();
+                                                if !set.iter().any(|tag| tag == &click_name) {
+                                                    set.push(click_name.clone());
                                                 }
                                             } else {
-                                                TagMutation::AddTag {
-                                                    indices: chip_selection.clone(),
-                                                    tag: click_name.clone(),
+                                                chip_autoset.call(TagSort::Intersection);
+                                                let mut set = chip_intersection.write();
+                                                if !set.iter().any(|tag| tag == &click_name) {
+                                                    set.push(click_name.clone());
                                                 }
-                                            };
-                                            chip_mutate.call(mutation);
-                                        } else if modifiers.contains(Modifiers::SHIFT) {
-                                            chip_autoset.call(TagSort::Exclusion);
-                                            let mut set = chip_exclusion.write();
-                                            if !set.iter().any(|tag| tag == &click_name) {
-                                                set.push(click_name.clone());
                                             }
-                                        } else {
-                                            chip_autoset.call(TagSort::Intersection);
-                                            let mut set = chip_intersection.write();
-                                            if !set.iter().any(|tag| tag == &click_name) {
-                                                set.push(click_name.clone());
+                                        },
+                                        ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
+                                        oncontextmenu: move |e: MouseEvent| {
+                                            if is_manual {
+                                                e.prevent_default();
+                                                e.stop_propagation();
+                                                context_pos.set((e.client_coordinates().x, e.client_coordinates().y));
+                                                context_picker.set(Some(context_name.clone()));
                                             }
-                                        }
-                                    },
-                                    // Fix wave 2: chip dblclick stops at
-                                    // the chip (covers the inner ×/色
-                                    // buttons, whose own onclick already
-                                    // stops); never the row wrapper open.
-                                    ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
-                                    oncontextmenu: move |e: MouseEvent| {
-                                        if is_manual {
-                                            e.prevent_default();
-                                            e.stop_propagation();
-                                            context_pos.set((e.client_coordinates().x, e.client_coordinates().y));
-                                            context_picker.set(Some(context_name.clone()));
-                                        }
-                                    },
-                                    "{chip_name}"
+                                        },
+                                        "{chip_name}"
+                                    }
                                     if removable {
                                         button {
                                             title: t("home.meta.removeTag"),
@@ -589,6 +596,7 @@ pub(super) fn MetaEditor(
                                         input_note_signal.set(None);
                                     },
                                     onkeydown: move |e: KeyboardEvent| {
+                                        e.stop_propagation();
                                         match e.key() {
                                             Key::Enter => {
                                                 let typed = editor_display(&key_input.read(), key_index, "");
@@ -646,6 +654,9 @@ pub(super) fn MetaEditor(
                                 // word-select inside the notes.
                                 onclick: move |e: MouseEvent| e.stop_propagation(),
                                 ondoubleclick: move |e: MouseEvent| e.stop_propagation(),
+                                // A newline in the notes must not reach the
+                                // row wrapper's Enter activation.
+                                onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
                                 oninput: move |e: FormEvent| {
                                     notes_input_wip.set(Some((notes_index, e.value())));
                                 },
@@ -757,7 +768,7 @@ pub(super) fn ExtendedPropertiesEditor(
                             button {
                                 class: "btn btn-ghost",
                                 title: t("home.meta.removeProperty"),
-                                "aria-label": "remove {row_key}",
+                                "aria-label": t_args("home.meta.removePropertyAria", &[("key", &row_key)]),
                                 // Same containment as the meta controls:
                                 // clicks never reach a surrounding handler.
                                 onclick: move |e: MouseEvent| {

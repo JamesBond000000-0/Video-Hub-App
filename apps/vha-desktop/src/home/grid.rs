@@ -433,8 +433,19 @@ pub(super) fn grid_viewport_height(avail: f64, row_h: usize) -> f64 {
 /// Details/Details2 are the meta-editor rows (Slice 11): one
 /// column, or two at half width, at the per-mode fixed heights
 /// `DETAILS_ROW_H` / `DETAILS2_ROW_H` (fix wave).
-pub(super) fn grid_geometry(mode: ViewMode) -> (usize, usize) {
+/// ARIA role for one grid/display row wrapper. Rows that contain real
+/// controls (a favorite button in Files/Full, the metadata editor's
+/// inputs in Details/Details2) use `group`: ARIA makes a `button`'s
+/// entire subtree presentational, which would hide those controls
+/// (WCAG 4.1.2). Media-only rows stay buttons.
+pub(super) fn row_role_for(mode: ViewMode) -> &'static str {
     match mode {
+        ViewMode::Files | ViewMode::Full | ViewMode::Details | ViewMode::Details2 => "group",
+        ViewMode::Thumbnail | ViewMode::Clips | ViewMode::Filmstrip => "button",
+    }
+}
+
+pub(super) fn grid_geometry(mode: ViewMode) -> (usize, usize) {    match mode {
         ViewMode::Thumbnail | ViewMode::Clips => (GRID_COLUMNS, GRID_ROW_H),
         ViewMode::Filmstrip => (1, FILM_ROW_H),
         ViewMode::Files => (1, FILES_ROW_H),
@@ -775,8 +786,21 @@ mod tests {
     }
 
     #[test]
-    fn grid_geometry_per_mode() {
-        // Thumbnail/Clips keep the tile grid; Filmstrip keeps its
+    fn row_role_is_group_only_for_rows_holding_real_controls() {
+        // A button role would make the Files/Full heart and the Details
+        // editor inputs presentational (WCAG 4.1.2).
+        assert_eq!(row_role_for(ViewMode::Files), "group");
+        assert_eq!(row_role_for(ViewMode::Full), "group");
+        assert_eq!(row_role_for(ViewMode::Details), "group");
+        assert_eq!(row_role_for(ViewMode::Details2), "group");
+        // Media-only rows keep full button semantics.
+        assert_eq!(row_role_for(ViewMode::Thumbnail), "button");
+        assert_eq!(row_role_for(ViewMode::Clips), "button");
+        assert_eq!(row_role_for(ViewMode::Filmstrip), "button");
+    }
+
+    #[test]
+    fn grid_geometry_per_mode() {        // Thumbnail/Clips keep the tile grid; Filmstrip keeps its
         // tall single column; Files is a single column of short
         // 30px text rows (Angular 20px content + 5px×2 padding).
         assert_eq!(grid_geometry(ViewMode::Thumbnail), (GRID_COLUMNS, GRID_ROW_H));

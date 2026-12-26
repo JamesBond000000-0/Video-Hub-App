@@ -2294,7 +2294,8 @@ pub fn App() -> Element {
             | MetaMutation::SetNotes { .. }
             | MetaMutation::SetDefaultScreen { .. }
             | MetaMutation::MergeDuplicates { .. }
-            | MetaMutation::SetLookupMetadata { .. } => {}
+            | MetaMutation::SetLookupMetadata { .. }
+            | MetaMutation::RemoveFromHub { .. } => {}
         }
         let Some(mut updated) = hub_for_meta_mutate.read().clone() else {
             return;
@@ -2345,6 +2346,17 @@ pub fn App() -> Element {
                         ],
                     )
                 });
+            }
+            // Hub-only delete: flag the selected entries deleted and let the
+            // common save below persist the hub once; original files stay.
+            MetaMutation::RemoveFromHub { indices } => {
+                let removed = crate::home::mark_deleted_many(&mut updated, &indices);
+                if removed > 0 {
+                    status_for_meta_mutate.set(t_args(
+                        "app.removedFromHub",
+                        &[("count", &removed.to_string())],
+                    ));
+                }
             }
             MetaMutation::Rename { .. } | MetaMutation::ReplaceThumbnail { .. } => {
                 return;
@@ -2703,6 +2715,9 @@ pub fn App() -> Element {
     // Shell theme from buttonSettings.darkMode.toggled: flips the
     // whole window immediately when the settings toggle saves.
     let dark_now = crate::settings::is_dark_mode(&settings_now);
+    // Root lang attribute follows the selected dictionary (ja/en only;
+    // anything else is announced as English, like the text fallback).
+    let lang_now = crate::i18n::html_lang(&crate::settings::language(&settings_now));
     // Home persons-sidebar gate
     // (`buttonSettings.showPersonsSidebar.toggled`, default true
     // when absent — same pointer shape as `is_dark_mode`).
@@ -2907,38 +2922,38 @@ pub fn App() -> Element {
     let mut settings_for_dispatch = settings;
     let mut status_for_dispatch = status_note;
     let mut error_dialog_for_dispatch = error_dialog;
-    let mut search_for_dispatch = search_query;
-    let mut person_for_dispatch = face_person_filter;
-    let mut tag_union_for_dispatch = tag_union;
-    let mut tag_intersection_for_dispatch = tag_intersection;
-    let mut tag_exclusion_for_dispatch = tag_exclusion;
+    let search_for_dispatch = search_query;
+    let person_for_dispatch = face_person_filter;
+    let tag_union_for_dispatch = tag_union;
+    let tag_intersection_for_dispatch = tag_intersection;
+    let tag_exclusion_for_dispatch = tag_exclusion;
     // Query-pipeline captures for `clearAllFilters`: the seven
     // token sets, the four search-variant strings (+ regex error
     // flag), and the six range bounds. Signals are Copy handles.
-    let mut folder_union_for_dispatch = folder_union;
-    let mut folder_intersection_for_dispatch = folder_intersection;
-    let mut folder_exclusion_for_dispatch = folder_exclusion;
-    let mut file_union_for_dispatch = file_union;
-    let mut file_intersection_for_dispatch = file_intersection;
-    let mut file_exclusion_for_dispatch = file_exclusion;
-    let mut notes_for_dispatch = notes_tokens;
-    let mut transcript_tokens_for_dispatch = transcript_tokens;
-    let mut magic_for_dispatch = magic_string;
-    let mut regex_for_dispatch = regex_query;
-    let mut fuzzy_for_dispatch = fuzzy_query;
-    let mut starts_with_for_dispatch = starts_with_query;
+    let folder_union_for_dispatch = folder_union;
+    let folder_intersection_for_dispatch = folder_intersection;
+    let folder_exclusion_for_dispatch = folder_exclusion;
+    let file_union_for_dispatch = file_union;
+    let file_intersection_for_dispatch = file_intersection;
+    let file_exclusion_for_dispatch = file_exclusion;
+    let notes_for_dispatch = notes_tokens;
+    let transcript_tokens_for_dispatch = transcript_tokens;
+    let magic_for_dispatch = magic_string;
+    let regex_for_dispatch = regex_query;
+    let fuzzy_for_dispatch = fuzzy_query;
+    let starts_with_for_dispatch = starts_with_query;
     // Semantic query state (text, similar target, cached embedding) is a
     // search variant too: clearAllFilters drops all three.
-    let mut semantic_query_for_dispatch = semantic_query;
-    let mut similar_for_dispatch = similar_target;
-    let mut semantic_embedding_for_dispatch = semantic_embedding;
-    let mut regex_error_for_dispatch = regex_error;
-    let mut duration_range_for_dispatch = duration_range;
-    let mut size_range_for_dispatch = size_range;
-    let mut times_range_for_dispatch = times_played_range;
-    let mut year_range_for_dispatch = year_range;
-    let mut resolution_range_for_dispatch = resolution_range;
-    let mut star_range_for_dispatch = star_range;
+    let semantic_query_for_dispatch = semantic_query;
+    let similar_for_dispatch = similar_target;
+    let semantic_embedding_for_dispatch = semantic_embedding;
+    let regex_error_for_dispatch = regex_error;
+    let duration_range_for_dispatch = duration_range;
+    let size_range_for_dispatch = size_range;
+    let times_range_for_dispatch = times_played_range;
+    let year_range_for_dispatch = year_range;
+    let resolution_range_for_dispatch = resolution_range;
+    let star_range_for_dispatch = star_range;
     let mut shortcut_capture_for_dispatch = shortcut_capture;
     let settings_load_failed_for_dispatch = settings_load_failed;
     let snapshot_for_dispatch = snapshot.clone();
@@ -2947,12 +2962,110 @@ pub fn App() -> Element {
     let state_wrapper_for_dispatch = crate::settings::SharedState(state.clone());
     let desktop_for_dispatch = desktop.clone();
     let mut root_mounted_for_dispatch = root_mounted;
+    // Shared by the "0" shortcut and the empty-filtered-grid button:
+    // clears every filter in memory and untoggles the persisted
+    // favorites/playlist/range toggles.
+    let snapshot_for_clear = snapshot_for_dispatch.clone();
+    let state_for_clear = state_for_dispatch.clone();
+    let on_clear_filters = EventHandler::new(move |_: ()| {
+        let mut search = search_for_dispatch;
+        search.set(String::new());
+        let mut person = person_for_dispatch;
+        person.set(String::new());
+        let mut tag_union = tag_union_for_dispatch;
+        tag_union.set(Vec::new());
+        let mut tag_intersection = tag_intersection_for_dispatch;
+        tag_intersection.set(Vec::new());
+        let mut tag_exclusion = tag_exclusion_for_dispatch;
+        tag_exclusion.set(Vec::new());
+        let mut folder_union = folder_union_for_dispatch;
+        folder_union.set(Vec::new());
+        let mut folder_intersection = folder_intersection_for_dispatch;
+        folder_intersection.set(Vec::new());
+        let mut folder_exclusion = folder_exclusion_for_dispatch;
+        folder_exclusion.set(Vec::new());
+        let mut file_union = file_union_for_dispatch;
+        file_union.set(Vec::new());
+        let mut file_intersection = file_intersection_for_dispatch;
+        file_intersection.set(Vec::new());
+        let mut file_exclusion = file_exclusion_for_dispatch;
+        file_exclusion.set(Vec::new());
+        let mut notes = notes_for_dispatch;
+        notes.set(Vec::new());
+        let mut transcript_tokens = transcript_tokens_for_dispatch;
+        transcript_tokens.set(Vec::new());
+        let mut magic = magic_for_dispatch;
+        magic.set(String::new());
+        let mut regex = regex_for_dispatch;
+        regex.set(String::new());
+        let mut fuzzy = fuzzy_for_dispatch;
+        fuzzy.set(String::new());
+        let mut starts_with = starts_with_for_dispatch;
+        starts_with.set(String::new());
+        let mut semantic_query = semantic_query_for_dispatch;
+        semantic_query.set(String::new());
+        let mut similar = similar_for_dispatch;
+        similar.set(None);
+        let mut semantic_embedding = semantic_embedding_for_dispatch;
+        semantic_embedding.set(None);
+        let mut regex_error = regex_error_for_dispatch;
+        regex_error.set(false);
+        let reset_ranges = initial_ranges();
+        let mut duration_range = duration_range_for_dispatch;
+        duration_range.set(reset_ranges[0]);
+        let mut size_range = size_range_for_dispatch;
+        size_range.set(reset_ranges[1]);
+        let mut times_range = times_range_for_dispatch;
+        times_range.set(reset_ranges[2]);
+        let mut year_range = year_range_for_dispatch;
+        year_range.set(reset_ranges[3]);
+        let mut resolution_range = resolution_range_for_dispatch;
+        resolution_range.set(reset_ranges[4]);
+        let mut star_range = star_range_for_dispatch;
+        star_range.set(reset_ranges[5]);
+        let mut settings = settings_for_dispatch;
+        let mut status = status_for_dispatch;
+        // Ruling (c): also untoggle showOnlyFavorites,
+        // showOnlyPlaylist, and the six range toggles through the
+        // settings write path (one sibling-preserving edit setting all
+        // eight false). The in-memory clears above stand regardless; a
+        // failed write is a status note.
+        match save_settings_edit(
+            &snapshot_for_clear,
+            &state_for_clear.settings_file(),
+            |s| {
+                for key in [
+                    "showOnlyFavorites",
+                    "showOnlyPlaylist",
+                    "durationFilter",
+                    "sizeFilter",
+                    "timesPlayedFilter",
+                    "yearFilter",
+                    "resolutionFilter",
+                    "starFilter",
+                ] {
+                    crate::settings::set_tag_toggle_value(s, key, false);
+                }
+            },
+        ) {
+            Ok(merged) => {
+                if *settings.read() != merged {
+                    settings.set(merged);
+                }
+            }
+            Err(error) => {
+                status.set(format!(
+                    "clearAllFilters: settings toggles not saved (filters cleared in memory): {error}"
+                ));
+            }
+        }
+    });
 
     rsx! {
         document::Style { "{APP_CSS}" }
         div {
             class: "app",
-            lang: "ja",
+            lang: "{lang_now}",
             "data-theme": if dark_now { "dark" } else { "light" },
             tabindex: "0",
             autofocus: true,
@@ -3132,80 +3245,7 @@ pub fn App() -> Element {
                         sort_mode_for_dispatch.set(crate::query::SortMode::Random);
                         sort_seed_for_dispatch.set(shuffle_seed_from_time());
                     }
-                    "clearAllFilters" => {
-                        search_for_dispatch.set(String::new());
-                        person_for_dispatch.set(String::new());
-                        tag_union_for_dispatch.set(Vec::new());
-                        tag_intersection_for_dispatch.set(Vec::new());
-                        tag_exclusion_for_dispatch.set(Vec::new());
-                        // Query pipeline: token sets and the four
-                        // search-variant strings (magic/regex/fuzzy/
-                        // startsWith) clear unconditionally in
-                        // memory; range bounds reset to the
-                        // pipe-field inits (ruling (d)).
-                        folder_union_for_dispatch.set(Vec::new());
-                        folder_intersection_for_dispatch.set(Vec::new());
-                        folder_exclusion_for_dispatch.set(Vec::new());
-                        file_union_for_dispatch.set(Vec::new());
-                        file_intersection_for_dispatch.set(Vec::new());
-                        file_exclusion_for_dispatch.set(Vec::new());
-                        notes_for_dispatch.set(Vec::new());
-                        transcript_tokens_for_dispatch.set(Vec::new());
-                        magic_for_dispatch.set(String::new());
-                        regex_for_dispatch.set(String::new());
-                        fuzzy_for_dispatch.set(String::new());
-                        starts_with_for_dispatch.set(String::new());
-                        semantic_query_for_dispatch.set(String::new());
-                        similar_for_dispatch.set(None);
-                        semantic_embedding_for_dispatch.set(None);
-                        regex_error_for_dispatch.set(false);
-                        let reset_ranges = initial_ranges();
-                        duration_range_for_dispatch.set(reset_ranges[0]);
-                        size_range_for_dispatch.set(reset_ranges[1]);
-                        times_range_for_dispatch.set(reset_ranges[2]);
-                        year_range_for_dispatch.set(reset_ranges[3]);
-                        resolution_range_for_dispatch.set(reset_ranges[4]);
-                        star_range_for_dispatch.set(reset_ranges[5]);
-                        // Ruling (c): also untoggle showOnlyFavorites,
-                        // showOnlyPlaylist, and the six range toggles
-                        // through the settings write path (one
-                        // sibling-preserving edit setting all eight
-                        // false). The in-memory clears above stand
-                        // regardless; a failed write is a status
-                        // note. (Angular's clearAllFilters resets
-                        // range bounds to {0, ∞} for every range;
-                        // per ruling (d) our reset uses the
-                        // pipe-field inits instead.)
-                        match save_settings_edit(
-                            &snapshot_for_dispatch,
-                            &state_for_dispatch.settings_file(),
-                            |s| {
-                                for key in [
-                                    "showOnlyFavorites",
-                                    "showOnlyPlaylist",
-                                    "durationFilter",
-                                    "sizeFilter",
-                                    "timesPlayedFilter",
-                                    "yearFilter",
-                                    "resolutionFilter",
-                                    "starFilter",
-                                ] {
-                                    crate::settings::set_tag_toggle_value(s, key, false);
-                                }
-                            },
-                        ) {
-                            Ok(merged) => {
-                                if *settings_for_dispatch.read() != merged {
-                                    settings_for_dispatch.set(merged);
-                                }
-                            }
-                            Err(error) => {
-                                status_for_dispatch.set(format!(
-                                    "clearAllFilters: settings toggles not saved (filters cleared in memory): {error}"
-                                ));
-                            }
-                        }
-                    }
+                    "clearAllFilters" => on_clear_filters.call(()),
                     // Flip the Full-view title gate through the same
                     // guarded settings write as the other App-side
                     // toggles: persist the inverse of the current
@@ -3454,7 +3494,7 @@ pub fn App() -> Element {
             }
             if !progress_now.is_empty() || importing_now {
                 div { class: "toolbar-row",
-                    p { class: "meta", "{progress_now}" }
+                    p { class: "meta", role: "status", "aria-live": "polite", "{progress_now}" }
                     if importing_now {
                         button {
                             class: "btn",
@@ -3466,7 +3506,7 @@ pub fn App() -> Element {
             }
             if let Some(progress) = transcription_progress_now.clone() {
                 div { class: "toolbar-row",
-                    p { class: "meta", "{crate::home::transcription_progress_text(&progress)}" }
+                    p { class: "meta", role: "status", "aria-live": "polite", "{crate::home::transcription_progress_text(&progress)}" }
                     button {
                         class: "btn",
                         onclick: move |_| on_transcribe_cancel.call(()),
@@ -3476,7 +3516,7 @@ pub fn App() -> Element {
             }
             if let Some(progress) = semantic_progress_now.clone() {
                 div { class: "toolbar-row",
-                    p { class: "meta", "{crate::home::semantic_progress_text(&progress)}" }
+                    p { class: "meta", role: "status", "aria-live": "polite", "{crate::home::semantic_progress_text(&progress)}" }
                     button {
                         class: "btn",
                         onclick: move |_| on_semantic_cancel.call(()),
@@ -3487,6 +3527,7 @@ pub fn App() -> Element {
             if let Some(err) = error_now.as_ref() {
                 div {
                     class: "error-box",
+                    role: "alert",
                     h2 { "{err.title}" }
                     p { "{err.content}" }
                     p { "{err.details}" }
@@ -3608,6 +3649,7 @@ pub fn App() -> Element {
                                 on_open: on_open_item,
                                 on_open_at,
                                 on_transcribe,
+                                on_clear_filters,
                                 transcript_version,
                                 transcript_index,
                                 transcript_tokens,
@@ -3647,7 +3689,7 @@ pub fn App() -> Element {
                                 folder_path,
                                 status_note,
                             }
-                            p { "status: {status_now}" }
+                            p { role: "status", "aria-live": "polite", {t_args("app.status", &[("status", &status_now)])} }
                         }
                     },
                     Screen::Wizard => rsx! {
