@@ -710,15 +710,23 @@ function Get-PlsLines {
     return @(Get-Content $PlsPath -Encoding UTF8)
 }
 # ---- panel helpers ----
+function Get-ToolbarPlaylistButton {
+    # Home now carries two exact プレイリスト buttons: the header screen
+    # nav and the toolbar popover toggle below it. The popover is opened by
+    # the bottommost match.
+    $matches = @(Find-ButtonsByNameExact (Get-Root) $BtnPlaylists)
+    if ($matches.Count -eq 0) { return $null }
+    return @($matches | Sort-Object { $_.Current.BoundingRectangle.Y } -Descending)[0]
+}
 function Open-Panel {
-    # Click the top-bar playlist button until a panel row (pin button) is
-    # visible; a lost click means the panel was still closed, so retrying
-    # the click is safe.
+    # Click the Home toolbar playlist button (the header screen button has
+    # the same name) until a panel row (pin button) is visible; a lost click
+    # means the panel was still closed, so retrying the click is safe.
     $details = @()
     for ($attempt = 1; $attempt -le 4; $attempt++) {
-        $btn = @(Find-ButtonsByNameExact (Get-Root) $BtnPlaylists)
-        if ($btn.Count -lt 1) { return @{ Ok = $false; Detail = 'FAILED no top-bar playlist button' } }
-        $how = Click-ElementCenter $btn[0]
+        $btn = Get-ToolbarPlaylistButton
+        if ($null -eq $btn) { return @{ Ok = $false; Detail = 'FAILED no toolbar playlist button' } }
+        $how = Click-ElementCenter $btn
         $opened = Poll-FileCond 8 { $null -ne (Get-PanelPinButton) }
         $details += "$how opened=$opened"
         if ($opened) { return @{ Ok = $true; Detail = "attempt=$attempt $($details -join '; ')" } }
@@ -734,8 +742,8 @@ function Close-Panel {
         (@(Find-ButtonsByNameExact (Get-Root) $BtnPlay).Count -eq 0)
     }
     if (-not $closed) {
-        $btn = @(Find-ButtonsByNameExact (Get-Root) $BtnPlaylists)
-        if ($btn.Count -ge 1) { $null = Click-ElementCenter $btn[0] }
+        $btn = Get-ToolbarPlaylistButton
+        if ($null -ne $btn) { $null = Click-ElementCenter $btn }
         $closed = Poll-FileCond 5 { @(Find-ButtonsByNameExact (Get-Root) $LblPin).Count -eq 0 }
     }
     return $closed
