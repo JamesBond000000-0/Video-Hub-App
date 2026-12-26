@@ -12,6 +12,26 @@ use super::{
     star_rating_for_click, submit_tag_input, validate_year_input, year_key_is_blocked,
 };
 
+/// Rename-submit rule (Enter key): a trimmed non-empty WIP that
+/// differs from the stored clean name submits, as the full new
+/// file name (`rename_new_file_name` owns the extension); empty /
+/// whitespace-only and unchanged WIPs refuse (no mutation, no
+/// attempt recorded). Characterized in `mod tests`.
+fn rename_submit_target(current: &str, stored: &str, old_file_name: &str) -> Option<String> {
+    let trimmed = current.trim();
+    (!trimmed.is_empty() && trimmed != stored).then(|| rename_new_file_name(trimmed, old_file_name))
+}
+
+/// Stars label: the favorite marker at `stars >= 5.5`, else the
+/// plain rating text. Characterized in `mod tests`.
+fn stars_text_for(stars: f64) -> String {
+    if stars >= 5.5 {
+        format!("\u{2665} ({})", t("home.meta.favorite"))
+    } else {
+        stars.to_string()
+    }
+}
+
 /// Reusable metadata editor for one hub item (Phase 3 Slice 11,
 /// Task 1: extracted from the slice-9 details pane; Task 2 adds
 /// the row `compact` variant). Renders, in pane order: rename
@@ -124,11 +144,7 @@ pub(super) fn MetaEditor(
         item.index,
         compact,
     );
-    let selected_stars_text = if item.stars >= 5.5 {
-        format!("\u{2665} ({})", t("home.meta.favorite"))
-    } else {
-        item.stars.to_string()
-    };
+    let selected_stars_text = stars_text_for(item.stars);
     // Index-keyed tag WIPs (Task 2): this item sees its own
     // in-progress input/note only; other items derive "" (the
     // `editor_display` stored-fallback with an empty stored text).
@@ -221,9 +237,8 @@ pub(super) fn MetaEditor(
                                 match e.key() {
                                     Key::Enter => {
                                         let current = editor_display(&rename_key_wip.read(), rename_index, &rename_key_stored);
-                                        let trimmed = current.trim().to_string();
-                                        if !trimmed.is_empty() && trimmed != rename_key_stored {
-                                            let new_file_name = rename_new_file_name(&trimmed, &rename_key_file);
+                                        if let Some(new_name) = rename_submit_target(&current, &rename_key_stored, &rename_key_file) {
+                                            let trimmed = current.trim().to_string();
                                             let next_attempt = *rename_key_attempts.read() + 1;
                                             rename_key_attempts.set(next_attempt);
                                             // Scope the coming failure note
@@ -239,7 +254,7 @@ pub(super) fn MetaEditor(
                                             rename_key_wip.set(Some((rename_index, trimmed)));
                                             rename_key_meta.call(MetaMutation::Rename {
                                                 index: rename_index,
-                                                new_file_name,
+                                                new_file_name: new_name,
                                             });
                                         }
                                     }
@@ -808,5 +823,72 @@ pub(super) fn ExtendedPropertiesEditor(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Characterization (Task 4): the pure rules the meta editor
+    // drives inline. The parent-module helpers they compose
+    // (`editor_display`, `rename_error_display_for`,
+    // `validate_year_input`, `rename_new_file_name`, stars rules)
+    // are pinned in home.rs; these pin the editor-local decisions
+    // in front of them.
+
+    #[test]
+    fn rename_submit_allows_changed_name_and_keeps_old_extension() {
+        // Changed name: submits the full file name with the old
+        // extension (case preserved by `rename_new_file_name`).
+        assert_eq!(
+            rename_submit_target("New Name", "old clean", "old.mp4"),
+            Some("New Name.mp4".to_string())
+        );
+        assert_eq!(
+            rename_submit_target("  New Name  ", "old clean", "old.MP4"),
+            Some("New Name.MP4".to_string())
+        );
+        // Extension-less / trailing-dot old names submit the bare name.
+        assert_eq!(
+            rename_submit_target("wip", "old clean", "noext"),
+            Some("wip".to_string())
+        );
+        assert_eq!(
+            rename_submit_target("wip", "old clean", "video."),
+            Some("wip".to_string())
+        );
+    }
+
+    #[test]
+    fn rename_submit_refuses_empty_whitespace_and_unchanged() {
+        // Empty / whitespace-only WIP: refused (no mutation, no
+        // attempt recorded).
+        assert_eq!(rename_submit_target("", "old clean", "old.mp4"), None);
+        assert_eq!(rename_submit_target("   ", "old clean", "old.mp4"), None);
+        assert_eq!(rename_submit_target("\t \n", "old clean", "old.mp4"), None);
+        // Unchanged WIP (stored clean name, incl. padded): refused.
+        assert_eq!(
+            rename_submit_target("old clean", "old clean", "old.mp4"),
+            None
+        );
+        assert_eq!(
+            rename_submit_target("  old clean  ", "old clean", "old.mp4"),
+            None
+        );
+    }
+
+    #[test]
+    fn stars_text_marks_favorite_at_5_5_and_shows_rating_below() {
+        // `>= 5.5` is the favorite marker; below it the plain
+        // rating (Rust f64 display, as the editor rendered it).
+        // `t()` defaults to ja before `init` (i18n.rs), so the
+        // marker text is the Japanese catalog string — same
+        // convention as the home.rs rename-error expectations.
+        assert_eq!(stars_text_for(5.5), "\u{2665} (お気に入り)");
+        assert_eq!(stars_text_for(6.0), "\u{2665} (お気に入り)");
+        assert_eq!(stars_text_for(5.4), "5.4");
+        assert_eq!(stars_text_for(0.5), "0.5");
+        assert_eq!(stars_text_for(0.0), "0");
     }
 }

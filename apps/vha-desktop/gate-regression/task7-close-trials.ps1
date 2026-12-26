@@ -33,7 +33,7 @@ $BtnHome     = JP @(0x30CF,0x30D6,0x3092,0x958B,0x304F)
 $BtnWizard   = JP @(0x65B0,0x898F,0x30CF,0x30D6)
 $BtnSettings = JP @(0x8A2D,0x5B9A)
 $BtnPlay     = JP @(0x518D,0x751F)
-$DlgSaveFail = JP @(0x30CF,0x30D6,0x3078,0x306E,0x5909,0x66F4,0x3092,0x4FDD,0x5B58,0x3067,0x304D,0x306A,0x304B,0x3063,0x305F)
+<$DlgSaveFail = JP @(0x30A8,0x30E9,0x30FC) # error dialog heading (verified 2026-12-26 screenshot; body text is not reliably UIA-named)
 $NeedleRender = '0-1 / 1'
 $NeedleCloseErr = 'Changes could not be saved'
 $NeedleUnsaved = 'visible but unsaved'
@@ -218,15 +218,33 @@ function Get-DialogWindows([int]$pid_) {
 }
 
 function Find-TileRect($root) {
-    $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-    foreach ($el in $all) {
-        try {
-            $ct = $el.Current.ControlType.ProgrammaticName
-            if ($ct -match 'Image') {
-                $r = $el.Current.BoundingRectangle
-                if ($r.Width -gt 100 -and $r.Height -gt 60) { return $r }
-            }
-        } catch {}
+    # Poll: the tile image element appears only after thumbnail load and
+    # its UIA type/size vary with the current grid rendering. Accept the
+    # largest clickable-looking element below the "rendering ..." text.
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $gridTop = 0
+        foreach ($el in $all) {
+            try {
+                $n = $el.Current.Name
+                if ($n -match '^rendering') { $gridTop = $el.Current.BoundingRectangle.Bottom; break }
+            } catch {}
+        }
+        $best = $null; $bestArea = 0
+        foreach ($el in $all) {
+            try {
+                $ct = $el.Current.ControlType.ProgrammaticName
+                if ($ct -match 'Image|Button|Group') {
+                    $r = $el.Current.BoundingRectangle
+                    if ($r.Width -gt 80 -and $r.Height -gt 40 -and $r.Top -ge ($gridTop - 5)) {
+                        $area = $r.Width * $r.Height
+                        if ($area -gt $bestArea) { $bestArea = $area; $best = $r }
+                    }
+                }
+            } catch {}
+        }
+        if ($best) { return $best }
+        Start-Sleep -Milliseconds 500
     }
     return $null
 }
@@ -362,6 +380,9 @@ for ($trial = $StartAt; $trial -lt $StartAt + $Trials; $trial++) {
     try {
         if (Test-Path $trialRoot) { Remove-Item $trialRoot -Recurse -Force }
         New-Item -ItemType Directory -Force -Path $portable, $hubDir | Out-Null
+        # Seed the UI language: a fresh portable dir defaults to English,
+        # which breaks this script's Japanese button-name needles.
+        [System.IO.File]::WriteAllText((Join-Path $portable 'settings.json'), '{"appState":{"language":"ja"}}', (New-Object System.Text.UTF8Encoding($false)))
         # Fresh trial hub copy; rewrite inputDirs to a nonexistent folder
         # (Play launch then fails harmlessly; aniota is never referenced).
         $hubJson = Get-Content $SpikeHub -Raw | ConvertFrom-Json

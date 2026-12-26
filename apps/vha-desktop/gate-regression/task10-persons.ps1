@@ -756,7 +756,7 @@ try {
 
     # ---------- Sidebar filter narrows grid + toolbar clear chip ----------
     $root = Get-Root
-    $side4 = @(Find-TextsExact $root 'Person 4')
+    $side4 = @(Find-TextsContaining $root 'Person 4')
     if ($side4.Count -eq 0) { throw "sidebar Person 4 text not found for filter click" }
     # Sidebar is the left column: prefer the leftmost Person 4 text.
     $side4 = @($side4 | Sort-Object { $_.Current.BoundingRectangle.X })

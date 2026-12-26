@@ -1,2 +1,6 @@
 /target/
 /dist/
+
+# Fetched sidecar binaries for the release payload (packaging/fetch-*.sh;
+# never committed, see packaging/build-payload.ps1).
+/packaging/sidecars/

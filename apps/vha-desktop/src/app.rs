@@ -24,15 +24,20 @@ use vha_core::semantic::{SemanticEngine, SemanticEntry};
 use vha_core::state::VhaState;
 
 use crate::close_state::{
-    CloseSnapshot, ScanSaveOutcome, flush_pending_scan_save, record_hub_mutation,
-    record_hub_opened, run_close_save, save_hub_object, save_settings_edit,
+    flush_pending_scan_save, record_hub_mutation, record_hub_opened, run_close_save,
+    save_hub_object, save_settings_edit, CloseSnapshot, ScanSaveOutcome,
 };
 use crate::i18n::{t, t_args};
 use crate::sink::EventReceiverSlot;
-use crate::smart_bins::{
-    FilterSnapshot, RangeEnabled, RangeSnapshot, SmartBinsFile, load_smart_bins,
-};
+use crate::smart_bins::{FilterSnapshot, RangeEnabled, RangeSnapshot};
 use crate::tags::{TagMutation, TagSort};
+
+mod handlers;
+mod open;
+mod startup;
+
+pub(crate) use handlers::{save_hub_mutation, HubSaveOutcome};
+use startup::load_initial_state;
 
 /// Global stylesheet, embedded so it loads in every build (no dx CLI needed).
 const APP_CSS: &str = include_str!("../assets/app.css");
@@ -145,10 +150,7 @@ fn importing_after_progress(stage: &str, current: bool) -> bool {
 /// Previous-screen memory update for entering Settings: record the
 /// screen being left, unless Settings is already current (clicking
 /// the header Settings button while on Settings keeps the memory).
-fn previous_after_entering_settings(
-    current: Screen,
-    previous: Option<Screen>,
-) -> Option<Screen> {
+fn previous_after_entering_settings(current: Screen, previous: Option<Screen>) -> Option<Screen> {
     if current == Screen::Settings {
         previous
     } else {
@@ -250,13 +252,11 @@ fn is_pure_modifier_key(key: &Key) -> bool {
 }
 
 /// Time-nanos seed for Random-sort reseeding: used for the initial
-/// `sort_shuffle_seed` and on every `shuffleGalleryNow` press (the
-/// toolbar select in home.rs uses its own equivalent).
+/// `sort_shuffle_seed` and on every `shuffleGalleryNow` press
+/// (shared with home.rs's toolbar select via
+/// [`crate::helpers::shuffle_seed_from_time`]).
 fn shuffle_seed_from_time() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
+    crate::helpers::shuffle_seed_from_time()
 }
 
 /// Env-gated root-dispatcher trace (fix wave, P2 investigation):
@@ -270,7 +270,9 @@ static KEY_TRACE_PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock
 
 fn trace_root_keydown(line: String) {
     let path = KEY_TRACE_PATH.get_or_init(|| {
-        std::env::var("VHA_KEY_TRACE").ok().filter(|value| !value.is_empty())
+        std::env::var("VHA_KEY_TRACE")
+            .ok()
+            .filter(|value| !value.is_empty())
     });
     if let Some(path) = path {
         use std::io::Write;
@@ -284,866 +286,175 @@ fn trace_root_keydown(line: String) {
     }
 }
 
-/// Route one core emission into the shell Signals. Called only from the
-/// `use_future` recv loop in the App (Dioxus runtime), which logs and
-/// drops channels that [`CoreEvent::from_channel`] does not know.
+/// Thin wrapper kept for the App-body call shape: builds the
+/// per-domain contexts from the flat Signal list and forwards to
+/// `handlers::handle_event` (Task 24 dispatch split). Everything
+/// here is field-for-field the same Signals the recv loop passes; no
+/// Signal is created, shared or reordered.
 #[allow(clippy::too_many_arguments)]
 fn handle_event(
     event: CoreEvent,
     args: Vec<Value>,
-    mut error_dialog: Signal<Option<ErrorDialog>>,
-    mut progress_text: Signal<String>,
-    mut hub_object: Signal<Option<Value>>,
-    mut hub_path: Signal<String>,
-    mut status_note: Signal<String>,
-    mut settings: Signal<Value>,
-    mut importing: Signal<bool>,
-    mut screen: Signal<Screen>,
-    mut media_epoch: Signal<u64>,
+    error_dialog: Signal<Option<ErrorDialog>>,
+    progress_text: Signal<String>,
+    hub_object: Signal<Option<Value>>,
+    hub_path: Signal<String>,
+    status_note: Signal<String>,
+    settings: Signal<Value>,
+    importing: Signal<bool>,
+    screen: Signal<Screen>,
+    media_epoch: Signal<u64>,
     state: &Arc<VhaState>,
     snapshot: &Arc<Mutex<CloseSnapshot>>,
     sink: &Arc<dyn vha_core::EventSink>,
     assets: &Arc<dyn vha_core::AssetAccess>,
-    mut face_index: Signal<Value>,
-    mut face_model_status: Signal<Value>,
-    mut face_person_filter: Signal<String>,
-    mut tag_union: Signal<Vec<String>>,
-    mut tag_intersection: Signal<Vec<String>>,
-    mut tag_exclusion: Signal<Vec<String>>,
-    mut batch_mode: Signal<bool>,
-    mut tag_selection: Signal<std::collections::HashSet<usize>>,
-    mut face_faces: Signal<Value>,
-    mut face_faces_person: Signal<String>,
-    mut face_download: Signal<Value>,
-    mut face_batch_result: Signal<Value>,
-    mut face_index_version: Signal<u64>,
-    mut transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
-    mut semantic_progress: Signal<Option<crate::home::SemanticProgress>>,
-    mut semantic_index: Signal<Arc<std::collections::HashMap<String, SemanticEntry>>>,
-    mut semantic_query: Signal<String>,
-    mut similar_target: Signal<Option<String>>,
-    mut semantic_embedding: Signal<Option<(String, Arc<Vec<f32>>)>>,
-    mut semantic_download: Signal<Value>,
-    mut transcript_version: Signal<u64>,
-    mut transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
-    mut transcript_tokens: Signal<Vec<String>>,
-    mut extended_properties: Signal<crate::extended_properties::ExtendedPropertiesFile>,
-    mut extended_property_tokens: Signal<Vec<String>>,
-    mut extended_properties_load_failed: Signal<bool>,
-    mut asr_download: Signal<Value>,
-    mut photo_viewer_open: Signal<Option<usize>>,
-    mut folder_union: Signal<Vec<String>>,
-    mut folder_intersection: Signal<Vec<String>>,
-    mut folder_exclusion: Signal<Vec<String>>,
-    mut file_union: Signal<Vec<String>>,
-    mut file_intersection: Signal<Vec<String>>,
-    mut file_exclusion: Signal<Vec<String>>,
-    mut notes_tokens: Signal<Vec<String>>,
-    mut duration_range: Signal<crate::query::RangeState>,
-    mut size_range: Signal<crate::query::RangeState>,
-    mut times_played_range: Signal<crate::query::RangeState>,
-    mut year_range: Signal<crate::query::RangeState>,
-    mut resolution_range: Signal<crate::query::RangeState>,
-    mut star_range: Signal<crate::query::RangeState>,
-    mut connected_sources: Signal<std::collections::HashSet<i64>>,
-    mut folder_path: Signal<String>,
-    mut screenshots_deleted: Signal<Option<u64>>,
+    face_index: Signal<Value>,
+    face_model_status: Signal<Value>,
+    face_person_filter: Signal<String>,
+    tag_union: Signal<Vec<String>>,
+    tag_intersection: Signal<Vec<String>>,
+    tag_exclusion: Signal<Vec<String>>,
+    batch_mode: Signal<bool>,
+    tag_selection: Signal<std::collections::HashSet<usize>>,
+    face_faces: Signal<Value>,
+    face_faces_person: Signal<String>,
+    face_download: Signal<Value>,
+    face_batch_result: Signal<Value>,
+    face_index_version: Signal<u64>,
+    transcription_progress: Signal<Option<crate::home::TranscriptionProgress>>,
+    semantic_progress: Signal<Option<crate::home::SemanticProgress>>,
+    semantic_index: Signal<Arc<std::collections::HashMap<String, SemanticEntry>>>,
+    semantic_query: Signal<String>,
+    similar_target: Signal<Option<String>>,
+    semantic_embedding: Signal<Option<(String, Arc<Vec<f32>>)>>,
+    semantic_download: Signal<Value>,
+    transcript_version: Signal<u64>,
+    transcript_index: Signal<Arc<std::collections::HashMap<String, String>>>,
+    transcript_tokens: Signal<Vec<String>>,
+    extended_properties: Signal<crate::extended_properties::ExtendedPropertiesFile>,
+    extended_property_tokens: Signal<Vec<String>>,
+    extended_properties_load_failed: Signal<bool>,
+    asr_download: Signal<Value>,
+    photo_viewer_open: Signal<Option<usize>>,
+    folder_union: Signal<Vec<String>>,
+    folder_intersection: Signal<Vec<String>>,
+    folder_exclusion: Signal<Vec<String>>,
+    file_union: Signal<Vec<String>>,
+    file_intersection: Signal<Vec<String>>,
+    file_exclusion: Signal<Vec<String>>,
+    notes_tokens: Signal<Vec<String>>,
+    duration_range: Signal<crate::query::RangeState>,
+    size_range: Signal<crate::query::RangeState>,
+    times_played_range: Signal<crate::query::RangeState>,
+    year_range: Signal<crate::query::RangeState>,
+    resolution_range: Signal<crate::query::RangeState>,
+    star_range: Signal<crate::query::RangeState>,
+    connected_sources: Signal<std::collections::HashSet<i64>>,
+    folder_path: Signal<String>,
+    screenshots_deleted: Signal<Option<u64>>,
 ) {
-    match event {
-        // args: [title, content, details] exactly as core emits them.
-        CoreEvent::ShowMsgDialog => {
-            error_dialog.set(Some(ErrorDialog {
-                title: arg_text(&args, 0),
-                content: arg_text(&args, 1),
-                details: arg_text(&args, 2),
-            }));
-        }
-        // args: [current, total, stage, ...]
-        CoreEvent::ImportProgressUpdate => {
-            let current = arg_text(&args, 0);
-            let total = arg_text(&args, 1);
-            let stage = arg_text(&args, 2);
-            progress_text.set(if stage.is_empty() {
-                format!("import progress: {current}/{total}")
-            } else {
-                format!("{stage} {current}/{total}")
-            });
-            // Importing lifecycle is driven by progress stages:
-            // non-done stage -> extraction running (importing=true,
-            // header cancel visible, wizard Create disabled);
-            // "done" -> finished. This replaces the old
-            // final-object-returning reset, which fired at scan
-            // START (core emits it synchronously inside
-            // start_import) and made cancel unreachable during the
-            // long extraction. Note core also emits a [1,1,"done"]
-            // at import start (finish_import in start_import);
-            // the following non-done stage sets importing=true
-            // again immediately, so the only window is the brief
-            // span before the scan's first progress event (same
-            // semantics as Angular's importStage).
-            let importing_now = *importing.read();
-            importing.set(importing_after_progress(&stage, importing_now));
-            // Scan finished ("done" 1/1): thumbnail/filmstrip files
-            // now exist, but <img> requests issued when the elements
-            // were first appended (before extraction) already
-            // failed. Bumping the media epoch remounts the grid
-            // media elements so they re-request successfully.
-            if stage == "done" {
-                let mut epoch = media_epoch.write();
-                *epoch += 1;
-            }
-        }
-        // args: [finalObject, pathToFile, outputFolderPath]. Task 4
-        // stores the hub file path too (details full path +
-        // save-on-open persistence). A successful import lands here
-        // too: navigate Home (the grid updates from the hub Signal
-        // via Task 4 wiring) — but `importing` is deliberately NOT
-        // reset here: core emits this synchronously inside
-        // start_import, before the scan/extraction starts. The
-        // importing state is driven by import-progress-update
-        // stages (done -> false) plus the Err / please-fix-hub-name
-        // / cancel resets, so cancel stays reachable (App-level
-        // header button) for the whole extraction.
-        CoreEvent::FinalObjectReturning => {
-            let path = arg_text(&args, 1);
-            let hub_value = args.into_iter().next();
-            let hub_name = hub_value
-                .as_ref()
-                .and_then(|hub| hub.get("hubName"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            record_hub_opened(snapshot, hub_value.clone(), &path);
-            // Query-pipeline hub-scoped state (Task 2): range bounds
-            // reset to the Angular pipe-field inits (ruling (d):
-            // NOT data-derived) and the connected source set for
-            // hide-offline computed from the hub value before it
-            // moves into the Signal. A missing hub value yields the
-            // empty set.
-            let new_ranges = initial_ranges();
-            let new_connected = match hub_value.as_ref() {
-                Some(hub) => connected_source_set(hub),
-                None => std::collections::HashSet::new(),
-            };
-            // Transcript search index for the incoming hub, built off
-            // the UI thread (reading every sidecar can be slow on a big
-            // hub) from owned copies taken before the hub value moves
-            // into its Signal. `None` means no hub object at all.
-            let transcript_index_build = hub_value
-                .as_ref()
-                .map(|hub| (path.clone(), hub.clone()));
-            // Same owned snapshot for the semantic embedding index.
-            let semantic_index_build = hub_value
-                .as_ref()
-                .map(|hub| (path.clone(), hub.clone()));
-            // Same owned snapshot for the extended-properties sidecar
-            // (loaded below, after the hub value moves into its Signal).
-            let extended_properties_load = hub_value
-                .as_ref()
-                .map(|hub| (path.clone(), hub.clone()));
-            hub_object.set(hub_value);
-            if !path.is_empty() {
-                hub_path.set(path.clone());
-                status_note.set(format!("hub opened: {path}"));
-                // appState hub-pointer upkeep (save-on-change):
-                // record currentVhaFile/hubName in settings.json the
-                // moment a hub opens/creates, exactly like Angular
-                // (home.component.ts:779-783). Core's close-save
-                // falls back to currentVhaFile when its in-memory
-                // current hub is unset. Idempotent: the guarded
-                // helper skips the write when nothing changed, and
-                // a blocked/failed save only notes the status —
-                // opening the hub itself already succeeded. This is
-                // local routing only; core never emits a
-                // settings-returning for this write, so no loop.
-                match save_settings_edit(snapshot, &state.settings_file(), |s| {
-                    crate::settings::merge_hub_pointer(s, &path, &hub_name)
-                }) {
-                    Ok(merged) => {
-                        if *settings.read() != merged {
-                            settings.set(merged);
-                        }
-                    }
-                    Err(error) => {
-                        status_note.set(format!(
-                            "hub opened: {path} (settings hub pointer not saved: {error})"
-                        ));
-                    }
-                }
-            }
-            // Face state is hub-scoped: clear every face Signal (and
-            // the App-owned person filter) so a stale payload from
-            // the previous hub can never resurrect its persons, then
-            // request the new hub's index + model status through the
-            // sink (loopback; dispatched to the core handlers by the
-            // face-get-* arms below, mirroring Tauri's ipc.rs
-            // channel mapping). The replies arrive afterwards on
-            // face-index-returning / face-model-status-returning and
-            // repopulate the Signals.
-            face_index.set(Value::Null);
-            face_model_status.set(Value::Null);
-            face_faces.set(Value::Null);
-            face_faces_person.set(String::new());
-            face_download.set(Value::Null);
-            face_batch_result.set(Value::Null);
-            face_person_filter.set(String::new());
-            // Tag filter/batch state is hub-scoped too: clear the
-            // three filter sets, batch mode, and the batch selection
-            // alongside the person filter (recorded deviation:
-            // Angular keeps tag filters across hub open; the Dioxus
-            // shell clears them like the person filter).
-            tag_union.set(Vec::new());
-            tag_intersection.set(Vec::new());
-            tag_exclusion.set(Vec::new());
-            batch_mode.set(false);
-            tag_selection.set(std::collections::HashSet::new());
-            // Query token sets are hub-scoped too (cleared like the
-            // tag sets); the six range bounds re-initialize to the
-            // pipe-field inits (computed above) and the
-            // connected-source set refreshes for hide-offline. The
-            // search-variant strings (magic/regex/fuzzy/startsWith)
-            // deliberately survive a hub switch, like the main
-            // search query.
-            folder_union.set(Vec::new());
-            folder_intersection.set(Vec::new());
-            folder_exclusion.set(Vec::new());
-            file_union.set(Vec::new());
-            file_intersection.set(Vec::new());
-            file_exclusion.set(Vec::new());
-            notes_tokens.set(Vec::new());
-            // Transcript state is hub-scoped too: the filter tokens clear
-            // and the search index rebuilds from the new hub's sidecars on
-            // a background thread. A failed index load leaves an empty
-            // index and says so in the status note (replacing the "hub
-            // opened" line on purpose); a build whose hub was replaced
-            // meanwhile is dropped by the path check.
-            transcript_tokens.set(Vec::new());
-            match transcript_index_build {
-                Some((index_path, index_hub)) => {
-                    transcript_index.set(Arc::new(std::collections::HashMap::new()));
-                    let path_for_task = index_path.clone();
-                    let (tx, rx) = tokio::sync::oneshot::channel();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(crate::home::transcript_index_for(
-                            &index_path,
-                            &index_hub,
-                        ));
-                    });
-                    let mut index_signal = transcript_index;
-                    let mut status_signal = status_note;
-                    let hub_path_signal = hub_path;
-                    spawn(async move {
-                        let Ok(result) = rx.await else { return };
-                        if *hub_path_signal.read() != path_for_task {
-                            return;
-                        }
-                        match result {
-                            Ok(index) => index_signal.set(Arc::new(index)),
-                            Err(error) => status_signal.set(t_args(
-                                "app.transcriptIndexLoadFailed",
-                                &[("error", &error)],
-                            )),
-                        }
-                    });
-                }
-                None => transcript_index.set(Arc::new(std::collections::HashMap::new())),
-            }
-            // Semantic embedding index for the incoming hub, built off
-            // the UI thread exactly like the transcript index above
-            // (reading every sidecar can be slow on a big hub). A build
-            // whose hub was replaced meanwhile is dropped by the path
-            // check; a failed build leaves an empty index and says so.
-            match semantic_index_build {
-                Some((index_path, index_hub)) => {
-                    semantic_index.set(Arc::new(std::collections::HashMap::new()));
-                    let path_for_task = index_path.clone();
-                    let (tx, rx) = tokio::sync::oneshot::channel();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(crate::home::semantic_index_for(
-                            &index_path,
-                            &index_hub,
-                        ));
-                    });
-                    let mut index_signal = semantic_index;
-                    let mut status_signal = status_note;
-                    let hub_path_signal = hub_path;
-                    spawn(async move {
-                        let Ok(result) = rx.await else { return };
-                        if *hub_path_signal.read() != path_for_task {
-                            return;
-                        }
-                        match result {
-                            Ok(index) => index_signal.set(Arc::new(index)),
-                            Err(error) => status_signal.set(t_args(
-                                "app.semanticIndexLoadFailed",
-                                &[("error", &error)],
-                            )),
-                        }
-                    });
-                }
-                None => semantic_index.set(Arc::new(std::collections::HashMap::new())),
-            }
-            // Extended properties are hub-scoped like the transcript
-            // index: the filter tokens clear and the sidecar reloads from
-            // the incoming hub's asset folder. A corrupt sidecar leaves an
-            // empty in-memory file, sets the load-failed flag that blocks
-            // every save (never overwrite the user's data) and says so in
-            // the status note.
-            extended_property_tokens.set(Vec::new());
-            let extended_load = extended_properties_load
-                .as_ref()
-                .and_then(|(load_path, load_hub)| {
-                    crate::home::hub_asset_folder(load_path, load_hub)
-                        .map(|asset_folder| crate::extended_properties::load(&asset_folder))
-                });
-            match extended_load {
-                Some(Ok(file)) => {
-                    extended_properties.set(file);
-                    extended_properties_load_failed.set(false);
-                }
-                Some(Err(error)) => {
-                    extended_properties
-                        .set(crate::extended_properties::ExtendedPropertiesFile::default());
-                    extended_properties_load_failed.set(true);
-                    status_note.set(t_args(
-                        "app.extendedPropsLoadFailed",
-                        &[("error", &error.to_string())],
-                    ));
-                }
-                None => {
-                    extended_properties
-                        .set(crate::extended_properties::ExtendedPropertiesFile::default());
-                    extended_properties_load_failed.set(false);
-                }
-            }
-            duration_range.set(new_ranges[0]);
-            size_range.set(new_ranges[1]);
-            times_played_range.set(new_ranges[2]);
-            year_range.set(new_ranges[3]);
-            resolution_range.set(new_ranges[4]);
-            star_range.set(new_ranges[5]);
-            connected_sources.set(new_connected);
-            // Photo viewer state is hub-scoped too: a position from
-            // the previous hub must never resolve against the new
-            // hub's photos (Task 2 render validation is the second
-            // belt; this clear is the first).
-            photo_viewer_open.set(None);
-            // A running transcription belongs to the previous hub:
-            // the worker stops on the generation change, and its
-            // progress row must not survive the switch.
-            transcription_progress.set(None);
-            // Same for a semantic index run, and the query state
-            // (text, similar target, cached embedding) is hub-scoped.
-            semantic_progress.set(None);
-            semantic_query.set(String::new());
-            similar_target.set(None);
-            semantic_embedding.set(None);
-            // Folder navigation path is hub-scoped too (Slice 8):
-            // a stale prefix from the previous hub would filter the
-            // new grid to an empty folder view. Cleared here on
-            // every hub open/create; also cleared when showFolders
-            // toggles off (home.rs toolbar handler).
-            folder_path.set(String::new());
-            // The thumbnail-cleanup count is hub-scoped too: it
-            // reports deletions of the previous hub's generated
-            // media, so a newly opened hub starts without a stale
-            // number (the notice's screen lifetime is handled by the
-            // App effect that clears it when Statistics is left).
-            screenshots_deleted.set(None);
-            // Bump the payload version so any mounted Persons view
-            // resets its two-click arms against the cleared index.
-            let mut version = face_index_version.write();
-            *version += 1;
-            sink.emit("face-get-index", vec![]);
-            sink.emit("face-get-model-status", vec![]);
-            screen.set(Screen::Home);
-        }
-        // Core emits this (no args) when the wizard hub name already
-        // exists; its own show-msg-dialog accompanies it. Angular
-        // resets importStage='done' (home.component.ts:508-512),
-        // re-enabling Create — mirror that here.
-        CoreEvent::PleaseFixHubName => {
-            importing.set(false);
-            status_note.set("hub already exists: please choose a different name".to_string());
-        }
-        // Core emits this (no args) when a hub open failed and it
-        // already showed the error dialog (open_hub_with_feedback_path
-        // sends show-msg-dialog right before this). The shell only
-        // follows the wizard fallback so the user can create or pick
-        // another hub; an extra dialog here would stack a second one
-        // on top of core's.
-        CoreEvent::PleaseOpenWizard => {
-            screen.set(Screen::Wizard);
-        }
-        // Fires once per connected source right after
-        // `final-object-returning` on hub open. No UI action this
-        // task beyond a status note; never an error.
-        CoreEvent::DirectoryNowConnected => {
-            status_note.set(format!(
-                "directory connected: {}",
-                arg_text(&args, 1)
-            ));
-        }
-        // args: [element]. Core's scan pipeline emits one per newly
-        // discovered video (media.rs run_scan_pipeline); the .vha2
-        // on disk is only written later (on save), so the shell
-        // accumulates elements into the in-memory hub object — the
-        // grid then grows to the imported count during the scan.
-        CoreEvent::NewVideoMeta => {
-            if let Some(element) = args.into_iter().next() {
-                let mut token = None;
-                {
-                    let mut hub_guard = hub_object.write();
-                    if let Some(hub) = hub_guard.as_mut() {
-                        if append_media_element(hub, element) {
-                            // Mirror the accumulation into the close
-                            // snapshot (debounced save scheduled ~2s
-                            // after the last accumulation; close/flush
-                            // remain authoritative) so Task 7's
-                            // close-save sees every scanned element.
-                            token = Some(record_hub_mutation(snapshot, hub));
-                        }
-                    }
-                }
-                if let Some(token) = token {
-                    let snapshot_for_save = snapshot.clone();
-                    let mut status_note_for_save = status_note;
-                    spawn(async move {
-                        tokio::time::sleep(HUB_SAVE_DEBOUNCE).await;
-                        match flush_pending_scan_save(&snapshot_for_save, token) {
-                            ScanSaveOutcome::Failed(e) => {
-                                status_note_for_save
-                                    .set(format!("scan results not saved yet: {e}"))
-                            }
-                            _ => {}
-                        }
-                    });
-                }
-            }
-        }
-        // Emitted by core open handlers when the media file (or the
-        // preferred player) cannot be started.
-        CoreEvent::FileNotFound => {
-            error_dialog.set(Some(ErrorDialog {
-                title: t("common.error"),
-                content: t("app.fileNotFound"),
-                details: "The media file could not be found or opened.".to_string(),
-            }));
-        }
-        // args: [settingsObject, locale]; the settings object replaces
-        // the startup-loaded settings Signal (and its snapshot mirror).
-        // Nothing in core emits this for the shell's own local saves,
-        // so there is no save loop.
-        CoreEvent::SettingsReturning => {
-            if let Some(value) = args.into_iter().next() {
-                if let Ok(mut snap) = snapshot.lock() {
-                    snap.settings = value.clone();
-                }
-                settings.set(value);
-            }
-        }
-        // args: [payload]; the last slim face-index payload wins.
-        // The detected-faces viewer cache (face_faces) is
-        // deliberately NOT cleared here (spec amendment): indices
-        // refresh it via face-person-faces-returning, which core
-        // emits after the index (e.g. face-set-face-excluded).
-        CoreEvent::FaceIndexReturning => {
-            face_index.set(args.into_iter().next().unwrap_or(Value::Null));
-            // Payload-version bump (Persons two-click arm resets key
-            // off this; see persons.rs PersonsView).
-            let mut version = face_index_version.write();
-            *version += 1;
-        }
-        // args: [summary]; one batch mode finished (learn / assign /
-        // cleanup). The Persons view shows the counts and clears its
-        // pending state.
-        CoreEvent::FaceBatchResult => {
-            face_batch_result.set(args.into_iter().next().unwrap_or(Value::Null));
-        }
-        // args: [status]
-        CoreEvent::FaceModelStatusReturning => {
-            face_model_status.set(args.into_iter().next().unwrap_or(Value::Null));
-        }
-        // args: [personId, faces[]]
-        CoreEvent::FacePersonFacesReturning => {
-            let person_id = arg_text(&args, 0);
-            let faces = args.into_iter().nth(1).unwrap_or(Value::Null);
-            face_faces_person.set(person_id);
-            face_faces.set(faces);
-        }
-        // args: [progress]
-        CoreEvent::FaceDownloadProgress => {
-            let payload = args.into_iter().next().unwrap_or(Value::Null);
-            // Face packs, the speech model and the semantic embedding
-            // model share this channel; each non-face pack feeds its own
-            // settings section.
-            if crate::settings::is_asr_download(&payload) {
-                asr_download.set(payload);
-            } else if crate::settings::is_semantic_download(&payload) {
-                semantic_download.set(payload);
-            } else {
-                face_download.set(payload);
-            }
-        }
-        // args: [done, total, fileName]; the item at `done` is starting.
-        CoreEvent::TranscriptionProgress => {
-            let progress = transcription_progress.read().clone();
-            transcription_progress.set(crate::home::transcription_event_applied(
-                &progress,
-                &crate::home::TranscriptionEvent::Started {
-                    done: arg_u64(&args, 0),
-                    total: arg_u64(&args, 1),
-                    file_name: arg_text(&args, 2),
-                },
-            ));
-        }
-        // args: [hash]; one queued video finished and its sidecar is
-        // saved. Bumping the version reloads the details-pane viewer,
-        // and the hash's search-index entry refreshes so the transcript
-        // filter and Magic search see the new text without a reopen.
-        CoreEvent::TranscriptionDone => {
-            {
-                let mut version = transcript_version.write();
-                *version += 1;
-            }
-            let hash = arg_text(&args, 0);
-            if !hash.is_empty() {
-                let hub_now = hub_object.read().clone();
-                if let Some(hub) = hub_now {
-                    let hub_path_now = hub_path.read().clone();
-                    let mut index = transcript_index.write();
-                    crate::home::refresh_transcript_index(
-                        Arc::make_mut(&mut index),
-                        &hub_path_now,
-                        &hub,
-                        &hash,
-                    );
-                }
-            }
-            let progress = transcription_progress.read().clone();
-            let next = crate::home::transcription_event_applied(
-                &progress,
-                &crate::home::TranscriptionEvent::ItemDone,
-            );
-            if next.is_none() && progress.is_some() {
-                status_note.set(t("app.transcriptionDone"));
-            }
-            transcription_progress.set(next);
-        }
-        // args: [hash, message]; the queue continues with the next
-        // video, so only the row/status are updated. An empty hash is a
-        // run-level abort (cancel or hub switch): no video owns it, so
-        // the progress row is cleared instead of stepped.
-        CoreEvent::TranscriptionError => {
-            let hash = arg_text(&args, 0);
-            let message = arg_text(&args, 1);
-            if hash.is_empty() {
-                status_note.set(message);
-            } else {
-                status_note.set(t_args(
-                    "app.transcriptionFailed",
-                    &[("hash", &hash), ("message", &message)],
-                ));
-            }
-            let progress = transcription_progress.read().clone();
-            transcription_progress.set(crate::home::transcription_event_applied(
-                &progress,
-                &crate::home::TranscriptionEvent::Error { hash },
-            ));
-        }
-        // args: [done, total, fileName]; the item at `done` is starting.
-        CoreEvent::SemanticProgress => {
-            let progress = semantic_progress.read().clone();
-            semantic_progress.set(crate::home::semantic_event_applied(
-                &progress,
-                &crate::home::SemanticEvent::Started {
-                    done: arg_u64(&args, 0),
-                    total: arg_u64(&args, 1),
-                    file_name: arg_text(&args, 2),
-                },
-            ));
-        }
-        // args: [hash]; one thumbnail's embedding was saved.
-        CoreEvent::SemanticDone => {
-            let hash = arg_text(&args, 0);
-            if !hash.is_empty() {
-                let hub_now = hub_object.read().clone();
-                if let Some(hub) = hub_now {
-                    let hub_path_now = hub_path.read().clone();
-                    let mut index = semantic_index.write();
-                    crate::home::refresh_semantic_index(
-                        Arc::make_mut(&mut index),
-                        &hub_path_now,
-                        &hub,
-                        &hash,
-                    );
-                }
-            }
-            let progress = semantic_progress.read().clone();
-            let next = crate::home::semantic_event_applied(
-                &progress,
-                &crate::home::SemanticEvent::ItemDone,
-            );
-            if next.is_none() && progress.is_some() {
-                status_note.set(t("app.semanticDone"));
-            }
-            semantic_progress.set(next);
-        }
-        // args: [hash, message]; the queue continues with the next
-        // item, so only the row/status are updated. An empty hash is a
-        // run-level abort (cancel or hub switch): no item owns it, so
-        // the progress row is cleared instead of stepped.
-        CoreEvent::SemanticError => {
-            let hash = arg_text(&args, 0);
-            let message = arg_text(&args, 1);
-            if hash.is_empty() {
-                status_note.set(message);
-            } else {
-                status_note.set(t_args(
-                    "app.semanticFailed",
-                    &[("hash", &hash), ("message", &message)],
-                ));
-            }
-            let progress = semantic_progress.read().clone();
-            semantic_progress.set(crate::home::semantic_event_applied(
-                &progress,
-                &crate::home::SemanticEvent::Error { hash },
-            ));
-        }
-        // Core notifies a completed scan (face_infer worker) with no
-        // args; re-request the index through the sink like Angular's
-        // FaceService handler.
-        CoreEvent::FaceIndexUpdated => {
-            sink.emit("face-get-index", vec![]);
-        }
-        // Sink loopback dispatch for face requests: the desktop has
-        // no IPC dispatcher distinct from this recv loop (unlike
-        // Tauri's ipc_send), so UI-side requests emitted through the
-        // sink land here and are forwarded to the core handlers
-        // with the same (state, sink) shape — verified in
-        // handlers.rs: face_get_index(state, sink) and
-        // face_model_status(state, sink) take no args. Their replies
-        // re-enter above as *-returning channels. Errors here only
-        // mean no reply is queued; the cleared/previous Signals
-        // stand.
-        CoreEvent::FaceGetIndex => {
-            let _ = vha_core::handlers::face_get_index(state, sink);
-        }
-        CoreEvent::FaceGetModelStatus => {
-            let _ = vha_core::handlers::face_model_status(state, sink);
-        }
-        // Warm open (Phase 4 Task 3): core `handle_external_hub_path`
-        // emits this channel (args: [path]) when the frontend is
-        // ready — the single-instance pipe thread calls it directly
-        // (see `single_instance.rs`). The channel was designed for
-        // the Angular listener (`loadThisVhaFile`, a save-and-load
-        // flow) and this bridge previously dropped it as unhandled,
-        // so simply routing the pipe here opened nothing. The open
-        // therefore happens directly in this bridge context: flush
-        // the previous (possibly dirty) hub first, exactly like the
-        // header open button, then core `open_hub_with_feedback`
-        // (its error dialog arrives back through this loop; the
-        // shell only records the status note). The not-ready branch
-        // never reaches here: core stashes the path and the
-        // cold-open future pulls it at startup.
-        CoreEvent::OpenHubFileFromOs => {
-            let path = arg_text(&args, 0);
-            if !path.is_empty() {
-                if let Err(error) = crate::close_state::flush_previous_hub_before_open(
-                    snapshot, state, sink,
-                ) {
-                    status_note.set(format!(
-                        "hub open aborted: previous hub could not be saved: {error}"
-                    ));
-                } else if let Err(error) = vha_core::handlers::open_hub_with_feedback(
-                    state,
-                    sink,
-                    &**assets,
-                    vec![Value::String(path)],
-                ) {
-                    status_note.set(format!("hub open failed: {error}"));
-                }
-            }
-        }
-        // Core `rename_media_file` reply (handlers.rs): args
-        // [index, success, renameTo, oldFileName, errMsg?] where
-        // errMsg is null on success. The handler is called
-        // handler-direct from the metadata callback below; its emit
-        // travels the loopback ChannelSink back into this recv loop,
-        // which is the only path that updates the hub element. On
-        // success the element's fileName/cleanName update (only when
-        // the stored fileName still equals oldFileName, Angular
-        // `replaceFileNameInFinalArray`) and the hub saves once; on
-        // failure the element is untouched and the error note carries
-        // the core errMsg (a RIGHTCLICK.* localization key).
-        CoreEvent::RenameFileResponse => {
-            let image_index = match args.get(0) {
-                Some(Value::Number(number)) => {
-                    number.as_u64().map(|value| value as usize)
-                }
-                Some(Value::String(text)) => text.trim().parse::<usize>().ok(),
-                _ => None,
-            };
-            let success = args.get(1).and_then(Value::as_bool).unwrap_or(false);
-            let rename_to = arg_text(&args, 2);
-            let old_file_name = arg_text(&args, 3);
-            let err_msg = args
-                .get(4)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if success {
-                if let Some(image_index) = image_index {
-                    let mut updated = hub_object.read().clone();
-                    let applied = updated.as_mut().is_some_and(|hub| {
-                        crate::home::apply_rename_success(
-                            hub,
-                            image_index,
-                            &rename_to,
-                            &old_file_name,
-                        )
-                    });
-                    if applied {
-                        let updated = updated.expect("applied implies a hub value");
-                        hub_object.set(Some(updated.clone()));
-                        if hub_path.read().is_empty() {
-                            record_hub_mutation(snapshot, &updated);
-                            status_note.set(
-                                "rename: no hub path recorded; change not saved"
-                                    .to_string(),
-                            );
-                        } else if let Err(error) = save_hub_object(snapshot, &updated)
-                        {
-                            error_dialog.set(Some(ErrorDialog {
-                                title: t("common.error"),
-                                content: t("app.saveHubFailed"),
-                                details: error.clone(),
-                            }));
-                            status_note.set(format!(
-                                "rename: save failed (change visible but unsaved): {error}"
-                            ));
-                        } else {
-                            status_note.set(format!(
-                                "renamed: {old_file_name} -> {rename_to}"
-                            ));
-                        }
-                    }
-                }
-            } else if err_msg.is_empty() {
-                status_note.set(format!("rename failed: {old_file_name}"));
-            } else {
-                status_note.set(format!("rename failed: {err_msg}"));
-            }
-        }
-        // Core `delete_media_file` success (handlers.rs emits the
-        // element): flag it `deleted: true` in place (never splice -
-        // every index-based state stays valid; `map_images` filters
-        // it), drop it from the batch selection, and save the hub so
-        // the removal survives a restart (`hub::save` drops deleted
-        // elements from disk).
-        CoreEvent::FileDeleted => {
-            if let Some(item) = args.into_iter().next() {
-                let file_name = item
-                    .get("fileName")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
-                let mut updated = hub_object.read().clone();
-                let marked = updated.as_mut().and_then(|hub| {
-                    let images = hub.get("images")?.as_array()?;
-                    let index = find_media_index(images, &item)?;
-                    crate::home::mark_deleted(hub, index).then_some(index)
-                });
-                if let Some(index) = marked {
-                    tag_selection.write().remove(&index);
-                    let updated = updated.expect("marked implies a hub value");
-                    hub_object.set(Some(updated.clone()));
-                    if hub_path.read().is_empty() {
-                        record_hub_mutation(snapshot, &updated);
-                        status_note
-                            .set("delete: no hub path recorded; change not saved".to_string());
-                    } else {
-                        // Core emits one file-deleted per file, so a
-                        // multi-file delete would save the whole hub
-                        // once per file. Mirror the mutated hub into
-                        // the close snapshot like a scan accumulation
-                        // and let one debounced flush cover the burst:
-                        // same hub path, same `hub::save`, one write.
-                        // Close/flush paths stay authoritative. On a
-                        // failed flush the snapshot keeps this hub
-                        // object with dirty=true, so the close save
-                        // retries the same visible-but-unsaved change
-                        // (identical contract to a failed
-                        // `save_hub_object`) and the error is shown
-                        // when the flush runs, not per event.
-                        let token = record_hub_mutation(snapshot, &updated);
-                        let snapshot_for_save = snapshot.clone();
-                        let mut status_note_for_save = status_note;
-                        let mut error_dialog_for_save = error_dialog;
-                        spawn(async move {
-                            tokio::time::sleep(HUB_SAVE_DEBOUNCE).await;
-                            if let ScanSaveOutcome::Failed(error) =
-                                flush_pending_scan_save(&snapshot_for_save, token)
-                            {
-                                error_dialog_for_save.set(Some(ErrorDialog {
-                                    title: t("common.error"),
-                                    content: t("app.saveHubFailed"),
-                                    details: error.clone(),
-                                }));
-                                status_note_for_save.set(format!(
-                                    "delete: save failed (change visible but unsaved): {error}"
-                                ));
-                            }
-                        });
-                        // The in-memory grid already dropped the item,
-                        // so the confirmation shows immediately; a
-                        // flush failure replaces it with the error
-                        // note above. A failed trash in the same
-                        // confirmation may already have set an
-                        // actionable error note; the success event for
-                        // a sibling item must not overwrite it.
-                        let keep_error =
-                            status_note.read().starts_with(&t("home.delete.failedPrefix"));
-                        if !keep_error {
-                            status_note.set(format!("deleted: {file_name}"));
-                        }
-                    }
-                }
-            }
-        }
-        // Core `replace_thumbnail` completion (handlers.rs emits
-        // with no args from its worker thread through the sink):
-        // bump the media epoch so thumbnails re-request with the
-        // replaced pixels. No hub JSON changes for this action.
-        CoreEvent::ThumbnailReplaced => {
-            let mut epoch = media_epoch.write();
-            *epoch += 1;
-            status_note.set("thumbnail replaced".to_string());
-        }
-        // args: [count]. Core's old-thumbnail sweep
-        // (`clean_old_thumbnails`) emits how many generated media
-        // files it deleted because their hash is no longer in the
-        // hub. Statistics shows it as a notice; the value is kept
-        // until the user has seen it (the App-side screen effect
-        // clears it when Statistics is left) or the hub changes,
-        // because the sweep runs in the background and may finish on
-        // another screen - clearing immediately would hide the
-        // number before anyone reads it.
-        CoreEvent::NumberOfScreenshotsDeleted => {
-            if let Some(count) = args.first().and_then(Value::as_u64) {
-                screenshots_deleted.set(Some(count));
-            }
-        }
-        // Scan bookkeeping with no shell-side action yet: kept as
-        // explicit no-ops (with the old dropped-channel log) so the
-        // exhaustive match stays the single list of routed channels.
-        CoreEvent::StartedWatchingThisDir | CoreEvent::AllFilesFoundInDir => {
-            eprintln!(
-                "vha-desktop: unhandled event channel '{}' (dropped)",
-                event.channel_name()
-            );
-        }
-    }
+    handlers::handle_event(
+        event,
+        args,
+        handlers::DialogCtx {
+            error_dialog,
+            status_note,
+        },
+        handlers::ImportCtx {
+            progress_text,
+            importing,
+            media_epoch,
+            status_note,
+        },
+        handlers::HubCtx {
+            hub_object,
+            hub_path,
+            status_note,
+            settings,
+            screen,
+            face_index,
+            face_model_status,
+            face_person_filter,
+            tag_union,
+            tag_intersection,
+            tag_exclusion,
+            batch_mode,
+            tag_selection,
+            face_faces,
+            face_faces_person,
+            face_download,
+            face_batch_result,
+            face_index_version,
+            transcription_progress,
+            semantic_progress,
+            semantic_index,
+            semantic_query,
+            similar_target,
+            semantic_embedding,
+            transcript_index,
+            transcript_tokens,
+            extended_properties,
+            extended_property_tokens,
+            extended_properties_load_failed,
+            photo_viewer_open,
+            folder_union,
+            folder_intersection,
+            folder_exclusion,
+            file_union,
+            file_intersection,
+            file_exclusion,
+            notes_tokens,
+            duration_range,
+            size_range,
+            times_played_range,
+            year_range,
+            resolution_range,
+            star_range,
+            connected_sources,
+            folder_path,
+            screenshots_deleted,
+        },
+        handlers::SettingsCtx { settings },
+        handlers::FaceCtx {
+            face_index,
+            face_model_status,
+            face_faces,
+            face_faces_person,
+            face_download,
+            face_batch_result,
+            face_index_version,
+            semantic_download,
+            asr_download,
+        },
+        handlers::MediaCtx {
+            hub_object,
+            hub_path,
+            status_note,
+            error_dialog,
+            media_epoch,
+            tag_selection,
+            screenshots_deleted,
+        },
+        handlers::TranscriptionCtx {
+            transcription_progress,
+            transcript_version,
+            transcript_index,
+            hub_object,
+            hub_path,
+            status_note,
+        },
+        handlers::SemanticCtx {
+            semantic_progress,
+            semantic_index,
+            hub_object,
+            hub_path,
+            status_note,
+        },
+        state,
+        snapshot,
+        sink,
+        assets,
+    );
 }
 
 /// Position of one hub `images` index within the photo list
@@ -1311,10 +622,7 @@ fn start_transcription_run(
                 file_name: String::new(),
             }));
         }
-        Err(error) => status.set(t_args(
-            "app.transcriptionStartFailed",
-            &[("error", &error)],
-        )),
+        Err(error) => status.set(t_args("app.transcriptionStartFailed", &[("error", &error)])),
     }
 }
 
@@ -1398,9 +706,7 @@ fn start_semantic_engine_load(
                 None
             }
             Err(_) => {
-                status.set(
-                    t("app.semanticLoadResultMissing"),
-                );
+                status.set(t("app.semanticLoadResultMissing"));
                 None
             }
         };
@@ -1453,9 +759,7 @@ async fn embed_semantic_query(
     match rx.await {
         Ok(Ok(vector)) => embedding.set(Some((text, Arc::new(vector)))),
         Ok(Err(error)) => status.set(t_args("app.semanticError", &[("error", &error)])),
-        Err(_) => {
-            status.set(t("app.semanticEmbedMissing"))
-        }
+        Err(_) => status.set(t("app.semanticEmbedMissing")),
     }
 }
 
@@ -1573,11 +877,13 @@ pub(crate) fn launch_media_path(
     let sink_state = Arc::new(LaunchSink::default());
     let sink: Arc<dyn vha_core::EventSink> = sink_state.clone();
     let preferred = preferred_video_player(settings);
+    let opener: Arc<dyn vha_core::Opener> = Arc::new(crate::sink::ShellOpener);
     let result = if preferred.is_empty() {
-        vha_core::handlers::open_media_file(&sink, vec![Value::String(path.to_string())])
+        vha_core::handlers::open_media_file(&sink, &opener, vec![Value::String(path.to_string())])
     } else {
         vha_core::handlers::open_media_at_timestamp(
             &sink,
+            &opener,
             vec![
                 Value::String(preferred),
                 Value::String(path.to_string()),
@@ -1586,149 +892,45 @@ pub(crate) fn launch_media_path(
         )
     };
     result?;
-    if sink_state
-        .failed
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
+    if sink_state.failed.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(t("app.fileNotFound"));
     }
     Ok(())
 }
 
-/// Open one hub item (double-click / Play button). Photos are
-/// routed FIRST to the photo viewer (no increment, no save, no
-/// player — see the branch inside); videos mirror the
-/// Angular `openVideo` order: increment timesPlayed + lastPlayed in
-/// the hub object, persist immediately via core `hub::save`
-/// (save-on-change early adoption), then launch. The preferred
-/// player branch (settings `preferredVideoPlayer`) seeks to the
-/// clicked thumbnail position (`thumb`, Slice 12) when the
-/// `openAtTimestamp` toggle is on — args via
-/// [`preferred_player_args`]; toggle off ⇒ `videoPlayerArgs`
-/// template verbatim — and uses core
-/// `open_media_at_timestamp`; otherwise the default-app branch uses
-/// core `open_media_file`. A save failure surfaces the error dialog
-/// for the shell and keeps the visible-but-unsaved increment noted
-/// in the status line (no revert, to stay faithful to Angular's
-/// dirty-marking visibility).
+/// Open one hub item (double-click / Play button). Body lives in
+/// `app/open.rs` (Task 24 controller extraction); this wrapper keeps
+/// the App-body call sites and the unit tests' `super::` paths intact.
 #[allow(clippy::too_many_arguments)]
 fn open_hub_item(
     image_index: usize,
     seek: OpenSeek,
-    mut hub_object: Signal<Option<Value>>,
+    hub_object: Signal<Option<Value>>,
     hub_path: Signal<String>,
     settings: Signal<Value>,
-    mut error_dialog: Signal<Option<ErrorDialog>>,
-    mut status_note: Signal<String>,
-    mut photo_viewer_open: Signal<Option<usize>>,
+    error_dialog: Signal<Option<ErrorDialog>>,
+    status_note: Signal<String>,
+    photo_viewer_open: Signal<Option<usize>>,
     snapshot: &Arc<Mutex<CloseSnapshot>>,
 ) {
-    let Some(hub) = hub_object.read().clone() else {
-        return;
-    };
-    let item = crate::home::map_images(&hub)
-        .into_iter()
-        .find(|item| item.index == image_index);
-    let Some(item) = item else { return };
-
-    // Photo branch FIRST (before any increment/save/launch):
-    // photos open the viewer — the Signal holds the index into
-    // `photo_indices` over the current hub object — and return
-    // without touching timesPlayed/lastPlayed and without
-    // launching any player (preferred or default-app). A photo
-    // that somehow has no viewer position still never increments.
-    if item.is_photo {
-        let images = hub.get("images").cloned().unwrap_or(Value::Null);
-        if let Some(position) = photo_viewer_position(&images, image_index) {
-            photo_viewer_open.set(Some(position));
-        }
-        return;
-    }
-
-    let full_path = crate::home::full_path_for(&hub, &item);
-
-    // Increment + persist (Angular updateNumberOfTimesPlayed).
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let mut updated = hub.clone();
-    if let Some(image) = updated
-        .get_mut("images")
-        .and_then(Value::as_array_mut)
-        .and_then(|images| images.get_mut(image_index))
-    {
-        let played = image
-            .get("timesPlayed")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0) as u64
-            + 1;
-        image["timesPlayed"] = Value::from(played);
-        image["lastPlayed"] = Value::from(now_ms);
-    }
-    hub_object.set(Some(updated.clone()));
-
-    let path_now = hub_path.read().clone();
-    if path_now.is_empty() {
-        record_hub_mutation(snapshot, &updated);
-        status_note.set("open: no hub path recorded; increment not saved".to_string());
-    } else if let Err(error) = save_hub_object(snapshot, &updated) {
-        // The helper already recorded the mutated hub in the
-        // snapshot with dirty=true, so the visible-but-unsaved
-        // increment stays retryable at close (Task 7).
-        error_dialog.set(Some(ErrorDialog {
-            title: t("common.error"),
-            content: t("app.saveHubFailed"),
-            details: error.clone(),
-        }));
-        status_note.set(format!(
-            "open: save failed (increment visible but unsaved): {error}"
-        ));
-    }
-
-    // Launch through the shared absolute-path helper (preferred
-    // player when configured, else the OS handler). Playlist
-    // playback uses the same helper; only the args differ.
-    let Some(full_path) = full_path else {
-        error_dialog.set(Some(ErrorDialog {
-            title: t("common.error"),
-            content: t("app.playFailed"),
-            details: t("app.itemSourceMissing"),
-        }));
-        return;
-    };
-    let settings_now = settings.read().clone();
-    let preferred = preferred_video_player(&settings_now);
-    let template = video_player_args_template(&settings_now);
-    let t_secs = seek_seconds_for_open(seek, item.duration, item.screens);
-    // A transcript timestamp always seeks; the thumbnail path keeps
-    // the openAtTimestamp toggle gate.
-    let open_at_timestamp = matches!(seek, OpenSeek::Seconds(_))
-        || crate::settings::get_tag_toggle(&settings_now, "openAtTimestamp", false);
-    let player_args = preferred_player_args(&preferred, &template, t_secs, open_at_timestamp);
-    // Special folders / session mappings apply only when the recorded
-    // path is missing (resolve_playback_path returns it unchanged
-    // otherwise), so a moved library can still play.
-    let full_path_string = crate::path_resolve::resolve_playback_path(
-        &settings_now,
-        &full_path.to_string_lossy(),
+    open::open_hub_item(
+        image_index,
+        seek,
+        hub_object,
+        hub_path,
+        settings,
+        error_dialog,
+        status_note,
+        photo_viewer_open,
+        snapshot,
     );
-    if let Err(error) = launch_media_path(&settings_now, &full_path_string, &player_args) {
-        error_dialog.set(Some(ErrorDialog {
-            title: t("common.error"),
-            content: t("app.fileNotFound"),
-            details: error.clone(),
-        }));
-        status_note.set(format!("open failed: {error}"));
-    }
 }
 
 /// The settings directory `VhaState` resolved (core's
 /// `vha_core::state::resolved_settings_dir`): the portable override
 /// first, else the OS config dir under `video-hub-app-2`.
 fn settings_directory() -> Result<std::path::PathBuf, String> {
-    vha_core::state::resolved_settings_dir()
-        .ok_or_else(|| t("app.settingsDirUnknown"))
+    vha_core::state::resolved_settings_dir().ok_or_else(|| t("app.settingsDirUnknown"))
 }
 
 /// `playlists.json` path beside `settings.json` (the same directory
@@ -1783,12 +985,7 @@ pub(crate) fn play_playlist(
     let config = playlists_config_path()?;
     let pls_path = config.with_file_name("playlist-play.pls");
     std::fs::write(&pls_path, crate::playlists::pls_contents(&paths))
-        .map_err(|error| {
-            t_args(
-                "app.playlistWriteFailed",
-                &[("error", &error.to_string())],
-            )
-        })?;
+        .map_err(|error| t_args("app.playlistWriteFailed", &[("error", &error.to_string())]))?;
     let template = video_player_args_template(settings);
     launch_media_path(settings, &pls_path.to_string_lossy(), &template)?;
     if skipped > 0 {
@@ -1834,31 +1031,16 @@ pub fn App() -> Element {
     let sink = use_context::<Arc<dyn vha_core::EventSink>>();
     let assets = use_context::<Arc<dyn vha_core::AssetAccess>>();
 
-    // Startup settings load (once): core `settings::load` of the file
-    // `VhaState` resolved. Missing file => default empty object; load
-    // error => empty object + status note + the load-failed flag that
-    // blocks every later settings save (the fallback must never
-    // overwrite a malformed-but-real settings.json).
+    // Startup loads (once): settings + the four sidecar stores,
+    // with their load-failed flags. All IO lives in
+    // `app/startup.rs`; this seeds its Signals from the returned
+    // initial state (same first-render values and failure contracts).
     let state_for_load = state.clone();
-    let initial = use_hook(move || {
-        state_for_load.mark_frontend_ready();
-        let loaded = match vha_core::settings::load(&state_for_load.settings_file()) {
-            Ok(Some(value)) => (value, None, false, None),
-            Ok(None) => (serde_json::json!({}), None, false, None),
-            Err(error) => (
-                serde_json::json!({}),
-                Some(format!("settings load failed: {error}")),
-                true,
-                Some(error),
-            ),
-        };
-        // Select the UI language once at startup; the settings screen
-        // re-initializes it right after a language change is saved.
-        crate::i18n::init(&crate::settings::language(&loaded.0));
-        loaded
-    });
-    let (initial_settings, initial_note, initial_load_failed, initial_load_error) =
-        initial.clone();
+    let initial = use_hook(move || load_initial_state(&state_for_load));
+    let initial_settings = initial.settings.clone();
+    let initial_note = initial.settings_note.clone();
+    let initial_load_failed = initial.settings_load_failed;
+    let initial_load_error = initial.settings_load_error.clone();
 
     let mut screen = use_signal(|| Screen::Home);
     let mut error_dialog = use_signal(|| None::<ErrorDialog>);
@@ -1868,67 +1050,21 @@ pub fn App() -> Element {
     let wizard_seed = initial_settings.clone();
     let settings = use_signal(|| initial_settings.clone());
     let settings_load_failed = use_signal(|| initial_load_failed);
-    let settings_load_error =
-        use_signal(|| initial_load_error.clone().unwrap_or_default());
-    // Startup playlists load (once): `playlists.json` beside
-    // `settings.json` (the same directory resolution as `VhaState`).
-    // A failed load keeps the default and sets the load-failed flag
-    // that blocks every later save (a malformed file is never
-    // overwritten); the panel shows the error.
-    let initial_playlists = use_hook(|| match playlists_config_path() {
-        Ok(path) => match crate::playlists::load_playlists(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (crate::playlists::PlaylistsFile::default(), true),
-        },
-        Err(_) => (crate::playlists::PlaylistsFile::default(), true),
-    });
-    let playlists = use_signal(|| initial_playlists.0.clone());
-    let playlists_load_failed = use_signal(|| initial_playlists.1);
+    let settings_load_error = use_signal(|| initial_load_error.clone().unwrap_or_default());
+    let playlists = use_signal(|| initial.playlists.clone());
+    let playlists_load_failed = use_signal(|| initial.playlists_load_failed);
     // Top-bar playlist panel visibility (toggled in home.rs) and the
     // playlist shown in its detail view (None = the playlist list).
     let playlist_panel_open = use_signal(|| false);
     let open_playlist = use_signal(|| None::<String>);
-    // Startup smart-bins load (once): `smart_bins.json` beside
-    // `settings.json`, same failure contract as the playlists load
-    // (default kept + load-failed flag blocks every later save so a
-    // malformed file is never overwritten; the panel shows the error).
-    let initial_smart_bins = use_hook(|| match smart_bins_config_path() {
-        Ok(path) => match load_smart_bins(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (SmartBinsFile::default(), true),
-        },
-        Err(_) => (SmartBinsFile::default(), true),
-    });
-    let smart_bins = use_signal(|| initial_smart_bins.0.clone());
-    let smart_bins_load_failed = use_signal(|| initial_smart_bins.1);
+    let smart_bins = use_signal(|| initial.smart_bins.clone());
+    let smart_bins_load_failed = use_signal(|| initial.smart_bins_load_failed);
     // Smart Bins panel visibility (toggled in home.rs).
     let smart_bins_panel_open = use_signal(|| false);
-    // Startup bins load (once): `bins.json` beside `settings.json`,
-    // same failure contract as the playlists load (default kept +
-    // load-failed flag blocks every later save so a malformed file
-    // is never overwritten; the panel shows the error).
-    let initial_bins = use_hook(|| match bins_config_path() {
-        Ok(path) => match crate::bins::load_bins(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (crate::bins::BinsFile::default(), true),
-        },
-        Err(_) => (crate::bins::BinsFile::default(), true),
-    });
-    let bins = use_signal(|| initial_bins.0.clone());
-    let bins_load_failed = use_signal(|| initial_bins.1);
-    // Startup series load (once): `series.json` beside `settings.json`,
-    // same failure contract as the bins load (default kept + load-failed
-    // flag blocks every later save so a malformed file is never
-    // overwritten; the panel shows the error).
-    let initial_series = use_hook(|| match series_config_path() {
-        Ok(path) => match crate::series::load_series(&path) {
-            Ok(file) => (file, false),
-            Err(_) => (crate::series::SeriesFile::default(), true),
-        },
-        Err(_) => (crate::series::SeriesFile::default(), true),
-    });
-    let series = use_signal(|| initial_series.0.clone());
-    let series_load_failed = use_signal(|| initial_series.1);
+    let bins = use_signal(|| initial.bins.clone());
+    let bins_load_failed = use_signal(|| initial.bins_load_failed);
+    let series = use_signal(|| initial.series.clone());
+    let series_load_failed = use_signal(|| initial.series_load_failed);
     // Close snapshot, created before the event loop so bridge
     // routing can mirror hub/settings changes into it. Seeded with
     // the startup-loaded settings + load-failed flag.
@@ -2002,11 +1138,10 @@ pub fn App() -> Element {
     // so `search_query` always uses the slice-3 fields): magic,
     // regex/fuzzy/startsWith each get their own App-owned string
     // plus the regex compile-error flag HomeView's effect syncs.
-    let initial_sort =
-        crate::query::SortMode::from_setting(&crate::settings::app_state_str(
-            &initial_settings,
-            "currentSort",
-        ));
+    let initial_sort = crate::query::SortMode::from_setting(&crate::settings::app_state_str(
+        &initial_settings,
+        "currentSort",
+    ));
     let sort_mode = use_signal(|| initial_sort);
     let last_sort_persisted = use_signal(|| initial_sort);
     let sort_shuffle_seed = use_signal(shuffle_seed_from_time);
@@ -2082,9 +1217,8 @@ pub fn App() -> Element {
     // the embedding model's download payload. The query embedding cache
     // is keyed by the text it was computed from, so a stale result from
     // an older keystroke never filters.
-    let semantic_index = use_signal(|| {
-        Arc::new(std::collections::HashMap::<String, SemanticEntry>::new())
-    });
+    let semantic_index =
+        use_signal(|| Arc::new(std::collections::HashMap::<String, SemanticEntry>::new()));
     let semantic_query = use_signal(String::new);
     let similar_target = use_signal(|| None::<String>);
     let semantic_embedding = use_signal(|| None::<(String, Arc<Vec<f32>>)>);
@@ -2127,9 +1261,7 @@ pub fn App() -> Element {
     // and query embedding. Same slot pattern as the transcription engine:
     // the first use loads it on a background thread, later uses reuse it
     // (the engine serializes inference through its inner mutexes).
-    let semantic_engine = use_hook(|| {
-        Arc::new(Mutex::new(None::<Arc<Mutex<SemanticEngine>>>))
-    });
+    let semantic_engine = use_hook(|| Arc::new(Mutex::new(None::<Arc<Mutex<SemanticEngine>>>)));
     let mut status_note = use_signal(|| initial_note.unwrap_or_default());
     // Shortcut-dispatch state (Phase 3 Slice 6, Task 2), App-owned
     // so the root keydown dispatcher can write it from anywhere:
@@ -2159,10 +1291,9 @@ pub fn App() -> Element {
     // preference is advisory and the read is best-effort.
     let mut reduced_motion = use_signal(|| false);
     use_future(move || async move {
-        let result = document::eval(
-            "return window.matchMedia('(prefers-reduced-motion: reduce)').matches;",
-        )
-        .await;
+        let result =
+            document::eval("return window.matchMedia('(prefers-reduced-motion: reduce)').matches;")
+                .await;
         if let Ok(value) = result {
             if let Some(matches) = value.as_bool() {
                 reduced_motion.set(matches);
@@ -2202,9 +1333,7 @@ pub fn App() -> Element {
             if let Some(mut rx) = receiver {
                 while let Some((channel, args)) = rx.recv().await {
                     let Some(event) = CoreEvent::from_channel(&channel) else {
-                        eprintln!(
-                            "vha-desktop: unhandled event channel '{channel}' (dropped)"
-                        );
+                        eprintln!("vha-desktop: unhandled event channel '{channel}' (dropped)");
                         continue;
                     };
                     handle_event(
@@ -2418,8 +1547,7 @@ pub fn App() -> Element {
                 }
             }
             Err(error) => {
-                status_for_folders_effect
-                    .set(format!("show folders setting not saved: {error}"));
+                status_for_folders_effect.set(format!("show folders setting not saved: {error}"));
             }
         }
     });
@@ -2437,8 +1565,7 @@ pub fn App() -> Element {
         let open_snapshot = *photo_open_for_effect.read();
         if let Some(pos) = open_snapshot {
             let hub_snapshot = hub_for_photo_effect.read().clone();
-            if crate::photo_viewer::validated_photo_position(hub_snapshot.as_ref(), pos).is_none()
-            {
+            if crate::photo_viewer::validated_photo_position(hub_snapshot.as_ref(), pos).is_none() {
                 photo_open_for_effect.set(None);
             }
         }
@@ -2534,8 +1661,7 @@ pub fn App() -> Element {
                 &handler_assets,
             );
             if proceed {
-                if let Err(error) =
-                    crate::window_state::save_from_window(&desktop_for_save.window)
+                if let Err(error) = crate::window_state::save_from_window(&desktop_for_save.window)
                 {
                     eprintln!("vha-desktop: failed to save window state: {error}");
                 }
@@ -2694,8 +1820,7 @@ pub fn App() -> Element {
         let cached = match engine_for_transcribe.lock() {
             Ok(cache) => cache.as_ref().cloned(),
             Err(_) => {
-                status_for_transcribe
-                    .set(t("app.transcribeEngineUnavailable"));
+                status_for_transcribe.set(t("app.transcribeEngineUnavailable"));
                 return;
             }
         };
@@ -2713,21 +1838,20 @@ pub fn App() -> Element {
             return;
         }
         if progress_for_transcribe.read().is_some() {
-            status_for_transcribe
-                .set(t("app.transcribeRunning"));
+            status_for_transcribe.set(t("app.transcribeRunning"));
             return;
         }
         if !crate::settings::transcription_enabled(&settings_for_transcribe.read()) {
-            status_for_transcribe.set(
-                t("app.transcribeDisabled"),
-            );
+            status_for_transcribe.set(t("app.transcribeDisabled"));
             return;
         }
         let model_dir = match vha_core::model_download::asr_model_dir() {
             Ok(dir) => dir,
             Err(error) => {
-                status_for_transcribe
-                    .set(t_args("app.transcribeModelDirUnknown", &[("error", &error.to_string())]));
+                status_for_transcribe.set(t_args(
+                    "app.transcribeModelDirUnknown",
+                    &[("error", &error.to_string())],
+                ));
                 return;
             }
         };
@@ -2772,8 +1896,7 @@ pub fn App() -> Element {
                         None
                     }
                     Err(_) => {
-                        status_for_load
-                            .set(t("app.transcribeLoadResultMissing"));
+                        status_for_load.set(t("app.transcribeLoadResultMissing"));
                         None
                     }
                 };
@@ -2791,8 +1914,7 @@ pub fn App() -> Element {
                         engine
                     }
                     Err(_) => {
-                        status_for_load
-                            .set(t("app.transcribeEngineUnavailable"));
+                        status_for_load.set(t("app.transcribeEngineUnavailable"));
                         loading_for_transcribe.set(crate::home::engine_load_finished(
                             crate::home::EngineLoadState::Loading,
                             false,
@@ -2808,8 +1930,7 @@ pub fn App() -> Element {
                 // queued paths: drop the run instead of transcribing them
                 // into the new hub.
                 if !state_for_load.background_work_is_current(generation) {
-                    status_for_load
-                        .set(t("app.transcribeTargetChanged"));
+                    status_for_load.set(t("app.transcribeTargetChanged"));
                     return;
                 }
                 start_transcription_run(
@@ -2865,20 +1986,15 @@ pub fn App() -> Element {
     let mut status_for_semantic = status_note;
     let on_semantic_index = EventHandler::new(move |queue: Vec<(String, std::path::PathBuf)>| {
         if queue.is_empty() {
-            status_for_semantic.set(
-                t("app.semanticNoTargets"),
-            );
+            status_for_semantic.set(t("app.semanticNoTargets"));
             return;
         }
         if progress_for_semantic.read().is_some() {
-            status_for_semantic
-                .set(t("app.semanticRunning"));
+            status_for_semantic.set(t("app.semanticRunning"));
             return;
         }
         if !crate::settings::semantic_enabled(&settings_for_semantic.read()) {
-            status_for_semantic.set(
-                t("app.semanticDisabled"),
-            );
+            status_for_semantic.set(t("app.semanticDisabled"));
             return;
         }
         let asset_dir = match hub_object_for_semantic.read().clone() {
@@ -2886,8 +2002,7 @@ pub fn App() -> Element {
             None => None,
         };
         let Some(asset_dir) = asset_dir else {
-            status_for_semantic
-                .set(t("app.semanticHubFolderUnknown"));
+            status_for_semantic.set(t("app.semanticHubFolderUnknown"));
             return;
         };
         let cached = engine_for_semantic
@@ -2922,9 +2037,7 @@ pub fn App() -> Element {
             status_for_semantic,
             move |engine| {
                 if !state_ready.background_work_is_current(generation) {
-                    status_ready.set(
-                        t("app.semanticTargetChanged"),
-                    );
+                    status_ready.set(t("app.semanticTargetChanged"));
                     return;
                 }
                 start_semantic_run(
@@ -2987,8 +2100,7 @@ pub fn App() -> Element {
                         if text_now.trim().is_empty() {
                             return;
                         }
-                        embed_semantic_query(engine, text_now, embedding_ready, status_ready)
-                            .await;
+                        embed_semantic_query(engine, text_now, embedding_ready, status_ready).await;
                     });
                 },
             );
@@ -3048,20 +2160,15 @@ pub fn App() -> Element {
             return;
         }
         hub_for_tag_mutate.set(Some(updated.clone()));
-        if hub_path_for_tag_mutate.read().is_empty() {
-            record_hub_mutation(&snapshot_for_tag_mutate, &updated);
-            status_for_tag_mutate
-                .set("tag: no hub path recorded; change not saved".to_string());
-        } else if let Err(error) = save_hub_object(&snapshot_for_tag_mutate, &updated) {
-            error_dialog_for_tag_mutate.set(Some(ErrorDialog {
-                title: t("common.error"),
-                content: t("app.saveHubFailed"),
-                details: error.clone(),
-            }));
-            status_for_tag_mutate.set(format!(
-                "tag: save failed (change visible but unsaved): {error}"
-            ));
-        }
+        save_hub_mutation(
+            &snapshot_for_tag_mutate,
+            &hub_path_for_tag_mutate,
+            &mut error_dialog_for_tag_mutate,
+            &mut status_for_tag_mutate,
+            &updated,
+            "tag",
+            "change",
+        );
     });
 
     // Metadata mutation callback (Phase 3 Slice 9, Task 1): the
@@ -3165,22 +2272,17 @@ pub fn App() -> Element {
                 let mut status_for_thumb = status_for_meta_mutate;
                 spawn(async move {
                     let dialog = rfd::AsyncFileDialog::new()
-                        .add_filter(
-                            "Images",
-                            &["jpg", "jpeg", "png", "gif", "bmp", "webp"],
-                        );
+                        .add_filter("Images", &["jpg", "jpeg", "png", "gif", "bmp", "webp"]);
                     let picked = dialog.pick_file().await;
                     thumb_open.set(false);
                     if let Some(handle) = picked {
-                        let picked_path =
-                            handle.path().to_string_lossy().to_string();
+                        let picked_path = handle.path().to_string_lossy().to_string();
                         if let Err(error) = vha_core::handlers::replace_thumbnail(
                             &state_for_thumb,
                             &sink_for_thumb,
                             vec![Value::String(picked_path), item_json],
                         ) {
-                            status_for_thumb
-                                .set(format!("thumbnail replace failed: {error}"));
+                            status_for_thumb.set(format!("thumbnail replace failed: {error}"));
                         }
                     }
                 });
@@ -3212,10 +2314,7 @@ pub fn App() -> Element {
             MetaMutation::SetNotes { index, notes } => {
                 crate::home::set_notes(&mut updated, index, &notes);
             }
-            MetaMutation::SetDefaultScreen {
-                index,
-                thumb_index,
-            } => {
+            MetaMutation::SetDefaultScreen { index, thumb_index } => {
                 crate::home::set_default_screen(&mut updated, index, thumb_index);
             }
             // Metadata lookup apply: title and year land in one hub
@@ -3267,20 +2366,15 @@ pub fn App() -> Element {
             return;
         }
         hub_for_meta_mutate.set(Some(updated.clone()));
-        if hub_path_for_meta_mutate.read().is_empty() {
-            record_hub_mutation(&snapshot_for_meta_mutate, &updated);
-            status_for_meta_mutate
-                .set("meta: no hub path recorded; change not saved".to_string());
-        } else if let Err(error) = save_hub_object(&snapshot_for_meta_mutate, &updated) {
-            error_dialog_for_meta_mutate.set(Some(ErrorDialog {
-                title: t("common.error"),
-                content: t("app.saveHubFailed"),
-                details: error.clone(),
-            }));
-            status_for_meta_mutate.set(format!(
-                "meta: save failed (change visible but unsaved): {error}"
-            ));
-        }
+        save_hub_mutation(
+            &snapshot_for_meta_mutate,
+            &hub_path_for_meta_mutate,
+            &mut error_dialog_for_meta_mutate,
+            &mut status_for_meta_mutate,
+            &updated,
+            "meta",
+            "change",
+        );
     });
 
     // Extended-properties edit callback: the details-pane editor emits
@@ -3294,19 +2388,17 @@ pub fn App() -> Element {
     let hub_path_for_extended = hub_path;
     let hub_for_extended = hub_object;
     let mut status_for_extended = status_note;
-    let on_extended_properties_set =
-        EventHandler::new(move |(hash, key, value): (String, String, Option<String>)| {
+    let on_extended_properties_set = EventHandler::new(
+        move |(hash, key, value): (String, String, Option<String>)| {
             if *extended_load_failed_for_set.read() {
-                status_for_extended
-                    .set(t("app.extendedPropsLoadFailedSave"));
+                status_for_extended.set(t("app.extendedPropsLoadFailedSave"));
                 return;
             }
             let hub_now = hub_for_extended.read().clone().unwrap_or(Value::Null);
             let Some(asset_folder) =
                 crate::home::hub_asset_folder(&hub_path_for_extended.read(), &hub_now)
             else {
-                status_for_extended
-                    .set(t("app.extendedPropsHubFolderUnknown"));
+                status_for_extended.set(t("app.extendedPropsHubFolderUnknown"));
                 return;
             };
             let mut file = extended_for_set.read().clone();
@@ -3330,7 +2422,8 @@ pub fn App() -> Element {
                     &[("error", &error.to_string())],
                 )),
             }
-        });
+        },
+    );
 
     // Tag-filter auto-enable callback (Task 2): persist
     // `buttonSettings.<tagUnion|tagIntersection|tagExclusion>.toggled
@@ -3350,9 +2443,11 @@ pub fn App() -> Element {
             TagSort::Intersection => "tagIntersection",
             TagSort::Exclusion => "tagExclusion",
         };
-        match save_settings_edit(&snapshot_for_autoset, &state_for_autoset.settings_file(), |s| {
-            crate::settings::set_tag_toggle_value(s, key, true)
-        }) {
+        match save_settings_edit(
+            &snapshot_for_autoset,
+            &state_for_autoset.settings_file(),
+            |s| crate::settings::set_tag_toggle_value(s, key, true),
+        ) {
             Ok(merged) => {
                 if *settings_for_autoset.read() != merged {
                     settings_for_autoset.set(merged);
@@ -3530,7 +2625,9 @@ pub fn App() -> Element {
                     settings.set(merged);
                 }
             }
-            Err(error) => status_note.set(t_args("app.faceThresholdSaveFailed", &[("error", &error)])),
+            Err(error) => {
+                status_note.set(t_args("app.faceThresholdSaveFailed", &[("error", &error)]))
+            }
         }
     });
 
@@ -3560,8 +2657,7 @@ pub fn App() -> Element {
         let assets_for_open = assets_for_open_hub.clone();
         let snapshot_for_open = snapshot_for_open_hub.clone();
         spawn(async move {
-            let dialog = rfd::AsyncFileDialog::new()
-                .add_filter("Video Hub", &["vha2"]);
+            let dialog = rfd::AsyncFileDialog::new().add_filter("Video Hub", &["vha2"]);
             let picked = dialog.pick_file().await;
             hub_dialog_open.set(false);
             if let Some(handle) = picked {
@@ -3573,24 +2669,20 @@ pub fn App() -> Element {
                 // the sink and the open is refused — the
                 // previous hub, its path, and dirty=true
                 // all stay intact for a retry.
-                if let Err(error) =
-                    crate::close_state::flush_previous_hub_before_open(
-                        &snapshot_for_open,
-                        &state_for_open,
-                        &sink_for_open,
-                    )
-                {
+                if let Err(error) = crate::close_state::flush_previous_hub_before_open(
+                    &snapshot_for_open,
+                    &state_for_open,
+                    &sink_for_open,
+                ) {
                     status_note.set(format!(
                         "hub open aborted: previous hub could not be saved: {error}"
                     ));
-                } else if let Err(error) =
-                    vha_core::handlers::open_hub_with_feedback(
-                        &state_for_open,
-                        &sink_for_open,
-                        assets_for_open.as_ref(),
-                        vec![Value::String(path_string)],
-                    )
-                {
+                } else if let Err(error) = vha_core::handlers::open_hub_with_feedback(
+                    &state_for_open,
+                    &sink_for_open,
+                    assets_for_open.as_ref(),
+                    vec![Value::String(path_string)],
+                ) {
                     // Core emits the error dialog itself on
                     // failure (open_hub_with_feedback); the
                     // shell only records the status note, so
@@ -3641,15 +2733,15 @@ pub fn App() -> Element {
     let auto_file_on = crate::settings::get_tag_toggle(&settings_now, "autoFileTags", true);
     let auto_folder_on = crate::settings::get_tag_toggle(&settings_now, "autoFolderTags", false);
     let union_on = crate::settings::get_tag_toggle(&settings_now, "tagUnion", false);
-    let intersection_on =
-        crate::settings::get_tag_toggle(&settings_now, "tagIntersection", false);
+    let intersection_on = crate::settings::get_tag_toggle(&settings_now, "tagIntersection", false);
     let exclusion_on = crate::settings::get_tag_toggle(&settings_now, "tagExclusion", false);
     // Query-pipeline toggles (Phase 3 Slice 7, Task 2), read from
     // the settings Signal with the `settings-buttons.ts` defaults
     // and passed to HomeView for the pipeline (Task 3 renders the
     // controls): only-views / hide-offline / search variants /
     // duplicates / ranges off except `magic` and `fuzzy` (on).
-    let playlist_only_on = crate::settings::get_tag_toggle(&settings_now, "showOnlyPlaylist", false);
+    let playlist_only_on =
+        crate::settings::get_tag_toggle(&settings_now, "showOnlyPlaylist", false);
     let favorites_only_on =
         crate::settings::get_tag_toggle(&settings_now, "showOnlyFavorites", false);
     let hide_offline_on = crate::settings::get_tag_toggle(&settings_now, "hideOffline", false);
@@ -3661,7 +2753,8 @@ pub fn App() -> Element {
     let dup_length_on = crate::settings::get_tag_toggle(&settings_now, "duplicateLength", false);
     let dup_size_on = crate::settings::get_tag_toggle(&settings_now, "duplicateSize", false);
     let dup_hash_on = crate::settings::get_tag_toggle(&settings_now, "duplicateHash", false);
-    let duration_filter_on = crate::settings::get_tag_toggle(&settings_now, "durationFilter", false);
+    let duration_filter_on =
+        crate::settings::get_tag_toggle(&settings_now, "durationFilter", false);
     let size_filter_on = crate::settings::get_tag_toggle(&settings_now, "sizeFilter", false);
     let times_played_filter_on =
         crate::settings::get_tag_toggle(&settings_now, "timesPlayedFilter", false);
@@ -3695,7 +2788,8 @@ pub fn App() -> Element {
         crate::settings::get_tag_toggle(&settings_now, "sortOptionAspectRatio", false);
     let sort_opt_folder_size =
         crate::settings::get_tag_toggle(&settings_now, "sortOptionFolderSize", false);
-    let sort_opt_created = crate::settings::get_tag_toggle(&settings_now, "sortOptionCreated", false);
+    let sort_opt_created =
+        crate::settings::get_tag_toggle(&settings_now, "sortOptionCreated", false);
     let sort_opt_fps = crate::settings::get_tag_toggle(&settings_now, "sortOptionFps", false);
     let sort_opt_last_played =
         crate::settings::get_tag_toggle(&settings_now, "sortOptionLastPlayed", false);
@@ -3741,8 +2835,7 @@ pub fn App() -> Element {
     // Full-view title gate (Slice 10, Task 2; Angular `showMeta` =
     // `buttonSettings.showMoreInfo.toggled`, default true). Same
     // one-read-per-render bool threading as the metaShow* gates.
-    let show_more_info_on =
-        crate::settings::get_tag_toggle(&settings_now, "showMoreInfo", true);
+    let show_more_info_on = crate::settings::get_tag_toggle(&settings_now, "showMoreInfo", true);
     // Filmstrip pan gate (Slice 12; `buttonSettings.hoverScrub.
     // toggled`, default true). Same threading: read here from
     // the settings Signal each render and passed to HomeView,
@@ -3865,8 +2958,7 @@ pub fn App() -> Element {
     let settings_load_failed_for_dispatch = settings_load_failed;
     let snapshot_for_dispatch = snapshot.clone();
     let state_for_dispatch = state.clone();
-    let snapshot_wrapper_for_dispatch =
-        crate::settings::SharedSnapshot(snapshot.clone());
+    let snapshot_wrapper_for_dispatch = crate::settings::SharedSnapshot(snapshot.clone());
     let state_wrapper_for_dispatch = crate::settings::SharedState(state.clone());
     let desktop_for_dispatch = desktop.clone();
     let mut root_mounted_for_dispatch = root_mounted;
@@ -4781,7 +3873,10 @@ mod tests {
         );
         // Toggle ON at t=0 still emits the zero seek token (Angular
         // getVideoPlayerArgs emits whenever the toggle is on).
-        assert_eq!(preferred_player_args("vlc.exe", "", 0.0, true), "--start-time=0");
+        assert_eq!(
+            preferred_player_args("vlc.exe", "", 0.0, true),
+            "--start-time=0"
+        );
         // Toggle OFF: template verbatim (spacing preserved).
         assert_eq!(
             preferred_player_args("vlc.exe", "--fullscreen  --x", 50.0, false),
@@ -4790,7 +3885,10 @@ mod tests {
         assert_eq!(preferred_player_args("vlc.exe", "", 50.0, false), "");
         // Unknown player: no seek token either way; ON rejoins the
         // template tokens, OFF keeps it verbatim.
-        assert_eq!(preferred_player_args("wmplayer.exe", "--x", 50.0, true), "--x");
+        assert_eq!(
+            preferred_player_args("wmplayer.exe", "--x", 50.0, true),
+            "--x"
+        );
         assert_eq!(
             preferred_player_args("wmplayer.exe", "--x  --y", 50.0, false),
             "--x  --y"
@@ -4809,10 +3907,19 @@ mod tests {
             crate::home::seek_time_for_thumb(110.0, 10, Some(4))
         );
         // Transcript timestamps pass through untouched...
-        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(12.5), 110.0, 10), 12.5);
-        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(0.0), 110.0, 10), 0.0);
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Seconds(12.5), 110.0, 10),
+            12.5
+        );
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Seconds(0.0), 110.0, 10),
+            0.0
+        );
         // ... while negative / non-finite values clamp to the start.
-        assert_eq!(seek_seconds_for_open(OpenSeek::Seconds(-3.0), 110.0, 10), 0.0);
+        assert_eq!(
+            seek_seconds_for_open(OpenSeek::Seconds(-3.0), 110.0, 10),
+            0.0
+        );
         assert_eq!(
             seek_seconds_for_open(OpenSeek::Seconds(f64::NAN), 110.0, 10),
             0.0
@@ -4842,7 +3949,11 @@ mod tests {
             false
         ));
         let on = json!({ "buttonSettings": { "openAtTimestamp": { "toggled": true } } });
-        assert!(crate::settings::get_tag_toggle(&on, "openAtTimestamp", false));
+        assert!(crate::settings::get_tag_toggle(
+            &on,
+            "openAtTimestamp",
+            false
+        ));
     }
 
     #[test]
@@ -4933,16 +4044,46 @@ mod tests {
         let first = minimal_mode_transition(&settings);
         apply(&mut settings, first);
         assert!(crate::settings::get_tag_toggle(&settings, "hideTop", false));
-        assert!(crate::settings::get_tag_toggle(&settings, "hideSidebar", false));
-        assert!(crate::settings::get_tag_toggle(&settings, "hideRibbon", false));
-        assert!(!crate::settings::get_tag_toggle(&settings, "showMoreInfo", true));
+        assert!(crate::settings::get_tag_toggle(
+            &settings,
+            "hideSidebar",
+            false
+        ));
+        assert!(crate::settings::get_tag_toggle(
+            &settings,
+            "hideRibbon",
+            false
+        ));
+        assert!(!crate::settings::get_tag_toggle(
+            &settings,
+            "showMoreInfo",
+            true
+        ));
         let second = minimal_mode_transition(&settings);
         apply(&mut settings, second);
-        assert!(!crate::settings::get_tag_toggle(&settings, "hideTop", false));
-        assert!(!crate::settings::get_tag_toggle(&settings, "hideSidebar", false));
-        assert!(!crate::settings::get_tag_toggle(&settings, "hideRibbon", false));
-        assert!(crate::settings::get_tag_toggle(&settings, "showMoreInfo", true));
-        assert!(!crate::settings::get_tag_toggle(&settings, "showTagTray", false));
+        assert!(!crate::settings::get_tag_toggle(
+            &settings, "hideTop", false
+        ));
+        assert!(!crate::settings::get_tag_toggle(
+            &settings,
+            "hideSidebar",
+            false
+        ));
+        assert!(!crate::settings::get_tag_toggle(
+            &settings,
+            "hideRibbon",
+            false
+        ));
+        assert!(crate::settings::get_tag_toggle(
+            &settings,
+            "showMoreInfo",
+            true
+        ));
+        assert!(!crate::settings::get_tag_toggle(
+            &settings,
+            "showTagTray",
+            false
+        ));
     }
 
     #[test]

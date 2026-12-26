@@ -4,17 +4,15 @@ use std::{
   fs::{self, File},
   io::{Read, Seek, SeekFrom},
   path::{Path, PathBuf},
-  process::{Child, Command, ExitStatus, Stdio},
-  sync::{Arc, Mutex},
+  process::ExitStatus,
   thread,
-  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+  time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::{Value, json};
-use wait_timeout::ChildExt;
 use walkdir::WalkDir;
 
-use crate::{JobCtx, hub, storage::IPC_MAP_KEY};
+use crate::{JobCtx, hub, storage::IPC_MAP_KEY, tools};
 
 const ACCEPTABLE_EXTENSIONS: [&str; 32] = [
   "264", "265", "3g2", "3gp", "asf", "avi", "divx", "flv", "h264", "h265", "hevc",
@@ -55,38 +53,11 @@ pub fn ffmpeg_executable() -> PathBuf {
   MediaTools::from_environment().ffmpeg
 }
 
-/// A bundled sidecar (Tauri `externalBin`: the triple suffix is
-/// stripped by the bundler, leaving `ffmpeg[.exe]` next to the app
-/// binary — or in `../Resources` inside a macOS app bundle).
-fn bundled_tool(name: &str) -> Option<PathBuf> {
-  let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-  let file_name = if cfg!(windows) {
-    format!("{name}.exe")
-  } else {
-    name.to_string()
-  };
-  for candidate in [
-    exe_dir.join(&file_name),
-    exe_dir.join("..").join("Resources").join(&file_name),
-  ] {
-    if candidate.is_file() {
-      return Some(candidate);
-    }
-  }
-  None
-}
-
 impl MediaTools {
   fn from_environment() -> Self {
     Self {
-      ffmpeg: std::env::var_os("VHA_FFMPEG_PATH")
-        .map(PathBuf::from)
-        .or_else(|| bundled_tool("ffmpeg"))
-        .unwrap_or_else(|| PathBuf::from("ffmpeg")),
-      ffprobe: std::env::var_os("VHA_FFPROBE_PATH")
-        .map(PathBuf::from)
-        .or_else(|| bundled_tool("ffprobe"))
-        .unwrap_or_else(|| PathBuf::from("ffprobe")),
+      ffmpeg: tools::ffmpeg_path(),
+      ffprobe: tools::ffprobe_path(),
     }
   }
 
@@ -155,14 +126,9 @@ fn finish_job(ctx: &JobCtx, generation: u64) {
   );
 }
 
-fn kill_and_wait(child: &Arc<Mutex<Child>>) {
-  if let Ok(mut child) = child.lock() {
-    let _ = child.kill();
-    let _ = child.wait();
-  }
-}
-
 /// Run a child process without allowing corrupt media or cancellation to block a job forever.
+/// The wait/cancel/register mechanics live in `tools::run_tool`; this
+/// keeps the media pipeline's `ProcessResult` shape and error wording.
 fn run_process(
   executable: &Path,
   args: Vec<OsString>,
@@ -171,99 +137,19 @@ fn run_process(
   ctx: &JobCtx,
   generation: u64,
 ) -> Result<ProcessResult, String> {
-  if !is_current(ctx, generation) {
-    return Err("Media job was cancelled".to_string());
-  }
-
-  let mut command = Command::new(executable);
-  command
-    .args(args)
-    .stdin(Stdio::null())
-    .stderr(Stdio::null());
-  if capture_stdout {
-    command.stdout(Stdio::piped());
-  } else {
-    command.stdout(Stdio::null());
-  }
-
-  let mut child = command.spawn().map_err(|error| {
-    format!(
-      "Could not start {}: {error}. Install it on PATH or set VHA_FFMPEG_PATH / VHA_FFPROBE_PATH.",
-      executable.display()
-    )
-  })?;
-
-  let stdout_reader = if capture_stdout {
-    child.stdout.take().map(|mut stdout| {
-      thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
-      })
-    })
-  } else {
-    None
-  };
-
-  let child = Arc::new(Mutex::new(child));
-  if !is_current(ctx, generation) {
-    kill_and_wait(&child);
-    return Err("Media job was cancelled".to_string());
-  }
-  let child_id = match ctx.state.register_child(child.clone()) {
-    Ok(child_id) => child_id,
-    Err(error) => {
-      kill_and_wait(&child);
-      return Err(error);
-    }
-  };
-
-  let outcome = (|| -> Result<ProcessResult, String> {
-    let started = Instant::now();
-    let result = loop {
-      if !is_current(ctx, generation) {
-        kill_and_wait(&child);
-        break Err("Media job was cancelled".to_string());
-      }
-
-      let wait_result = child
-        .lock()
-        .map_err(|_| "Child process state is unavailable".to_string())
-        .and_then(|mut child| {
-          child
-            .wait_timeout(Duration::from_millis(100))
-            .map_err(|error| error.to_string())
-        });
-      match wait_result {
-        Ok(Some(status)) => break Ok(status),
-        Ok(None) => {}
-        Err(error) => {
-          kill_and_wait(&child);
-          break Err(format!("Could not wait for {}: {error}", executable.display()));
-        }
-      }
-
-      if started.elapsed() >= timeout {
-        kill_and_wait(&child);
-        break Err(format!("{} timed out after {timeout:?}", executable.display()));
-      }
-    };
-
-    let stdout = match stdout_reader {
-      Some(reader) => reader
-        .join()
-        .map_err(|_| "Could not join the process output reader".to_string())?
-        .map_err(|error| format!("Could not read process output: {error}"))?,
-      None => Vec::new(),
-    };
-
-    Ok(ProcessResult {
-      status: result?,
-      stdout,
-    })
-  })();
-
-  ctx.state.unregister_child(child_id);
-  outcome
+  let output = tools::run_tool(
+    executable,
+    args,
+    timeout,
+    capture_stdout,
+    false,
+    Some((&ctx.infra, generation)),
+  )
+  .map_err(|error| error.to_string())?;
+  Ok(ProcessResult {
+    status: output.status,
+    stdout: output.stdout,
+  })
 }
 
 fn timestamp_ms(time: std::io::Result<SystemTime>) -> u64 {

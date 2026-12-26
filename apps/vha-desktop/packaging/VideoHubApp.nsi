@@ -27,7 +27,7 @@ Unicode true
 ; Paths are anchored to this script's directory so makensis works
 ; from any working directory.
 !define PAYLOAD_DIR "${__FILEDIR__}\..\dist\payload"
-!define APP_ICON "${__FILEDIR__}\..\..\..\src-tauri\icons\icon.ico"
+!define APP_ICON "${__FILEDIR__}\..\assets\icon.ico"
 
 Name "${APP_NAME}"
 OutFile "${__FILEDIR__}\..\dist\VideoHubApp3-Setup.exe"

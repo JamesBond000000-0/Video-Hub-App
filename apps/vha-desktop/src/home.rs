@@ -33,21 +33,11 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use crate::bins::BinsFile;
-use crate::contact_sheet::{
-    SHEET_COLUMNS, SHEET_GAP, SHEET_TILE_H, SHEET_TILE_W, compose_sheet, load_thumbnail, save_sheet,
-};
-use crate::export::csv::{input_dir_paths, metadata_csv};
-use crate::export::nfo::{nfo_export_note, write_nfo_files};
 use crate::i18n::{t, t_args};
-use crate::metadata_write::{
-    metadata_targets, metadata_write_note, output_dir_is_source_dir, write_metadata_targets,
-};
 use crate::persons::{
     PersonVm, crop_kind_for, display_crop_face_ids, persons_from_payload, sidebar_person_ids,
 };
-use crate::playlists::{
-    Playlist, PlaylistItem, PlaylistsFile, add_item, contains_path, unique_name,
-};
+use crate::playlists::{PlaylistItem, PlaylistsFile, contains_path};
 use crate::protocol::{face_crop_url, media_url};
 use crate::query::{
     DupMode, GridRow, RangeState, SortMode, TokenMode, apply_duplicate_filter,
@@ -59,6 +49,7 @@ use crate::tags::{
     TagMutation, display_tags, item_matches_tag_filters, manual_tag_suggestion,
 };
 
+mod actions;
 mod bins_panel;
 mod duplicates_panel;
 mod export_ui;
@@ -66,6 +57,8 @@ mod filters;
 mod grid;
 mod lookup_panel;
 mod meta_editor;
+mod persist;
+mod popover_shell;
 mod playlists_panel;
 mod semantic_ui;
 mod series_panel;
@@ -90,8 +83,11 @@ use self::semantic_ui::{
     sort_by_similarity,
 };
 use self::export_ui::{
-    CONTACT_SHEET_MAX_TILES, SubtitleFormat, contact_sheet_batch, contact_sheet_sources,
-    reveal_in_file_manager, start_subtitle_export, transcription_queue,
+    SubtitleFormat, reveal_in_file_manager, start_subtitle_export, transcription_queue,
+};
+use self::actions::{
+    add_to_playlist, confirm_delete, create_playlist_with_items, start_contact_sheet_export,
+    start_csv_export, start_metadata_export, start_nfo_export,
 };
 use self::filters::TagFilterRow;
 pub(crate) use self::grid::ViewMode;
@@ -106,10 +102,7 @@ use self::grid::{
     visible_rows_for,
 };
 use self::meta_editor::{ExtendedPropertiesEditor, MetaEditor};
-use self::playlists_panel::{
-    PlaylistPanel, copy_playlist_thumbnails, new_playlist_id, persist_playlists,
-    playlist_item_from_grid_item,
-};
+use self::playlists_panel::{PlaylistPanel, playlist_item_from_grid_item};
 pub(crate) use self::playlists_panel::hub_asset_folder;
 use self::smart_bins_panel::SmartBinsPanel;
 pub use self::tiles::{GridItem, map_images};
@@ -919,26 +912,351 @@ fn file_notes_token_matches(
     token_set_substring_matches(haystack, tokens, mode)
 }
 
-/// Compile one regex search pattern once (case-insensitive, per
-/// Angular `regexSearchPipe`); empty pattern ⇒ `None` (pass-all,
-/// no error). The pipeline compiles at most once per render cycle
-/// from the pattern and matches with the compiled form — never
-/// per item (Task 1 carry-forward).
-fn compile_regex_pattern(pattern: &str) -> Option<regex::Regex> {
-    if pattern.is_empty() {
-        None
-    } else {
-        regex::RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .build()
-            .ok()
-    }
+/// Regex compilation lives in core (`vha_core::query`, moved in
+/// Task 14) so the production path IS the unit-tested predicate
+/// path; the desktop `query` module delegates both fns.
+use crate::query::{compile_regex_pattern, regex_pattern_is_invalid};
+
+/// --- Query pipeline (Phase 3 Slice 7, extracted Task 5) ---
+/// Order: the pre-existing search/person/tag stage first (the main
+/// search ALWAYS uses the slice-3 fields — ruling (a) reverted
+/// Task 2's magic semantics switch), then in Angular
+/// `home.component.html` order: playlistOnly → favoritesOnly →
+/// hideOffline → folder/file token sets → notes tokens → magic
+/// (its own stage + string) → regex → fuzzy → startsWith →
+/// duplicates (Length→Size→Hash) → ranges → sort. Token sets apply
+/// as-is like the tag sets (empty = pass; the settings toggle-off
+/// gesture clears a set — no double-gating here). The
+/// magic/regex/fuzzy/startsWith strings are toggle-gated (spec
+/// Goal 6; Angular clears magic/fuzzy/startsWith strings on
+/// toggle-off). This is the verbatim render body, parametrized by
+/// [`QueryPipelineInput`] so each stage is unit-testable without a
+/// component; `query.rs` predicates/sort stay where they are.
+pub(crate) struct QueryPipelineInput<'a> {
+    pub items: &'a [GridItem],
+    pub query: &'a str,
+    pub person_filter: &'a str,
+    pub persons: &'a [PersonVm],
+    pub manual_tags_on: bool,
+    pub auto_file_on: bool,
+    pub auto_folder_on: bool,
+    pub tag_colors: &'a Value,
+    pub tag_union: &'a [String],
+    pub tag_intersection: &'a [String],
+    pub tag_exclusion: &'a [String],
+    pub playlist_only_on: bool,
+    pub favorites_only_on: bool,
+    pub hide_offline_on: bool,
+    pub connected_sources: &'a std::collections::HashSet<i64>,
+    pub folder_union: &'a [String],
+    pub folder_intersection: &'a [String],
+    pub folder_exclusion: &'a [String],
+    pub file_union: &'a [String],
+    pub file_intersection: &'a [String],
+    pub file_exclusion: &'a [String],
+    pub notes_tokens: &'a [String],
+    pub transcript_tokens: &'a [String],
+    pub transcript_index: &'a std::collections::HashMap<String, String>,
+    pub extended_properties: &'a crate::extended_properties::ExtendedPropertiesFile,
+    pub extended_tokens: &'a [String],
+    pub magic_on: bool,
+    pub magic_string: &'a str,
+    pub regex_on: bool,
+    pub regex_query: &'a str,
+    pub fuzzy_on: bool,
+    pub fuzzy_query: &'a str,
+    pub starts_with_on: bool,
+    pub starts_with_query: &'a str,
+    pub dup_length_on: bool,
+    pub dup_size_on: bool,
+    pub dup_hash_on: bool,
+    pub duration_filter_on: bool,
+    pub duration_range: RangeState,
+    pub size_filter_on: bool,
+    pub size_range: RangeState,
+    pub times_played_filter_on: bool,
+    pub times_played_range: RangeState,
+    pub year_filter_on: bool,
+    pub year_range: RangeState,
+    pub resolution_filter_on: bool,
+    pub resolution_range: RangeState,
+    pub star_filter_on: bool,
+    pub star_range: RangeState,
+    pub semantic_on: bool,
+    pub semantic_query: &'a str,
+    pub similar_target: Option<&'a str>,
+    pub semantic_embedding: Option<&'a (String, Arc<Vec<f32>>)>,
+    pub semantic_index: &'a std::collections::HashMap<String, vha_core::semantic::SemanticEntry>,
+    pub sort_mode: SortMode,
+    pub sort_shuffle_seed: u64,
+    pub mode: ViewMode,
+    pub show_folders: bool,
+    pub randomize_folders_screenshots: bool,
+    pub nav_path: &'a str,
 }
 
-/// Whether a regex pattern is invalid (non-empty and fails to
-/// compile) — the pass-all + error-note condition.
-fn regex_pattern_is_invalid(pattern: &str) -> bool {
-    !pattern.is_empty() && compile_regex_pattern(pattern).is_none()
+pub(crate) struct QueryPipelineOutput {
+    /// Display rows after every stage including the folder stage and
+    /// the sort; the exact `rows` value the render consumed before.
+    pub rows: Vec<GridRow>,
+    /// `filtered.len()` before sorting (Angular countPipe position;
+    /// sorting never changes the count).
+    pub filtered_count: usize,
+    /// Whether the folder stage applied; the render gates the
+    /// breadcrumb affordances on it.
+    pub folder_active: bool,
+    /// `filters.regex_on && regex_pattern_is_invalid(...)`: drives
+    /// the regex input error note (and repeats the `use_effect` sync
+    /// from `filters.regex_query`, unchanged).
+    pub regex_is_error: bool,
+    /// Any duplicate toggle on; the toolbar sort control is disabled
+    /// while this holds.
+    pub any_dup_on: bool,
+}
+
+pub(crate) fn run_query_pipeline(input: &QueryPipelineInput<'_>) -> QueryPipelineOutput {
+    let mut filtered: Vec<GridItem> = input
+        .items
+        .iter()
+        .filter(|item| {
+            matches_search(item, input.query)
+                && matches_person_filter(&item.hash, input.person_filter, input.persons)
+                && matches_tag_filters_for_item(
+                    item,
+                    input.manual_tags_on,
+                    input.auto_file_on,
+                    input.auto_folder_on,
+                    input.tag_colors,
+                    input.tag_union,
+                    input.tag_intersection,
+                    input.tag_exclusion,
+                )
+        })
+        .cloned()
+        .collect();
+    if input.playlist_only_on {
+        filtered.retain(|item| item.playlist.is_some());
+    }
+    if input.favorites_only_on {
+        filtered.retain(|item| item.stars == 5.5);
+    }
+    if input.hide_offline_on {
+        filtered.retain(|item| input.connected_sources.contains(&(item.input_source as i64)));
+    }
+    filtered.retain(|item| {
+        folder_token_matches(&item.partial_path, input.folder_union, TokenMode::Union)
+            && folder_token_matches(
+                &item.partial_path,
+                input.folder_intersection,
+                TokenMode::Intersection,
+            )
+            && folder_token_matches(
+                &item.partial_path,
+                input.folder_exclusion,
+                TokenMode::Exclusion,
+            )
+            && file_notes_token_matches(item, &item.file_name, input.file_union, TokenMode::Union)
+            && file_notes_token_matches(
+                item,
+                &item.file_name,
+                input.file_intersection,
+                TokenMode::Intersection,
+            )
+            && file_notes_token_matches(
+                item,
+                &item.file_name,
+                input.file_exclusion,
+                TokenMode::Exclusion,
+            )
+            && file_notes_token_matches(item, &item.notes, input.notes_tokens, TokenMode::Intersection)
+    });
+    // Transcript tokens (AND, case-insensitive substrings over the
+    // lowercased sidecar text indexed for this hub): an item without a
+    // transcript never matches a non-empty token set.
+    filtered.retain(|item| {
+        transcript_matches(
+            input.transcript_index.get(&item.hash).map(String::as_str),
+            input.transcript_tokens,
+        )
+    });
+    // Extended properties (`key=value` AND tokens over the open hub's
+    // sidecar entries): an item with no properties only matches an
+    // empty token set (see `filter_matches`).
+    filtered.retain(|item| {
+        crate::extended_properties::filter_matches(
+            input.extended_properties.for_hash(&item.hash),
+            input.extended_tokens,
+        )
+    });
+    // Magic (toggle-gated, ruling (a)): its OWN stage over its own
+    // string, independent of the main search above. Person display
+    // names per video hash: `persons_from_payload` display names
+    // (incl. `Person N` fallback) of every person whose
+    // `video_hashes` contains the item hash — the shell's reverse
+    // index for Angular's per-item `persons` ids. Built only when
+    // magic can engage.
+    if input.magic_on && !input.magic_string.is_empty() {
+        let mut magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for person in input.persons {
+            for hash in &person.video_hashes {
+                magic_names_by_hash
+                    .entry(hash.clone())
+                    .or_default()
+                    .push(person.display_name.clone());
+            }
+        }
+        let empty_names: Vec<String> = Vec::new();
+        filtered.retain(|item| {
+            magic_matches(
+                &item.partial_path,
+                &item.file_name,
+                &item.tags,
+                magic_names_by_hash.get(&item.hash).unwrap_or(&empty_names),
+                input.transcript_index.get(&item.hash).map(String::as_str),
+                input.magic_string,
+            )
+        });
+    }
+    // Regex (toggle-gated): compiled once per call; invalid ⇒
+    // pass-all (compiled stays None) with the error note shown at
+    // the regex input in the filters panel below.
+    let regex_compiled = if input.regex_on {
+        compile_regex_pattern(input.regex_query)
+    } else {
+        None
+    };
+    let regex_is_error = input.regex_on && regex_pattern_is_invalid(input.regex_query);
+    if let Some(compiled) = &regex_compiled {
+        filtered.retain(|item| compiled.is_match(&item.file_name));
+    }
+    // Fuzzy (toggle-gated): when engaged (>= 3 chars, Some), its
+    // score order replaces the input order and sorting is skipped
+    // below. Later retain stages preserve that order.
+    let mut fuzzy_active = false;
+    if input.fuzzy_on && input.fuzzy_query.chars().count() >= 3 {
+        // fuzzy_rank consumes the vec; its None path (query < 3) is
+        // excluded by the gate above, so the None arm is unreachable
+        // but must still produce a vec for the compiler.
+        match fuzzy_rank(filtered, input.fuzzy_query) {
+            Some(ranked) => {
+                filtered = ranked;
+                fuzzy_active = true;
+            }
+            None => filtered = Vec::new(),
+        }
+    }
+    if input.starts_with_on {
+        filtered.retain(|item| starts_with_matches(&item.clean_name, input.starts_with_query));
+    }
+    // Duplicates (Angular order Length→Size→Hash when several are
+    // on); sorting is skipped while any duplicate toggle is on.
+    let any_dup_on = input.dup_length_on || input.dup_size_on || input.dup_hash_on;
+    if input.dup_length_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Length);
+    }
+    if input.dup_size_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Size);
+    }
+    if input.dup_hash_on {
+        filtered = apply_duplicate_filter(filtered, DupMode::Hash);
+    }
+    // Ranges (only when their toggles are on; strict bounds).
+    // timesPlayed's right bound gets +1 per the Angular pipe;
+    // a missing year never matches; star uses the pipe's
+    // `stars || 0.5` value (0 ⇒ 0.5 sentinel).
+    if input.duration_filter_on {
+        filtered.retain(|item| in_strict_range(item.duration, &input.duration_range));
+    }
+    if input.size_filter_on {
+        filtered.retain(|item| in_strict_range(item.file_size as f64, &input.size_range));
+    }
+    if input.times_played_filter_on {
+        let range = RangeState {
+            left: input.times_played_range.left,
+            right: input.times_played_range.right + 1.0,
+        };
+        filtered.retain(|item| in_strict_range(item.times_played as f64, &range));
+    }
+    if input.year_filter_on {
+        let range = input.year_range;
+        filtered.retain(|item| {
+            item.year
+                .map(|year| in_strict_range(year as f64, &range))
+                .unwrap_or(false)
+        });
+    }
+    if input.resolution_filter_on {
+        filtered.retain(|item| in_strict_range(item.res_bucket, &input.resolution_range));
+    }
+    if input.star_filter_on {
+        let range = input.star_range;
+        filtered.retain(|item| {
+            let value = if item.stars == 0.0 { 0.5 } else { item.stars };
+            in_strict_range(value, &range)
+        });
+    }
+    // Semantic search (embedding-based): the active query vector is the
+    // context-menu similar target when set, else the cached text
+    // embedding (only while it still matches the input). Items without a
+    // stored embedding are excluded while a query is active; an empty
+    // query passes everything (AND with the filters above).
+    let semantic_vector_now = if input.semantic_on {
+        active_semantic_vector(
+            input.semantic_query,
+            input.similar_target,
+            input.semantic_embedding,
+            input.semantic_index,
+        )
+    } else {
+        None
+    };
+    let semantic_scores_now: Option<std::collections::HashMap<String, f64>> = semantic_vector_now
+        .as_deref()
+        .map(|query| semantic_scores(query, input.semantic_index));
+    if let Some(scores) = &semantic_scores_now {
+        filtered.retain(|item| scores.contains_key(&item.hash));
+        // Similarity sort is meaningful only with a query; without one
+        // the sort stage keeps the traditional order (Similarity is a
+        // no-op there, like Default).
+        if input.sort_mode == SortMode::Similarity {
+            sort_by_similarity(&mut filtered, scores);
+        }
+    }
+    // Toolbar count = filtered length before sorting (Angular
+    // countPipe position; sorting never changes the count). The
+    // count stays pre-folder-collapse: folder synthetics never
+    // change it.
+    let filtered_count = filtered.len();
+    let folder_active = folder_stage_active(input.show_folders, input.mode);
+    // Folder stage (Slice 8, Task 2): AFTER the count, BEFORE
+    // sorting, only when showFolders is on in a folder-capable
+    // view (`folder_stage_active` — the {Thumbnail, Files, Clips}
+    // set). Sorting then operates on rows
+    // (`sort_rows`, UP pinned first); without folders the existing
+    // file sort applies unchanged. Either sort is skipped while
+    // any duplicate toggle is on or fuzzy is active (the fuzzy /
+    // duplicate order stands).
+    let rows: Vec<GridRow> = if folder_active {
+        let mut folded = folder_view(filtered, input.nav_path, input.randomize_folders_screenshots);
+        if !any_dup_on && !fuzzy_active {
+            sort_rows(&mut folded, input.sort_mode, input.sort_shuffle_seed);
+        }
+        folded
+    } else {
+        let mut files = filtered;
+        if !any_dup_on && !fuzzy_active {
+            sort_items(&mut files, input.sort_mode, input.sort_shuffle_seed);
+        }
+        files.into_iter().map(GridRow::File).collect()
+    };
+    QueryPipelineOutput {
+        rows,
+        filtered_count,
+        folder_active,
+        regex_is_error,
+        any_dup_on,
+    }
 }
 
 /// Render one range bound for its numeric input: infinite bounds
@@ -970,12 +1288,10 @@ fn parse_bound(raw: &str, empty_default: f64) -> Option<f64> {
 }
 
 /// Time-nanos seed for Random-sort reseeding on (re)selection
-/// (same source as the App-side initial seed).
+/// (shared with the App-side initial seed via
+/// [`crate::helpers::shuffle_seed_from_time`]).
 fn seed_from_time() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
+    crate::helpers::shuffle_seed_from_time()
 }
 
 /// Full media path for an item: inputDirs[inputSource].path +
@@ -1755,6 +2071,13 @@ pub fn HomeView(
     // Details row can be mounted simultaneously — a row attempt
     // never mirrors into the same item's pane (probe (d)).
     let rename_attempt = use_signal(|| None::<(usize, bool)>);
+    // Memo caches for the per-render derivations below (items from the
+    // hub object, persons from the face payload): keyed by exact value
+    // equality, so a hit is behavior-identical to recomputing. Declared
+    // before the no-hub early return (hooks rule); accessed only via
+    // write guards here, never subscribed to.
+    let mut items_cache = use_signal(|| None::<(Value, Vec<GridItem>)>);
+    let mut persons_cache = use_signal(|| None::<(Value, Vec<PersonVm>)>);
     // Regex error-flag sync (Task 2): the App-owned `regex_error`
     // Signal mirrors "current pattern is invalid" for Task 3's
     // note styling. The pipeline/toolbar use the same render's
@@ -1785,13 +2108,36 @@ pub fn HomeView(
         };
     };
 
-    let items = map_images(&hub_object);
-    // Persons derived from the slim payload each render (model
-    // mismatch / missing index simply yields no persons, so the
-    // sidebar stays hidden). The per-render `map_images` cost on
-    // mousemove (HANDOVER residual) is out of scope here.
+    // Memoized derivations (see cache declarations above): scroll /
+    // mousemove re-renders reuse the previous result while the hub
+    // object / face payload are unchanged.
+    let items = {
+        let mut cache = items_cache.write();
+        match cache.as_ref() {
+            Some((cached_hub, cached_items)) if *cached_hub == hub_object => cached_items.clone(),
+            _ => {
+                let items = map_images(&hub_object);
+                *cache = Some((hub_object.clone(), items.clone()));
+                items
+            }
+        }
+    };
     let face_payload = face_index.read().clone();
-    let persons = persons_from_payload(&face_payload);
+    // Persons derived from the slim payload (model mismatch / missing
+    // index simply yields no persons, so the sidebar stays hidden).
+    let persons = {
+        let mut cache = persons_cache.write();
+        match cache.as_ref() {
+            Some((cached_payload, cached_persons)) if *cached_payload == face_payload => {
+                cached_persons.clone()
+            }
+            _ => {
+                let persons = persons_from_payload(&face_payload);
+                *cache = Some((face_payload.clone(), persons.clone()));
+                persons
+            }
+        }
+    };
     let person_filter_now = person_filter.read().clone();
     // The side rail is the persons list: shown when that sidebar is
     // enabled, not hidden by the `hideSidebar` shortcut toggle, and
@@ -1814,47 +2160,18 @@ pub fn HomeView(
         .get("tagColors")
         .cloned()
         .unwrap_or(Value::Null);
-    // --- Query pipeline (Phase 3 Slice 7) ---
-    // Order: the pre-existing search/person/tag stage first (the
-    // main search ALWAYS uses the slice-3 fields — ruling (a)
-    // reverted Task 2's magic semantics switch), then in Angular
-    // `home.component.html` order: playlistOnly → favoritesOnly →
-    // hideOffline → folder/file token sets → notes tokens → magic
-    // (its own stage + string) → regex → fuzzy → startsWith →
-    // duplicates (Length→Size→Hash) → ranges → sort. Token sets
-    // apply as-is like the tag sets above (empty = pass; the
-    // settings toggle-off gesture clears a set — no
-    // double-gating here). The magic/regex/fuzzy/startsWith
-    // strings are toggle-gated (spec Goal 6; Angular clears
-    // magic/fuzzy/startsWith strings on toggle-off).
-    let mut filtered: Vec<GridItem> = items
-        .iter()
-        .filter(|item| {
-            matches_search(item, &query_now)
-                && matches_person_filter(&item.hash, &person_filter_now, &persons)
-                && matches_tag_filters_for_item(
-                    item,
-                    manual_tags_on,
-                    auto_file_on,
-                    auto_folder_on,
-                    &tag_colors,
-                    &union_now,
-                    &intersection_now,
-                    &exclusion_now,
-                )
-        })
-        .cloned()
-        .collect();
-    if filters.playlist_only_on {
-        filtered.retain(|item| item.playlist.is_some());
-    }
-    if filters.favorites_only_on {
-        filtered.retain(|item| item.stars == 5.5);
-    }
-    if filters.hide_offline_on {
-        let connected = filters.connected_sources.read().clone();
-        filtered.retain(|item| connected.contains(&(item.input_source as i64)));
-    }
+    // Query pipeline snapshot (Task 5): every Signal the render
+    // body read is cloned HERE, in the original read order, and the
+    // pure `run_query_pipeline` runs the verbatim stage sequence
+    // (see its doc comment). The locals the toolbar/grid still use
+    // (`union_now`, `extended_properties_now`, `semantic_index_now`,
+    // `transcript_index_now`, `nav_path_now`) were read at their
+    // original sites and are now read once here and shared — a
+    // Signal read is idempotent within one render, so sharing the
+    // snapshot changes nothing.
+    let mode = *view_mode.read();
+    let show_folders_now = *show_folders.read();
+    let nav_path_now = folder_path.read().clone();
     let folder_union_now = filters.folder_union.read().clone();
     let folder_intersection_now = filters.folder_intersection.read().clone();
     let folder_exclusion_now = filters.folder_exclusion.read().clone();
@@ -1862,241 +2179,103 @@ pub fn HomeView(
     let file_intersection_now = filters.file_intersection.read().clone();
     let file_exclusion_now = filters.file_exclusion.read().clone();
     let notes_now = filters.notes_tokens.read().clone();
-    filtered.retain(|item| {
-        folder_token_matches(&item.partial_path, &folder_union_now, TokenMode::Union)
-            && folder_token_matches(
-                &item.partial_path,
-                &folder_intersection_now,
-                TokenMode::Intersection,
-            )
-            && folder_token_matches(
-                &item.partial_path,
-                &folder_exclusion_now,
-                TokenMode::Exclusion,
-            )
-            && file_notes_token_matches(item, &item.file_name, &file_union_now, TokenMode::Union)
-            && file_notes_token_matches(
-                item,
-                &item.file_name,
-                &file_intersection_now,
-                TokenMode::Intersection,
-            )
-            && file_notes_token_matches(
-                item,
-                &item.file_name,
-                &file_exclusion_now,
-                TokenMode::Exclusion,
-            )
-            && file_notes_token_matches(item, &item.notes, &notes_now, TokenMode::Intersection)
-    });
-    // Transcript tokens (AND, case-insensitive substrings over the
-    // lowercased sidecar text indexed for this hub): an item without a
-    // transcript never matches a non-empty token set. The index is
-    // rebuilt on hub open and refreshed per finished transcription;
-    // reading it here keeps the grid subscribed to those refreshes.
     let transcript_tokens_now = transcript_tokens.read().clone();
-    // Arc clone: the index map itself is shared, not copied.
     let transcript_index_now = transcript_index.read().clone();
-    filtered.retain(|item| {
-        transcript_matches(
-            transcript_index_now.get(&item.hash).map(String::as_str),
-            &transcript_tokens_now,
-        )
-    });
-    // Extended properties (`key=value` AND tokens over the open hub's
-    // sidecar entries): an item with no properties only matches an
-    // empty token set (see `filter_matches`). The snapshot also feeds
-    // the details editor and the CSV export below.
-    let extended_properties_now = extended_properties.read().clone();
     let extended_tokens_now = extended_property_tokens.read().clone();
-    filtered.retain(|item| {
-        crate::extended_properties::filter_matches(
-            extended_properties_now.for_hash(&item.hash),
-            &extended_tokens_now,
-        )
-    });
-    // Magic (toggle-gated, ruling (a)): its OWN stage over its own
-    // string, independent of the main search above. Person
-    // display names per video hash: `persons_from_payload` display
-    // names (incl. `Person N` fallback) of every person whose
-    // `video_hashes` contains the item hash — the shell's reverse
-    // index for Angular's per-item `persons` ids. Built only when
-    // magic can engage.
+    let extended_properties_now = extended_properties.read().clone();
     let magic_now = filters.magic_string.read().clone();
-    if filters.magic_on && !magic_now.is_empty() {
-        let mut magic_names_by_hash: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        for person in &persons {
-            for hash in &person.video_hashes {
-                magic_names_by_hash
-                    .entry(hash.clone())
-                    .or_default()
-                    .push(person.display_name.clone());
-            }
-        }
-        let empty_names: Vec<String> = Vec::new();
-        filtered.retain(|item| {
-            magic_matches(
-                &item.partial_path,
-                &item.file_name,
-                &item.tags,
-                magic_names_by_hash.get(&item.hash).unwrap_or(&empty_names),
-                transcript_index_now.get(&item.hash).map(String::as_str),
-                &magic_now,
-            )
-        });
-    }
-    // Regex (toggle-gated): compiled once this render; invalid ⇒
-    // pass-all (compiled stays None) with the error note shown at
-    // the regex input in the filters panel below.
-    let regex_now = filters.regex_query.read().clone();
-    let regex_compiled = if filters.regex_on {
-        compile_regex_pattern(&regex_now)
+    let regex_now_text_snapshot = filters.regex_query.read().clone();
+    let fuzzy_now_text_snapshot = filters.fuzzy_query.read().clone();
+    let starts_with_now_text_snapshot = filters.starts_with_query.read().clone();
+    // Hide-offline only: clone the connected set solely when the
+    // toggle would retain on it (an always-clone also subscribes
+    // the component to the Signal every render). Off ⇒ empty set,
+    // which the pipeline only consults under the same toggle.
+    let connected_now = if filters.hide_offline_on {
+        filters.connected_sources.read().clone()
     } else {
-        None
+        std::collections::HashSet::new()
     };
-    let regex_is_error = filters.regex_on && regex_pattern_is_invalid(&regex_now);
-    if let Some(compiled) = &regex_compiled {
-        filtered.retain(|item| compiled.is_match(&item.file_name));
-    }
-    // Fuzzy (toggle-gated): when engaged (>= 3 chars, Some), its
-    // score order replaces the input order and sorting is skipped
-    // below. Later retain stages preserve that order.
-    let fuzzy_now = filters.fuzzy_query.read().clone();
-    let mut fuzzy_active = false;
-    if filters.fuzzy_on && fuzzy_now.chars().count() >= 3 {
-        // fuzzy_rank consumes the vec; its None path (query < 3) is
-        // excluded by the gate above, so the None arm is unreachable
-        // but must still produce a vec for the compiler.
-        match fuzzy_rank(filtered, &fuzzy_now) {
-            Some(ranked) => {
-                filtered = ranked;
-                fuzzy_active = true;
-            }
-            None => filtered = Vec::new(),
-        }
-    }
-    if filters.starts_with_on {
-        let needle = filters.starts_with_query.read().clone();
-        filtered.retain(|item| starts_with_matches(&item.clean_name, &needle));
-    }
-    // Duplicates (Angular order Length→Size→Hash when several are
-    // on); sorting is skipped while any duplicate toggle is on.
-    let any_dup_on = filters.dup_length_on || filters.dup_size_on || filters.dup_hash_on;
-    if filters.dup_length_on {
-        filtered = apply_duplicate_filter(filtered, DupMode::Length);
-    }
-    if filters.dup_size_on {
-        filtered = apply_duplicate_filter(filtered, DupMode::Size);
-    }
-    if filters.dup_hash_on {
-        filtered = apply_duplicate_filter(filtered, DupMode::Hash);
-    }
-    // Ranges (only when their toggles are on; strict bounds).
-    // timesPlayed's right bound gets +1 per the Angular pipe;
-    // a missing year never matches; star uses the pipe's
-    // `stars || 0.5` value (0 ⇒ 0.5 sentinel).
-    if filters.duration_filter_on {
-        let range = *filters.duration_range.read();
-        filtered.retain(|item| in_strict_range(item.duration, &range));
-    }
-    if filters.size_filter_on {
-        let range = *filters.size_range.read();
-        filtered.retain(|item| in_strict_range(item.file_size as f64, &range));
-    }
-    if filters.times_played_filter_on {
-        let base = *filters.times_played_range.read();
-        let range = RangeState {
-            left: base.left,
-            right: base.right + 1.0,
-        };
-        filtered.retain(|item| in_strict_range(item.times_played as f64, &range));
-    }
-    if filters.year_filter_on {
-        let range = *filters.year_range.read();
-        filtered.retain(|item| {
-            item.year
-                .map(|year| in_strict_range(year as f64, &range))
-                .unwrap_or(false)
-        });
-    }
-    if filters.resolution_filter_on {
-        let range = *filters.resolution_range.read();
-        filtered.retain(|item| in_strict_range(item.res_bucket, &range));
-    }
-    if filters.star_filter_on {
-        let range = *filters.star_range.read();
-        filtered.retain(|item| {
-            let value = if item.stars == 0.0 { 0.5 } else { item.stars };
-            in_strict_range(value, &range)
-        });
-    }
-    // Semantic search (embedding-based): the active query vector is the
-    // context-menu similar target when set, else the cached text
-    // embedding (only while it still matches the input). Items without a
-    // stored embedding are excluded while a query is active; an empty
-    // query passes everything (AND with the filters above).
-    let semantic_index_now = semantic_index.read().clone();
     let semantic_text_now = filters.semantic_query.read().clone();
     let similar_now = filters.similar_target.read().clone();
     let semantic_embedding_now = filters.semantic_embedding.read().clone();
-    let semantic_vector_now = if filters.semantic_on {
-        active_semantic_vector(
-            &semantic_text_now,
-            similar_now.as_deref(),
-            semantic_embedding_now.as_ref(),
-            &semantic_index_now,
-        )
-    } else {
-        None
-    };
-    let semantic_scores_now: Option<std::collections::HashMap<String, f64>> = semantic_vector_now
-        .as_deref()
-        .map(|query| semantic_scores(query, &semantic_index_now));
-    if let Some(scores) = &semantic_scores_now {
-        filtered.retain(|item| scores.contains_key(&item.hash));
-        // Similarity sort is meaningful only with a query; without one
-        // the sort stage keeps the traditional order (Similarity is a
-        // no-op there, like Default).
-        if *filters.sort_mode.read() == SortMode::Similarity {
-            sort_by_similarity(&mut filtered, scores);
-        }
-    }
-    // Toolbar count = filtered length before sorting (Angular
-    // countPipe position; sorting never changes the count). The
-    // count stays pre-folder-collapse: folder synthetics never
-    // change it.
-    let filtered_count = filtered.len();
+    let semantic_index_now = semantic_index.read().clone();
+    let sort_mode_now = *filters.sort_mode.read();
+    let sort_shuffle_seed_now = *filters.sort_shuffle_seed.read();
+    let duration_range_now = *filters.duration_range.read();
+    let size_range_now = *filters.size_range.read();
+    let times_played_range_now = *filters.times_played_range.read();
+    let year_range_now = *filters.year_range.read();
+    let resolution_range_now = *filters.resolution_range.read();
+    let star_range_now = *filters.star_range.read();
+    let pipeline_out = run_query_pipeline(&QueryPipelineInput {
+        items: &items,
+        query: &query_now,
+        person_filter: &person_filter_now,
+        persons: &persons,
+        manual_tags_on,
+        auto_file_on,
+        auto_folder_on,
+        tag_colors: &tag_colors,
+        tag_union: &union_now,
+        tag_intersection: &intersection_now,
+        tag_exclusion: &exclusion_now,
+        playlist_only_on: filters.playlist_only_on,
+        favorites_only_on: filters.favorites_only_on,
+        hide_offline_on: filters.hide_offline_on,
+        connected_sources: &connected_now,
+        folder_union: &folder_union_now,
+        folder_intersection: &folder_intersection_now,
+        folder_exclusion: &folder_exclusion_now,
+        file_union: &file_union_now,
+        file_intersection: &file_intersection_now,
+        file_exclusion: &file_exclusion_now,
+        notes_tokens: &notes_now,
+        transcript_tokens: &transcript_tokens_now,
+        transcript_index: &transcript_index_now,
+        extended_properties: &extended_properties_now,
+        extended_tokens: &extended_tokens_now,
+        magic_on: filters.magic_on,
+        magic_string: &magic_now,
+        regex_on: filters.regex_on,
+        regex_query: &regex_now_text_snapshot,
+        fuzzy_on: filters.fuzzy_on,
+        fuzzy_query: &fuzzy_now_text_snapshot,
+        starts_with_on: filters.starts_with_on,
+        starts_with_query: &starts_with_now_text_snapshot,
+        dup_length_on: filters.dup_length_on,
+        dup_size_on: filters.dup_size_on,
+        dup_hash_on: filters.dup_hash_on,
+        duration_filter_on: filters.duration_filter_on,
+        duration_range: duration_range_now,
+        size_filter_on: filters.size_filter_on,
+        size_range: size_range_now,
+        times_played_filter_on: filters.times_played_filter_on,
+        times_played_range: times_played_range_now,
+        year_filter_on: filters.year_filter_on,
+        year_range: year_range_now,
+        resolution_filter_on: filters.resolution_filter_on,
+        resolution_range: resolution_range_now,
+        star_filter_on: filters.star_filter_on,
+        star_range: star_range_now,
+        semantic_on: filters.semantic_on,
+        semantic_query: &semantic_text_now,
+        similar_target: similar_now.as_deref(),
+        semantic_embedding: semantic_embedding_now.as_ref(),
+        semantic_index: &semantic_index_now,
+        sort_mode: sort_mode_now,
+        sort_shuffle_seed: sort_shuffle_seed_now,
+        mode,
+        show_folders: show_folders_now,
+        randomize_folders_screenshots: display.randomize_folders_screenshots,
+        nav_path: &nav_path_now,
+    });
+    let rows = pipeline_out.rows;
+    let filtered_count = pipeline_out.filtered_count;
     let has_items = !items.is_empty();
-    let mode = *view_mode.read();
-    let show_folders_now = *show_folders.read();
-    let folder_active = folder_stage_active(show_folders_now, mode);
-    let nav_path_now = folder_path.read().clone();
-    // Folder stage (Slice 8, Task 2): AFTER the count, BEFORE
-    // sorting, only when showFolders is on in a folder-capable
-    // view (`folder_stage_active` — the {Thumbnail, Files, Clips}
-    // set). Sorting then operates on rows
-    // (`sort_rows`, UP pinned first); without folders the existing
-    // file sort applies unchanged. Either sort is skipped while
-    // any duplicate toggle is on or fuzzy is active (the fuzzy /
-    // duplicate order stands).
-    let rows: Vec<GridRow> = if folder_active {
-        let mut folded = folder_view(filtered, &nav_path_now, display.randomize_folders_screenshots);
-        if !any_dup_on && !fuzzy_active {
-            let sort_now = *filters.sort_mode.read();
-            let seed = *filters.sort_shuffle_seed.read();
-            sort_rows(&mut folded, sort_now, seed);
-        }
-        folded
-    } else {
-        let mut files = filtered;
-        if !any_dup_on && !fuzzy_active {
-            let sort_now = *filters.sort_mode.read();
-            let seed = *filters.sort_shuffle_seed.read();
-            sort_items(&mut files, sort_now, seed);
-        }
-        files.into_iter().map(GridRow::File).collect()
-    };
+    let folder_active = pipeline_out.folder_active;
+    let regex_is_error = pipeline_out.regex_is_error;
+    let any_dup_on = pipeline_out.any_dup_on;
     // Batch Select-all-visible target: real file indices from the
     // display rows only — folder/UP synthetics are excluded from
     // selection (navigation-only, never batch/open targets). When
@@ -2433,9 +2612,9 @@ pub fn HomeView(
     }
     let mut magic_mounted_input = search_inputs_mounted;
     let mut fuzzy_mounted_input = search_inputs_mounted;
-    let regex_now_text = regex_now.clone();
-    let fuzzy_now_text = fuzzy_now.clone();
-    let starts_with_now_text = filters.starts_with_query.read().clone();
+    let regex_now_text = regex_now_text_snapshot.clone();
+    let fuzzy_now_text = fuzzy_now_text_snapshot.clone();
+    let starts_with_now_text = starts_with_now_text_snapshot.clone();
     // Range rows: (input-id prefix, label, toggle-on, current
     // bounds, left-clear default, Signal). Left-clear defaults
     // per ruling (d): 0 everywhere except timesPlayed (-1).
@@ -2866,220 +3045,65 @@ pub fn HomeView(
                 button {
                     class: "btn",
                     title: t("home.csv.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
+                    onclick: {
                         let hub = csv_hub.clone();
-                        let extended = csv_extended.read().clone();
-                        let mut open = export_dialog_open;
-                        let mut note = csv_export_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new()
-                                .set_file_name("video-hub-metadata.csv")
-                                .add_filter("CSV", &["csv"])
-                                .save_file()
-                                .await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let path = handle.path().to_path_buf();
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            std::thread::spawn(move || {
-                                let images = hub
-                                    .get("images")
-                                    .and_then(Value::as_array)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let csv = metadata_csv(&images, &input_dir_paths(&hub), &extended);
-                                let note_text = match std::fs::write(&path, csv.as_bytes()) {
-                                    Ok(()) => t_args(
-                                        "home.csv.exported",
-                                        &[("path", &path.display().to_string())],
-                                    ),
-                                    Err(error) => t_args(
-                                        "home.csv.failed",
-                                        &[("error", &error.to_string())],
-                                    ),
-                                };
-                                let _ = tx.send(note_text);
-                            });
-                            if let Ok(note_text) = rx.await {
-                                note.set(note_text);
-                            }
-                        });
+                        let extended_signal = csv_extended;
+                        move |_| {
+                            let extended = extended_signal.read().clone();
+                            start_csv_export(hub.clone(), extended, export_dialog_open, csv_export_status);
+                        }
                     },
                     {t("home.csv.button")}
                 }
                 button {
                     class: "btn",
                     title: t("home.nfo.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
+                    onclick: {
                         let hub = nfo_hub.clone();
-                        let mut open = export_dialog_open;
-                        let mut note = nfo_export_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let root = handle.path().to_path_buf();
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            std::thread::spawn(move || {
-                                let images = hub
-                                    .get("images")
-                                    .and_then(Value::as_array)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let note_text = match write_nfo_files(&root, &images) {
-                                    Ok((written, skipped)) => {
-                                        nfo_export_note(written, skipped)
-                                    }
-                                    Err(error) => {
-                                        t_args("home.nfo.failed", &[("error", &error.to_string())])
-                                    }
-                                };
-                                let _ = tx.send(note_text);
-                            });
-                            if let Ok(note_text) = rx.await {
-                                note.set(note_text);
-                            }
-                        });
+                        move |_| start_nfo_export(hub.clone(), export_dialog_open, nfo_export_status)
                     },
                     {t("home.nfo.button")}
                 }
                 button {
                     class: "btn",
                     title: t("home.metadata.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
+                    onclick: {
                         let hub = metadata_hub.clone();
                         let items_now = metadata_items.clone();
                         let display = metadata_display.clone();
                         let selected = metadata_selection.clone();
-                        let mut open = export_dialog_open;
-                        let mut note = metadata_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new().pick_folder().await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let root = handle.path().to_path_buf();
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            std::thread::spawn(move || {
-                                let targets =
-                                    metadata_targets(&root, &hub, &items_now, &display, &selected);
-                                let note_text = if targets.is_empty() {
-                                    t("home.metadata.noTargets")
-                                } else if targets
-                                    .iter()
-                                    .any(|target| output_dir_is_source_dir(&target.input, &root))
-                                {
-                                    t("home.metadata.sameFolder")
-                                } else {
-                                    let summary = write_metadata_targets(&targets);
-                                    metadata_write_note(
-                                        summary.written,
-                                        summary.skipped,
-                                        summary.failed,
-                                    )
-                                };
-                                let _ = tx.send(note_text);
-                            });
-                            if let Ok(note_text) = rx.await {
-                                note.set(note_text);
-                            }
-                        });
+                        move |_| {
+                            start_metadata_export(
+                                hub.clone(),
+                                items_now.clone(),
+                                display.clone(),
+                                selected.clone(),
+                                export_dialog_open,
+                                metadata_status,
+                            );
+                        }
                     },
                     {t("home.metadata.button")}
                 }
                 button {
                     class: "btn",
                     title: t("home.contactSheet.title"),
-                    onclick: move |_| {
-                        if *export_dialog_open.read() {
-                            return;
-                        }
-                        export_dialog_open.set(true);
-                        let display = sheet_display.clone();
-                        let items_for_sheet = sheet_items.clone();
+                    onclick: {
                         let hub = sheet_hub.clone();
-                        let hub_path_now = hub_path.read().clone();
-                        let mut open = export_dialog_open;
-                        let mut note = sheet_status;
-                        spawn(async move {
-                            let picked = rfd::AsyncFileDialog::new()
-                                .set_file_name("contact-sheet.png")
-                                .add_filter("PNG", &["png"])
-                                .save_file()
-                                .await;
-                            open.set(false);
-                            let Some(handle) = picked else { return };
-                            let Some(asset_folder) = hub_asset_folder(&hub_path_now, &hub) else {
-                                note.set(t("home.contactSheet.noAssetFolder"));
-                                return;
-                            };
-                            let sources =
-                                contact_sheet_sources(&items_for_sheet, &display, &asset_folder);
-                            let (sources, truncated) = contact_sheet_batch(&sources);
-                            let mut tiles = Vec::new();
-                            for source in sources {
-                                if let Some(tile) =
-                                    load_thumbnail(source, SHEET_TILE_W, SHEET_TILE_H)
-                                {
-                                    tiles.push(tile);
-                                }
-                            }
-                            if tiles.is_empty() {
-                                note.set(t("home.contactSheet.noTargets"));
-                                return;
-                            }
-                            let skipped = sources.len() - tiles.len();
-                            let sheet = compose_sheet(
-                                &tiles,
-                                SHEET_COLUMNS,
-                                SHEET_TILE_W,
-                                SHEET_TILE_H,
-                                SHEET_GAP,
+                        let items_for_sheet = sheet_items.clone();
+                        let display = sheet_display.clone();
+                        let hub_path_signal = hub_path;
+                        move |_| {
+                            let hub_path_now = hub_path_signal.read().clone();
+                            start_contact_sheet_export(
+                                hub_path_now,
+                                hub.clone(),
+                                items_for_sheet.clone(),
+                                display.clone(),
+                                export_dialog_open,
+                                sheet_status,
                             );
-                            let limit_note = if truncated {
-                                t_args(
-                                    "home.contactSheet.truncated",
-                                    &[("limit", &CONTACT_SHEET_MAX_TILES.to_string())],
-                                )
-                            } else {
-                                String::new()
-                            };
-                            match save_sheet(handle.path(), &sheet) {
-                                Ok(()) => note.set(if skipped > 0 {
-                                    t_args(
-                                        "home.contactSheet.exportedSkipped",
-                                        &[
-                                            ("written", &tiles.len().to_string()),
-                                            ("skipped", &skipped.to_string()),
-                                            ("limit", &limit_note),
-                                        ],
-                                    )
-                                } else {
-                                    t_args(
-                                        "home.contactSheet.exported",
-                                        &[
-                                            ("written", &tiles.len().to_string()),
-                                            ("limit", &limit_note),
-                                        ],
-                                    )
-                                }),
-                                Err(error) => note.set(t_args(
-                                    "home.contactSheet.failed",
-                                    &[("error", &error.to_string())],
-                                )),
-                            }
-                        });
+                        }
                     },
                     {t("home.contactSheet.button")}
                 }
@@ -5279,20 +5303,14 @@ pub fn HomeView(
                                                                 key: "menu-playlist-{row_id}",
                                                                 class: "context-menu-item",
                                                                 onclick: move |_| {
-                                                                    let mut next = row_playlists.read().clone();
-                                                                    let mut changed = false;
-                                                                    for target in &row_targets {
-                                                                        changed |= add_item(&mut next, &row_id, target.clone());
-                                                                    }
-                                                                    if changed {
-                                                                        persist_playlists(
-                                                                            &next,
-                                                                            &mut row_playlists,
-                                                                            row_load_failed,
-                                                                            &mut row_note,
-                                                                        );
-                                                                    }
-                                                                    copy_playlist_thumbnails(&row_targets, row_asset.as_deref());
+                                                                    add_to_playlist(
+                                                                        row_playlists,
+                                                                        row_note,
+                                                                        row_load_failed,
+                                                                        &row_id,
+                                                                        &row_targets,
+                                                                        row_asset.as_deref(),
+                                                                    );
                                                                 },
                                                                 if row_all_in { span { "✓" } }
                                                                 "{row_name}"
@@ -5310,32 +5328,13 @@ pub fn HomeView(
                                                         button {
                                                             class: "context-menu-item",
                                                             onclick: move |_| {
-                                                                let mut next = new_playlists.read().clone();
-                                                                let existing: Vec<String> = next
-                                                                    .playlists
-                                                                    .iter()
-                                                                    .map(|playlist| playlist.name.clone())
-                                                                    .collect();
-                                                                let existing_refs: Vec<&str> =
-                                                                    existing.iter().map(String::as_str).collect();
-                                                                let name = unique_name("", &existing_refs);
-                                                                let id = new_playlist_id(&next.playlists);
-                                                                next.playlists.push(Playlist {
-                                                                    id: id.clone(),
-                                                                    name,
-                                                                    pinned: false,
-                                                                    items: Vec::new(),
-                                                                });
-                                                                for target in &new_targets {
-                                                                    add_item(&mut next, &id, target.clone());
-                                                                }
-                                                                persist_playlists(
-                                                                    &next,
-                                                                    &mut new_playlists,
+                                                                create_playlist_with_items(
+                                                                    new_playlists,
+                                                                    new_note,
                                                                     new_load_failed,
-                                                                    &mut new_note,
+                                                                    &new_targets,
+                                                                    new_asset.as_deref(),
                                                                 );
-                                                                copy_playlist_thumbnails(&new_targets, new_asset.as_deref());
                                                             },
                                                             {t("home.menu.newPlaylist")}
                                                         }
@@ -5497,109 +5496,15 @@ pub fn HomeView(
                                             button {
                                                 class: "btn btn-danger",
                                                 onclick: move |_| {
-                                                    // Core's `delete_media_file`
-                                                    // prints trash failures to
-                                                    // stderr and still returns
-                                                    // Ok(()), so the Err branch
-                                                    // alone can never report a
-                                                    // failed trash: the target
-                                                    // path's existence after the
-                                                    // call is the only reliable
-                                                    // success signal.
-                                                    let mut deleted_indices: Vec<usize> = Vec::new();
-                                                    let mut failed: Vec<String> = Vec::new();
-                                                    {
-                                                        let hub = &confirm_hub;
-                                                        let grid_items = map_images(hub);
-                                                        for index in confirm_targets.iter().copied() {
-                                                            let Some(grid_item) = grid_items
-                                                                .iter()
-                                                                .find(|item| item.index == index)
-                                                            else {
-                                                                continue;
-                                                            };
-                                                            let Some(json_item) = hub
-                                                                .get("images")
-                                                                .and_then(Value::as_array)
-                                                                .and_then(|images| images.get(index))
-                                                                .cloned()
-                                                            else {
-                                                                continue;
-                                                            };
-                                                            let Some(base_path) =
-                                                                source_root_for(hub, grid_item)
-                                                            else {
-                                                                failed.push(t_args(
-                                                                    "home.delete.sourceMissing",
-                                                                    &[("name", &grid_item.file_name)],
-                                                                ));
-                                                                continue;
-                                                            };
-                                                            let target = vha_core::hub::video_path(
-                                                                std::path::Path::new(base_path),
-                                                                &grid_item.partial_path,
-                                                                &grid_item.file_name,
-                                                            );
-                                                            // One item per call: core trashes the
-                                                            // file and emits `file-deleted` on
-                                                            // success.
-                                                            if let Err(error) =
-                                                                vha_core::handlers::delete_media_file(
-                                                                    &confirm_sink,
-                                                                    vec![
-                                                                        Value::String(base_path.to_string()),
-                                                                        json_item,
-                                                                        Value::Bool(false),
-                                                                    ],
-                                                                )
-                                                            {
-                                                                failed.push(format!(
-                                                                    "{}: {error}",
-                                                                    grid_item.file_name
-                                                                ));
-                                                                continue;
-                                                            }
-                                                            // The file still being there means
-                                                            // the trash did not happen (core
-                                                            // swallowed the error).
-                                                            if target.exists() {
-                                                                failed.push(t_args(
-                                                                    "home.delete.notTrashed",
-                                                                    &[("path", &target.display().to_string())],
-                                                                ));
-                                                            } else {
-                                                                deleted_indices.push(index);
-                                                            }
-                                                        }
-                                                    }
-                                                    if !failed.is_empty() {
-                                                        let more = if failed.len() > 1 {
-                                                            t_args(
-                                                                "home.delete.more",
-                                                                &[("count", &(failed.len() - 1).to_string())],
-                                                            )
-                                                        } else {
-                                                            String::new()
-                                                        };
-                                                        confirm_status.set(t_args(
-                                                            "home.delete.failed",
-                                                            &[("error", &failed[0]), ("more", &more)],
-                                                        ));
-                                                    }
-                                                    // Keep the failed items
-                                                    // selected (and in the hub)
-                                                    // so the user can retry;
-                                                    // only the items actually
-                                                    // trashed leave the
-                                                    // selection.
-                                                    {
-                                                        let mut selection = confirm_selection.write();
-                                                        for index in deleted_indices {
-                                                            selection.remove(&index);
-                                                        }
-                                                    }
-                                                    confirm_menu.set(None);
-                                                    confirm_close.set(None);
+                                                    confirm_delete(
+                                                        &confirm_targets,
+                                                        &confirm_hub,
+                                                        &confirm_sink,
+                                                        confirm_selection,
+                                                        confirm_status,
+                                                        confirm_menu,
+                                                        confirm_close,
+                                                    );
                                                 },
                                                 {t("home.delete.fileToo")}
                                             }
@@ -5768,6 +5673,428 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+
+    // --- Task 5: run_query_pipeline stage-interaction pins ---
+    // The fixture mirrors `sample_hub` (items[0]=abc123 Jeremy Song
+    // /music/ source 0; items[1]=def456 Second Video "sub" source 1)
+    // with deterministic per-item fields the stages key on, and a
+    // no-filter default input (all toggles off, empty sets, wide
+    // ranges) so each test flips exactly the stages under test.
+
+    fn pipeline_fixture_items() -> Vec<GridItem> {
+        let mut items = map_images(&sample_hub());
+        // items[0]: abc123 "Jeremy Song.mp4" /music/ source 0, 180s,
+        // 52518988 bytes, 3 plays, 0.5 stars, tags music+live.
+        items[0].duration = 180.0;
+        items[0].file_size = 52_518_988;
+        items[0].times_played = 3;
+        items[0].year = Some(2020);
+        items[0].res_bucket = 1080.0;
+        // items[1]: def456 "Second.mkv" "sub" source 1, 65s.
+        items[1].duration = 65.0;
+        items[1].file_size = 1_000_000;
+        items[1].times_played = 0;
+        items[1].year = Some(2019);
+        items[1].res_bucket = 720.0;
+        items[1].stars = 0.0;
+        items
+    }
+
+    fn pipeline_base<'a>(
+        items: &'a [GridItem],
+        persons: &'a [PersonVm],
+        tag_colors: &'a Value,
+        connected: &'a std::collections::HashSet<i64>,
+        empty_tokens: &'a [String],
+        empty_transcript: &'a std::collections::HashMap<String, String>,
+        extended: &'a crate::extended_properties::ExtendedPropertiesFile,
+        empty_semantic: &'a std::collections::HashMap<String, vha_core::semantic::SemanticEntry>,
+    ) -> QueryPipelineInput<'a> {
+        QueryPipelineInput {
+            items,
+            query: "",
+            person_filter: "",
+            persons,
+            manual_tags_on: true,
+            auto_file_on: true,
+            auto_folder_on: true,
+            tag_colors,
+            tag_union: empty_tokens,
+            tag_intersection: empty_tokens,
+            tag_exclusion: empty_tokens,
+            playlist_only_on: false,
+            favorites_only_on: false,
+            hide_offline_on: false,
+            connected_sources: connected,
+            folder_union: empty_tokens,
+            folder_intersection: empty_tokens,
+            folder_exclusion: empty_tokens,
+            file_union: empty_tokens,
+            file_intersection: empty_tokens,
+            file_exclusion: empty_tokens,
+            notes_tokens: empty_tokens,
+            transcript_tokens: empty_tokens,
+            transcript_index: empty_transcript,
+            extended_properties: extended,
+            extended_tokens: empty_tokens,
+            magic_on: true,
+            magic_string: "",
+            regex_on: false,
+            regex_query: "",
+            fuzzy_on: true,
+            fuzzy_query: "",
+            starts_with_on: false,
+            starts_with_query: "",
+            dup_length_on: false,
+            dup_size_on: false,
+            dup_hash_on: false,
+            duration_filter_on: false,
+            duration_range: RangeState { left: 0.0, right: f64::INFINITY },
+            size_filter_on: false,
+            size_range: RangeState { left: 0.0, right: f64::INFINITY },
+            times_played_filter_on: false,
+            times_played_range: RangeState { left: 0.0, right: f64::INFINITY },
+            year_filter_on: false,
+            year_range: RangeState { left: 0.0, right: f64::INFINITY },
+            resolution_filter_on: false,
+            resolution_range: RangeState { left: 0.0, right: f64::INFINITY },
+            star_filter_on: false,
+            star_range: RangeState { left: 0.0, right: f64::INFINITY },
+            semantic_on: false,
+            semantic_query: "",
+            similar_target: None,
+            semantic_embedding: None,
+            semantic_index: empty_semantic,
+            sort_mode: SortMode::Default,
+            sort_shuffle_seed: 0,
+            mode: ViewMode::Thumbnail,
+            show_folders: false,
+            randomize_folders_screenshots: true,
+            nav_path: "",
+        }
+    }
+
+    fn pipeline_hashes(out: &QueryPipelineOutput) -> Vec<String> {
+        out.rows
+            .iter()
+            .filter_map(|row| match row {
+                GridRow::File(item) => Some(item.hash.clone()),
+                GridRow::Folder(_) | GridRow::Up { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pipeline_search_and_folder_token_sets_and_together() {
+        // Search narrows first (cleanName "Jeremy Song" hits abc123
+        // only); the folder union token then ANDs on top of search,
+        // so a search hit outside the folder token drops out — and
+        // with no folder tokens the search result stands alone.
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.query = "jeremy";
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["abc123".to_string()]);
+        assert_eq!(out.filtered_count, 1);
+        // Folder token set pointing elsewhere ("sub") empties the
+        // search hit: stages AND, never OR.
+        let sub_token = vec!["sub".to_string()];
+        input.folder_union = &sub_token;
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), Vec::<String>::new());
+        assert_eq!(out.filtered_count, 0);
+        // The "/music" slash shortcut still matches abc123's path.
+        input.query = "";
+        let music_token = vec!["/music".to_string()];
+        input.folder_union = &music_token;
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["abc123".to_string()]);
+    }
+
+    #[test]
+    fn pipeline_regex_invalid_is_pass_all_but_flagged() {
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        // Invalid pattern: pass-all + error flag (the toolbar note).
+        input.regex_on = true;
+        input.regex_query = "([unclosed";
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["abc123".to_string(), "def456".to_string()]
+        );
+        assert!(out.regex_is_error);
+        // Valid pattern filters fileName case-insensitively.
+        input.regex_query = r"second\.mkv$";
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["def456".to_string()]);
+        assert!(!out.regex_is_error);
+        // Toggle off: pattern ignored entirely, no error either.
+        input.regex_on = false;
+        input.regex_query = "([unclosed";
+        let out = run_query_pipeline(&input);
+        assert_eq!(out.filtered_count, 2);
+        assert!(!out.regex_is_error);
+    }
+
+    #[test]
+    fn pipeline_fuzzy_ranks_and_skips_sort() {
+        // Fuzzy (>=3 chars) replaces input order with score order
+        // and suppresses the sort stage: even an AlphabetDesc sort
+        // request must not re-order the fuzzy result.
+        let mut scattered = pipeline_fixture_items()[0].clone();
+        scattered.hash = "zzscatter".to_string();
+        scattered.clean_name = "Jxxexxrxexmxxxy".to_string();
+        scattered.file_name = "Jxxexxrxexmxxxy.mp4".to_string();
+        let mut exact = pipeline_fixture_items()[0].clone();
+        exact.hash = "aajermy".to_string();
+        exact.clean_name = "Jeremy".to_string();
+        exact.file_name = "Jeremy.mp4".to_string();
+        let mut other = pipeline_fixture_items()[0].clone();
+        other.hash = "mmother".to_string();
+        other.clean_name = "Completely Different".to_string();
+        other.file_name = "Different.mp4".to_string();
+        // Input order: scattered (weak), exact (best), other (no hit).
+        let items = vec![scattered, exact, other];
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.fuzzy_on = true;
+        input.fuzzy_query = "jeremy";
+        input.sort_mode = SortMode::AlphabetDesc;
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["aajermy".to_string(), "zzscatter".to_string()]
+        );
+        // Toggle off: fuzzy ignored and the sort runs (alphabetical
+        // ASC by cleanName: Completely, Jeremy, Jxx...).
+        input.fuzzy_on = false;
+        input.sort_mode = SortMode::AlphabetAsc;
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["mmother".to_string(), "aajermy".to_string(), "zzscatter".to_string()]
+        );
+    }
+
+    #[test]
+    fn pipeline_duplicate_filter_on_off_and_sort_skip() {
+        // Near-duration pair (180.0 vs 180.4) survives the Length dup
+        // filter; the unrelated item drops. With dup off everything
+        // passes and the requested sort applies; with dup on the
+        // sort stage is skipped (dup-sorted order stands).
+        let mut a = pipeline_fixture_items()[0].clone();
+        a.hash = "h180a".to_string();
+        a.duration = 180.0;
+        a.clean_name = "Alpha".to_string();
+        a.file_name = "Alpha.mp4".to_string();
+        let mut b = pipeline_fixture_items()[0].clone();
+        b.hash = "h180b".to_string();
+        b.duration = 180.4;
+        b.clean_name = "Beta".to_string();
+        b.file_name = "Beta.mp4".to_string();
+        let mut c = pipeline_fixture_items()[0].clone();
+        c.hash = "h065".to_string();
+        c.duration = 65.0;
+        c.clean_name = "Gamma".to_string();
+        c.file_name = "Gamma.mp4".to_string();
+        let items = vec![a, b, c];
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        // Dup off + AlphabetDesc: Gamma, Beta, Alpha.
+        input.sort_mode = SortMode::AlphabetDesc;
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["h065".to_string(), "h180b".to_string(), "h180a".to_string()]
+        );
+        assert!(!out.any_dup_on);
+        // Dup Length on: keeps the pair in dup-order (duration desc:
+        // 180.4 then 180.0), sort skipped despite AlphabetDesc.
+        input.dup_length_on = true;
+        let out = run_query_pipeline(&input);
+        assert!(out.any_dup_on);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["h180b".to_string(), "h180a".to_string()]
+        );
+        assert_eq!(out.filtered_count, 2);
+    }
+
+    #[test]
+    fn pipeline_sort_modes_through_folder_stage() {
+        // show_folders on + Thumbnail: folder_view collapses the
+        // two sample folders ("/music/" and "sub"); at root the
+        // rows are Folder("music"), Folder("sub") — sort_modes
+        // order the folder rows, and filtered_count stays the
+        // pre-collapse file count (2).
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.show_folders = true;
+        input.mode = ViewMode::Thumbnail;
+        input.sort_mode = SortMode::Default;
+        let out = run_query_pipeline(&input);
+        assert!(out.folder_active);
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.filtered_count, 2);
+        let labels: Vec<String> = out
+            .rows
+            .iter()
+            .map(|row| match row {
+                GridRow::Folder(folder) => folder.name.clone(),
+                GridRow::File(item) => format!("file:{}", item.hash),
+                GridRow::Up { .. } => "up".to_string(),
+            })
+            .collect();
+        assert_eq!(labels, vec!["music".to_string(), "sub".to_string()]);
+        // Descending alphabetical flips the folder rows.
+        input.sort_mode = SortMode::AlphabetDesc;
+        let out = run_query_pipeline(&input);
+        let labels: Vec<String> = out
+            .rows
+            .iter()
+            .map(|row| match row {
+                GridRow::Folder(folder) => folder.name.clone(),
+                GridRow::File(item) => format!("file:{}", item.hash),
+                GridRow::Up { .. } => "up".to_string(),
+            })
+            .collect();
+        assert_eq!(labels, vec!["sub".to_string(), "music".to_string()]);
+        // Filmstrip never collapses, even with show_folders on.
+        input.mode = ViewMode::Filmstrip;
+        input.sort_mode = SortMode::Default;
+        let out = run_query_pipeline(&input);
+        assert!(!out.folder_active);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["abc123".to_string(), "def456".to_string()]
+        );
+    }
+
+    #[test]
+    fn pipeline_ranges_are_strict_and_star_uses_sentinel() {
+        // Duration (100, 200) keeps only abc123 (180). The star
+        // sentinel (stars 0.0 reads as 0.5) means a 0-star item
+        // PASSES a mid range — asserted explicitly below.
+        let items = pipeline_fixture_items();
+        let persons: Vec<PersonVm> = Vec::new();
+        let tag_colors = Value::Null;
+        let connected = std::collections::HashSet::new();
+        let empty: Vec<String> = Vec::new();
+        let empty_transcript = std::collections::HashMap::new();
+        let extended = crate::extended_properties::ExtendedPropertiesFile::default();
+        let empty_semantic = std::collections::HashMap::new();
+        let mut input = pipeline_base(
+            &items,
+            &persons,
+            &tag_colors,
+            &connected,
+            &empty,
+            &empty_transcript,
+            &extended,
+            &empty_semantic,
+        );
+        input.duration_filter_on = true;
+        input.duration_range = RangeState { left: 100.0, right: 200.0 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), vec!["abc123".to_string()]);
+        // Strict bounds: 180 is excluded when it equals the edge.
+        input.duration_range = RangeState { left: 180.0, right: 200.0 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), Vec::<String>::new());
+        // Star sentinel: def456 (stars 0.0) reads as 0.5 and so
+        // passes (0.2, 0.6) right alongside abc123 (0.5).
+        input.duration_filter_on = false;
+        input.star_filter_on = true;
+        input.star_range = RangeState { left: 0.2, right: 0.6 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(
+            pipeline_hashes(&out),
+            vec!["abc123".to_string(), "def456".to_string()]
+        );
+        // ...but a range starting at 0.5 excludes both (strict).
+        input.star_range = RangeState { left: 0.5, right: 0.6 };
+        let out = run_query_pipeline(&input);
+        assert_eq!(pipeline_hashes(&out), Vec::<String>::new());
+    }
 
     #[test]
     fn file_notes_slash_shortcut_uses_partial_path_prefix() {

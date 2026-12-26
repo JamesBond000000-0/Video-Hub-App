@@ -13,10 +13,12 @@ use crate::bins::{
 use crate::i18n::{t, t_args};
 use crate::playlists::{Playlist, PlaylistItem, contains_path};
 
+use super::persist::{apply_panel_change, persist_panel_file};
+use super::popover_shell::{PopoverShell, PopoverToggleButton};
 use super::playlists_panel::{
     hub_display_name, playable_video_count, playlist_item_index, playlist_items_from_selection,
 };
-use super::{GridItem, clamped_menu_origin, unix_now};
+use super::{GridItem, unix_now};
 
 /// Bins and items removed with bin `id`: (descendant bins, items across
 /// the whole subtree including the bin itself). An unknown id yields
@@ -48,38 +50,45 @@ fn bin_delete_confirm(name: &str, descendants: usize, items: usize) -> String {
 /// first, then save `bins.json` unless the startup load failed (a
 /// malformed file must never be overwritten). A failed save keeps the
 /// in-memory state and surfaces the error in the panel note.
+fn save_bins_file(file: &BinsFile) -> Result<(), String> {
+    match crate::app::bins_config_path() {
+        Ok(path) => save_bins(&path, file),
+        Err(error) => Err(error),
+    }
+}
+
 fn persist_bins(
     file: &BinsFile,
     bins: &mut Signal<BinsFile>,
     load_failed: bool,
     error_note: &mut Signal<String>,
 ) {
-    bins.set(file.clone());
-    if load_failed {
-        error_note.set(t("home.bins.loadFailed"));
-        return;
-    }
-    let result = match crate::app::bins_config_path() {
-        Ok(path) => save_bins(&path, file),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => error_note.set(String::new()),
-        Err(error) => error_note.set(error),
-    }
+    persist_panel_file(
+        file,
+        bins,
+        load_failed,
+        error_note,
+        "home.bins.loadFailed",
+        save_bins_file,
+    );
 }
 
 /// Apply `change` to a copy of the in-memory bins and persist it
 /// through `persist_bins` (the one save path every panel action uses).
 fn apply_bins_change(
     change: impl FnOnce(&mut BinsFile),
-    mut bins: Signal<BinsFile>,
+    bins: Signal<BinsFile>,
     load_failed: bool,
-    mut error_note: Signal<String>,
+    error_note: Signal<String>,
 ) {
-    let mut next = bins.read().clone();
-    change(&mut next);
-    persist_bins(&next, &mut bins, load_failed, &mut error_note);
+    apply_panel_change(
+        change,
+        bins,
+        load_failed,
+        error_note,
+        "home.bins.loadFailed",
+        save_bins_file,
+    );
 }
 
 /// Rename one bin: trims, ignores an empty name (the rename reverts),
@@ -149,66 +158,41 @@ pub(super) fn BinsPanel(
         String::new()
     };
 
+    let mut close_panel = panel_open;
+    let mut close_detail = open_bin;
+    let close_popover = EventHandler::new(move |_: ()| {
+        close_panel.set(false);
+        close_detail.set(None);
+    });
+    let mut toggle_close_panel = panel_open;
+    let mut toggle_close_detail = open_bin;
+    let on_close_toggle = EventHandler::new(move |_: ()| {
+        toggle_close_panel.set(false);
+        toggle_close_detail.set(None);
+    });
     rsx! {
-        button {
-            class: "btn",
-            "aria-label": "Bins",
-            onclick: move |e: MouseEvent| {
-                if *panel_open.read() {
-                    panel_open.set(false);
-                    open_bin.set(None);
-                    return;
-                }
-                let point = (e.client_coordinates().x, e.client_coordinates().y);
-                // Keyboard activation reports (0, 0): fall back to the
-                // focused button's origin so the panel opens under it.
-                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
-                    None
-                } else {
-                    Some(point)
-                };
-                spawn(async move {
-                    let (x, y) = clamped_menu_origin(pointer).await;
-                    anchor.set((x, y + 24.0));
-                    panel_open.set(true);
-                });
-            },
-            "Bins"
+        PopoverToggleButton {
+            label: "Bins".to_string(),
+            aria_label: "Bins".to_string(),
+            anchor,
+            panel_open,
+            on_close_toggle: Some(on_close_toggle),
         }
         if open_now {
             {
                 let file = bins.read().clone();
                 let (anchor_x, anchor_y) = *anchor.read();
-                let mut backdrop_close = panel_open;
-                let mut backdrop_detail = open_bin;
-                let mut esc_close = panel_open;
-                let mut esc_detail = open_bin;
                 // Detail only while the open id still names a bin: a
                 // deleted or hand-edited file falls back to the tree.
                 let detail_id = open_id_now
                     .clone()
                     .filter(|id| file.bins.iter().any(|bin| &bin.id == id));
                 rsx! {
-                    div {
-                        style: "position: fixed; inset: 0; z-index: 40;",
-                        onclick: move |_| {
-                            backdrop_close.set(false);
-                            backdrop_detail.set(None);
-                        },
-                    }
-                    div {
-                        class: "playlist-panel popover",
-                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50;",
-                        tabindex: "0",
-                        autofocus: true,
-                        onclick: move |e: MouseEvent| e.stop_propagation(),
-                        onkeydown: move |e: KeyboardEvent| {
-                            if e.key() == Key::Escape {
-                                e.stop_propagation();
-                                esc_close.set(false);
-                                esc_detail.set(None);
-                            }
-                        },
+                    PopoverShell {
+                        open: open_now,
+                        anchor_x,
+                        anchor_y,
+                        on_close: close_popover,
                         if let Some(id) = detail_id {
                             BinDetail {
                                 key: "{id}",

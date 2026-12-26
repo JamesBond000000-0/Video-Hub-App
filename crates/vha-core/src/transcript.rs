@@ -8,12 +8,16 @@
 
 use std::{
   collections::HashMap,
-  fs,
-  io::ErrorKind,
   path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+use std::fs;
+
 use serde_json::{Map, Value, json};
+
+use crate::json_util::{number_field, string_field};
+use crate::storage;
 
 /// One word with its time span in seconds.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -142,18 +146,6 @@ impl Word {
   }
 }
 
-fn string_field(object: &Map<String, Value>, key: &str) -> String {
-  object
-    .get(key)
-    .and_then(Value::as_str)
-    .unwrap_or_default()
-    .to_string()
-}
-
-fn number_field(object: &Map<String, Value>, key: &str) -> f64 {
-  object.get(key).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
 /// Array entries as JSON objects, or an error naming the field.
 fn objects<'a>(value: &'a Value, field: &str) -> Result<Vec<&'a Map<String, Value>>, String> {
   value
@@ -198,15 +190,7 @@ pub fn transcript_path(asset_dir: &Path, hash: &str) -> PathBuf {
 
 /// Load the transcript for `hash`, or `None` when no sidecar exists.
 pub fn load_transcript(asset_dir: &Path, hash: &str) -> Result<Option<TranscriptFile>, String> {
-  let path = transcript_path(asset_dir, hash);
-  let bytes = match fs::read(&path) {
-    Ok(bytes) => bytes,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
-  };
-  let value: Value = serde_json::from_slice(&bytes)
-    .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
-  TranscriptFile::from_value(&value).map(Some)
+  storage::load_sidecar(&transcript_path(asset_dir, hash), TranscriptFile::from_value)
 }
 
 /// Save `data` for `hash` by writing `<hash>.tmp` and renaming it over
@@ -216,19 +200,9 @@ pub fn save_transcript(
   hash: &str,
   data: &TranscriptFile,
 ) -> Result<(), String> {
-  let path = transcript_path(asset_dir, hash);
-  let parent = path
-    .parent()
-    .ok_or_else(|| format!("cannot determine parent of {}", path.display()))?;
-  fs::create_dir_all(parent)
-    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
-  let tmp = path.with_extension("tmp");
-  let bytes = serde_json::to_vec_pretty(&data.to_value())
-    .map_err(|error| format!("cannot serialize transcript {hash}: {error}"))?;
-  fs::write(&tmp, &bytes).map_err(|error| format!("cannot write {}: {error}", tmp.display()))?;
-  fs::rename(&tmp, &path).map_err(|error| {
-    let _ = fs::remove_file(&tmp);
-    format!("cannot replace {}: {error}", path.display())
+  storage::save_sidecar(&transcript_path(asset_dir, hash), || {
+    serde_json::to_vec_pretty(&data.to_value())
+      .map_err(|error| format!("cannot serialize transcript {hash}: {error}"))
   })
 }
 
@@ -236,46 +210,16 @@ pub fn save_transcript(
 /// Unreadable/corrupt files are reported on stderr and skipped; a
 /// missing transcripts directory yields an empty index.
 pub fn build_index(asset_dir: &Path) -> Result<HashMap<String, String>, String> {
-  let dir = transcripts_dir(asset_dir);
-  let entries = match fs::read_dir(&dir) {
-    Ok(entries) => entries,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
-    Err(error) => return Err(format!("cannot read {}: {error}", dir.display())),
-  };
-  let mut index = HashMap::new();
-  for entry in entries {
-    let path = match entry {
-      Ok(entry) => entry.path(),
-      Err(error) => {
-        eprintln!("skipping transcript entry in {}: {error}", dir.display());
-        continue;
-      }
-    };
-    if !path.is_file() {
-      continue;
-    }
-    let Some(hash) = path
-      .file_name()
-      .and_then(|name| name.to_str())
-      .and_then(|name| name.strip_suffix(".json"))
-    else {
-      continue;
-    };
-    match read_transcript(&path) {
-      Ok(transcript) => {
-        index.insert(hash.to_string(), transcript.full_text().to_lowercase());
-      }
-      Err(error) => eprintln!("skipping transcript {}: {error}", path.display()),
-    }
-  }
-  Ok(index)
-}
-
-fn read_transcript(path: &Path) -> Result<TranscriptFile, String> {
-  let bytes = fs::read(path).map_err(|error| format!("cannot read: {error}"))?;
-  let value: Value =
-    serde_json::from_slice(&bytes).map_err(|error| format!("invalid JSON: {error}"))?;
-  TranscriptFile::from_value(&value)
+  let texts = storage::build_sidecar_index(
+    &transcripts_dir(asset_dir),
+    "transcript entry",
+    "transcript",
+    |path| storage::read_sidecar(path, TranscriptFile::from_value),
+  )?;
+  Ok(texts
+    .into_iter()
+    .map(|(hash, transcript)| (hash, transcript.full_text().to_lowercase()))
+    .collect())
 }
 
 #[cfg(test)]

@@ -5,9 +5,11 @@ edition = "2021"
 
 [dependencies]
 dioxus = { version = "0.7.10", features = ["desktop"] }
-fuzzy-matcher = "0.3"
 image = "0.25"
 regex = "1"
+# `fuzzy-matcher` moved to vha-core with the query module (Task 14);
+# `regex` stays here for metadata_lookup and the query shim's
+# `regex::Regex` return type (compilation itself lives in core).
 # Metadata lookup (metadata_lookup.rs) calls the metadata APIs
 # directly. Already in this lockfile through vha-core (same version
 # line), so declaring it here adds no new crate; `json`/`query` cover
@@ -18,6 +20,10 @@ rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["rt", "sync", "time"] }
+# Trash deletion for the `Opener` impl in `sink.rs`: was core's dep
+# until Task 26 moved OS execution into the shells; same version
+# line, already in this lockfile through vha-core, so no new crate.
+trash = "5"
 vha-core = { path = "../../crates/vha-core", features = ["transcribe"] }
 
 # Single-instance mutex + named-pipe forwarding (single_instance.rs),
@@ -54,8 +60,8 @@ strip = true
 # 0.7.10's wry 0.53.5 pins webkit2gtk =2.0.1 while the root workspace's
 # Tauri stack needs incompatible webkit2gtk versions; the GTK stack also
 # collides on the `gtk-3` native link (rfd 0.18 vs muda 0.17). A single
-# unified lockfile cannot resolve both (same reason tools/dioxus-spike is
-# excluded). The vendored close-veto fork is patched in here.
+# unified lockfile cannot resolve both. The vendored close-veto fork is
+# patched in here.
 [workspace]
 
 [patch.crates-io]

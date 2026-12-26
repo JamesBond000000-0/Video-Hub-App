@@ -6,6 +6,8 @@
 Tauri/Rust（`src-tauri/`）へ移植するための差分設計である。レンダラ（Angular）は
 原則無改造とする（統合時に済んだ `file-path.service.ts` の Tauri 対応を除く）。
 
+> 旧ラインは退避 ref（`archive/pre-evacuation-2026-12-25` / タグ `archive-pre-evacuation-2026-12-25` @ `8d282a87`）に保存されています。現行の手順は `docs/HANDOVER.md` を参照してください。本書中の API・手順は当時の設計記録です。
+
 ## 1. 現状の実測（2026-10-24）
 
 ### Electron 側の IPC 契約（レンダラ → main）

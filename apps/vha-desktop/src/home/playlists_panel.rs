@@ -13,7 +13,9 @@ use crate::playlists::{
 };
 
 use super::export_ui::{PlaylistExportFormat, export_playlist_file};
-use super::{GridItem, clamped_menu_origin, full_path_for};
+use super::persist::{apply_panel_change, persist_panel_file};
+use super::popover_shell::{PopoverShell, PopoverToggleButton};
+use super::{GridItem, full_path_for};
 
 /// Confirmation copy for deleting a playlist: the media files are kept.
 fn playlist_delete_confirm(name: &str) -> String {
@@ -227,25 +229,27 @@ pub(super) fn new_playlist_id(existing: &[Playlist]) -> String {
 /// first, then save `playlists.json` unless the startup load failed (a
 /// malformed file must never be overwritten). A failed save keeps the
 /// in-memory state and surfaces the error in the panel note.
+fn save_playlists_file(file: &PlaylistsFile) -> Result<(), String> {
+    match crate::app::playlists_config_path() {
+        Ok(path) => save_playlists(&path, file),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn persist_playlists(
     file: &PlaylistsFile,
     playlists: &mut Signal<PlaylistsFile>,
     load_failed: bool,
     error_note: &mut Signal<String>,
 ) {
-    playlists.set(file.clone());
-    if load_failed {
-        error_note.set(t("home.playlists.loadFailed"));
-        return;
-    }
-    let result = match crate::app::playlists_config_path() {
-        Ok(path) => save_playlists(&path, file),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => error_note.set(String::new()),
-        Err(error) => error_note.set(error),
-    }
+    persist_panel_file(
+        file,
+        playlists,
+        load_failed,
+        error_note,
+        "home.playlists.loadFailed",
+        save_playlists_file,
+    );
 }
 
 /// Apply `change` to a copy of the in-memory playlists and persist it
@@ -253,13 +257,18 @@ pub(super) fn persist_playlists(
 /// uses).
 fn apply_playlist_change(
     change: impl FnOnce(&mut PlaylistsFile),
-    mut playlists: Signal<PlaylistsFile>,
+    playlists: Signal<PlaylistsFile>,
     load_failed: bool,
-    mut error_note: Signal<String>,
+    error_note: Signal<String>,
 ) {
-    let mut next = playlists.read().clone();
-    change(&mut next);
-    persist_playlists(&next, &mut playlists, load_failed, &mut error_note);
+    apply_panel_change(
+        change,
+        playlists,
+        load_failed,
+        error_note,
+        "home.playlists.loadFailed",
+        save_playlists_file,
+    );
 }
 
 /// Rename one playlist: trims, ignores an empty name (the rename
@@ -336,42 +345,32 @@ pub(super) fn PlaylistPanel(
         String::new()
     };
 
+    let mut close_panel = playlist_panel_open;
+    let mut close_detail = open_playlist;
+    let close_popover = EventHandler::new(move |_: ()| {
+        close_panel.set(false);
+        close_detail.set(None);
+    });
+    let mut toggle_close_panel = playlist_panel_open;
+    let mut toggle_close_detail = open_playlist;
+    let on_close_toggle = EventHandler::new(move |_: ()| {
+        toggle_close_panel.set(false);
+        toggle_close_detail.set(None);
+    });
+    let title_now = t("home.playlists.title");
     rsx! {
-        button {
-            class: "btn",
-            "aria-label": t("home.playlists.title"),
-            onclick: move |e: MouseEvent| {
-                let open = *playlist_panel_open.read();
-                if open {
-                    playlist_panel_open.set(false);
-                    open_playlist.set(None);
-                    return;
-                }
-                let point = (e.client_coordinates().x, e.client_coordinates().y);
-                // Keyboard activation reports (0, 0): fall back to the
-                // focused button's origin so the panel still opens under it.
-                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
-                    None
-                } else {
-                    Some(point)
-                };
-                spawn(async move {
-                    let (x, y) = clamped_menu_origin(pointer).await;
-                    playlist_anchor.set((x, y + 24.0));
-                    playlist_panel_open.set(true);
-                });
-            },
-            {t("home.playlists.title")}
+        PopoverToggleButton {
+            label: t("home.playlists.title"),
+            aria_label: t("home.playlists.title"),
+            anchor: playlist_anchor,
+            panel_open: playlist_panel_open,
+            on_close_toggle: Some(on_close_toggle),
         }
         if open_now {
             {
                 let file = playlists.read().clone();
                 let order = sorted_indices(&file.playlists);
                 let (anchor_x, anchor_y) = *playlist_anchor.read();
-                let mut backdrop_close = playlist_panel_open;
-                let mut backdrop_detail = open_playlist;
-                let mut esc_close = playlist_panel_open;
-                let mut esc_detail = open_playlist;
                 let create_playlists = playlists;
                 let create_note = playlist_error;
                 // Detail only while the open id still names a playlist: a
@@ -380,26 +379,11 @@ pub(super) fn PlaylistPanel(
                     .clone()
                     .filter(|id| file.playlists.iter().any(|playlist| &playlist.id == id));
                 rsx! {
-                    div {
-                        style: "position: fixed; inset: 0; z-index: 40;",
-                        onclick: move |_| {
-                            backdrop_close.set(false);
-                            backdrop_detail.set(None);
-                        },
-                    }
-                    div {
-                        class: "playlist-panel popover",
-                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50;",
-                        tabindex: "0",
-                        autofocus: true,
-                        onclick: move |e: MouseEvent| e.stop_propagation(),
-                        onkeydown: move |e: KeyboardEvent| {
-                            if e.key() == Key::Escape {
-                                e.stop_propagation();
-                                esc_close.set(false);
-                                esc_detail.set(None);
-                            }
-                        },
+                    PopoverShell {
+                        open: open_now,
+                        anchor_x,
+                        anchor_y,
+                        on_close: close_popover,
                         if let Some(id) = detail_id {
                             PlaylistDetail {
                                 key: "{id}",
@@ -413,7 +397,7 @@ pub(super) fn PlaylistPanel(
                                 hub: hub.clone(),
                             }
                         } else {
-                            div { class: "playlist-header", {t("home.playlists.title")} }
+                            div { class: "playlist-header", "{title_now}" }
                             if file.playlists.is_empty() {
                                 p { class: "playlist-empty", {t("home.playlists.empty")} }
                             }

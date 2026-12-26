@@ -9,31 +9,34 @@ use crate::smart_bins::{
     unique_name as bin_unique_name,
 };
 
-use super::clamped_menu_origin;
+use super::persist::{apply_panel_change, persist_panel_file};
+use super::popover_shell::{PopoverShell, PopoverToggleButton};
 
 /// Persist one smart-bins mutation: mirror it into the in-memory Signal
 /// first, then save `smart_bins.json` unless the startup load failed (a
 /// malformed file must never be overwritten). A failed save keeps the
 /// in-memory state and surfaces the error in the panel note.
+fn save_smart_bins_file(file: &SmartBinsFile) -> Result<(), String> {
+    match crate::app::smart_bins_config_path() {
+        Ok(path) => save_smart_bins(&path, file),
+        Err(error) => Err(error),
+    }
+}
+
 fn persist_smart_bins(
     file: &SmartBinsFile,
     smart_bins: &mut Signal<SmartBinsFile>,
     load_failed: bool,
     error_note: &mut Signal<String>,
 ) {
-    smart_bins.set(file.clone());
-    if load_failed {
-        error_note.set(t("home.smartBins.loadFailed"));
-        return;
-    }
-    let result = match crate::app::smart_bins_config_path() {
-        Ok(path) => save_smart_bins(&path, file),
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(()) => error_note.set(String::new()),
-        Err(error) => error_note.set(error),
-    }
+    persist_panel_file(
+        file,
+        smart_bins,
+        load_failed,
+        error_note,
+        "home.smartBins.loadFailed",
+        save_smart_bins_file,
+    );
 }
 
 /// Apply `change` to a copy of the in-memory smart bins and persist it
@@ -41,13 +44,18 @@ fn persist_smart_bins(
 /// uses).
 fn apply_smart_bins_change(
     change: impl FnOnce(&mut SmartBinsFile),
-    mut smart_bins: Signal<SmartBinsFile>,
+    smart_bins: Signal<SmartBinsFile>,
     load_failed: bool,
-    mut error_note: Signal<String>,
+    error_note: Signal<String>,
 ) {
-    let mut next = smart_bins.read().clone();
-    change(&mut next);
-    persist_smart_bins(&next, &mut smart_bins, load_failed, &mut error_note);
+    apply_panel_change(
+        change,
+        smart_bins,
+        load_failed,
+        error_note,
+        "home.smartBins.loadFailed",
+        save_smart_bins_file,
+    );
 }
 
 /// Rename one smart bin: trims, ignores an empty name (the rename
@@ -132,59 +140,30 @@ pub(super) fn SmartBinsPanel(
         String::new()
     };
 
+    let close_panel = EventHandler::new(move |_: ()| panel_open.set(false));
+    let title_now = t("home.smartBins.title");
     rsx! {
-        button {
-            class: "btn",
-            "aria-label": t("home.smartBins.title"),
-            onclick: move |e: MouseEvent| {
-                if *panel_open.read() {
-                    panel_open.set(false);
-                    return;
-                }
-                let point = (e.client_coordinates().x, e.client_coordinates().y);
-                // Keyboard activation reports (0, 0): fall back to the
-                // focused button's origin so the panel opens under it.
-                let pointer = if point.0 == 0.0 && point.1 == 0.0 {
-                    None
-                } else {
-                    Some(point)
-                };
-                spawn(async move {
-                    let (x, y) = clamped_menu_origin(pointer).await;
-                    anchor.set((x, y + 24.0));
-                    panel_open.set(true);
-                });
-            },
-            {t("home.smartBins.title")}
+        PopoverToggleButton {
+            label: t("home.smartBins.title"),
+            aria_label: t("home.smartBins.title"),
+            anchor,
+            panel_open,
         }
         if open_now {
             {
                 let file = smart_bins.read().clone();
                 let order = sorted_bin_indices(&file.bins);
                 let (anchor_x, anchor_y) = *anchor.read();
-                let mut backdrop_close = panel_open;
-                let mut esc_close = panel_open;
                 let mut save_bins = smart_bins;
                 let mut save_note = error_note;
                 let save_filter = current_filter;
                 rsx! {
-                    div {
-                        style: "position: fixed; inset: 0; z-index: 40;",
-                        onclick: move |_| backdrop_close.set(false),
-                    }
-                    div {
-                        class: "playlist-panel popover",
-                        style: "position: fixed; left: {anchor_x}px; top: {anchor_y}px; z-index: 50;",
-                        tabindex: "0",
-                        autofocus: true,
-                        onclick: move |e: MouseEvent| e.stop_propagation(),
-                        onkeydown: move |e: KeyboardEvent| {
-                            if e.key() == Key::Escape {
-                                e.stop_propagation();
-                                esc_close.set(false);
-                            }
-                        },
-                        div { class: "playlist-header", {t("home.smartBins.title")} }
+                    PopoverShell {
+                        open: open_now,
+                        anchor_x,
+                        anchor_y,
+                        on_close: close_panel,
+                        div { class: "playlist-header", "{title_now}" }
                         if file.bins.is_empty() {
                             p { class: "playlist-empty", {t("home.smartBins.empty")} }
                         }

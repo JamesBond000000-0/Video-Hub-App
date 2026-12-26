@@ -6,6 +6,7 @@ use std::{
 
 use serde_json::{Map, Number, Value, json};
 
+use crate::json_util::{number_field, string_field};
 use crate::storage::write_json_with_backup;
 
 const TEMPORARY_IMAGE_FIELDS: [&str; 7] = [
@@ -28,18 +29,6 @@ fn finite_number(value: f64) -> Value {
   Number::from_f64(value)
     .map(Value::Number)
     .unwrap_or_else(|| Value::Number(Number::from(0)))
-}
-
-fn number_field(image: &Map<String, Value>, key: &str) -> f64 {
-  image.get(key).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
-fn string_field(image: &Map<String, Value>, key: &str) -> String {
-  image
-    .get(key)
-    .and_then(Value::as_str)
-    .unwrap_or_default()
-    .to_string()
 }
 
 fn input_source_key(image: &Map<String, Value>) -> String {

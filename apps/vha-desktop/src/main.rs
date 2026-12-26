@@ -16,9 +16,10 @@ mod duplicates;
 mod export;
 mod extended_properties;
 mod focus_trap;
+mod helpers;
 mod home;
 mod i18n;
-mod json_store;
+mod lookup_search;
 mod metadata_lookup;
 mod metadata_write;
 mod path_resolve;
@@ -34,6 +35,7 @@ mod single_instance;
 mod sink;
 mod smart_bins;
 mod statistics;
+mod statistics_view;
 mod tags;
 mod window_state;
 mod wizard;
@@ -50,7 +52,7 @@ use vha_core::state::VhaState;
 /// `tray_icon::Icon`), so the largest PNG entry is extracted from
 /// the container and handed to the fork's `icon_from_memory`
 /// decoder (see `window_icon` / `tray_icon`).
-const APP_ICON_BYTES: &[u8] = include_bytes!("../../../src-tauri/icons/icon.ico");
+const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/icon.ico");
 
 /// Extract the largest PNG-compressed image entry from an `.ico`
 /// container. Entries whose image data is not PNG (BMP/DIB-based
@@ -153,7 +155,8 @@ fn main() {
         // SAFETY: no pointers; the context is a static handle value and
         // the call only sets process-wide DPI awareness. Failure (for
         // example the context is already set) is ignored on purpose.
-        let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     }
 
     // Portable detection MUST run before `VhaState::new()`: core reads
@@ -263,8 +266,7 @@ fn main() {
 
     // No-op asset access is provided for later tasks' handler calls;
     // the media protocol resolves only the open hub itself.
-    let asset_access: Arc<dyn vha_core::AssetAccess> =
-        Arc::new(sink::NoopAssetAccess);
+    let asset_access: Arc<dyn vha_core::AssetAccess> = Arc::new(sink::NoopAssetAccess);
 
     // The `vha-media` protocol handler captures its own clone of the
     // shared state and reads the currently open hub at request time.
@@ -297,8 +299,7 @@ fn main() {
                 builder_inner.1,
             ))
             .with_position(dioxus::desktop::tao::dpi::PhysicalPosition::new(
-                restored.x,
-                restored.y,
+                restored.x, restored.y,
             ))
             .with_maximized(restored.maximized);
     }
@@ -335,9 +336,10 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join("opencode")
-            .join(format!("vha-desktop-portable-test-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join("opencode").join(format!(
+            "vha-desktop-portable-test-{tag}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -372,7 +374,10 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         // PNG IHDR width is big-endian at bytes 16..20; the .ico's
         // 256x256 entry (dimension byte 0) must win over 16..64.
-        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 256);
+        assert_eq!(
+            u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
+            256
+        );
     }
 
     #[test]

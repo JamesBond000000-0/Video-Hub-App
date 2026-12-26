@@ -46,7 +46,8 @@ fn path_url(path: &str) -> String {
 }
 
 /// A CMX3600 EDL: a title, the non-drop frame note, then one event per
-/// item. Source in is always zero (each clip starts its own media),
+/// item. Source in is always zero (each clip starts its own media);
+/// shortcut: clips carry no in/out points, revisit when playlists gain them,
 /// source out is the item duration, and record time starts at one hour
 /// and accumulates. Missing durations count as zero frames; the frame
 /// count is rounded, so a 5.0 s item is exactly 150 frames. Each event
@@ -64,6 +65,7 @@ pub(crate) fn edl_contents(title: &str, items: &[PlaylistItem]) -> String {
         let record_out = timecode_from_frames(record + frames, FPS);
         // CMX3600 event numbers are three digits: wrap after 999 so a
         // long playlist stays parseable instead of emitting "1000".
+        // shortcut: event numbers wrap at 999, revisit if a >999 playlist breaks in an NLE.
         let event_number = index % 999 + 1;
         out.push_str(&format!(
             "{event_number:03}  AX       V     C        {source_in} {source_out} {record_in} {record_out}\r\n"

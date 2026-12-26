@@ -1,12 +1,10 @@
 use std::{
-  collections::{HashMap, HashSet},
+  collections::HashSet,
   path::{Path, PathBuf},
-  process::Child,
   sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, Ordering},
   },
-  time::Duration,
 };
 
 use serde_json::{Value, json};
@@ -30,30 +28,6 @@ pub fn resolved_settings_dir() -> Option<PathBuf> {
   let portable = std::env::var_os("PORTABLE_EXECUTABLE_DIR").map(PathBuf::from);
   let config_dir = dirs::config_dir();
   settings_dir(portable.as_deref(), config_dir.as_deref())
-}
-
-/// Path components lowercased, `.` dropped and `..` resolved, for a
-/// case-insensitive comparison (Windows paths are case-insensitive).
-fn normalized_components(path: &Path) -> Vec<String> {
-  let mut parts = Vec::new();
-  for component in path.components() {
-    match component {
-      std::path::Component::CurDir => {}
-      std::path::Component::ParentDir => {
-        parts.pop();
-      }
-      other => parts.push(other.as_os_str().to_string_lossy().to_lowercase()),
-    }
-  }
-  parts
-}
-
-/// True when `path` is `root` itself or lies under it, compared after
-/// normalization and case folding.
-fn path_is_within(path: &Path, root: &Path) -> bool {
-  let path = normalized_components(path);
-  let root = normalized_components(root);
-  !root.is_empty() && path.len() >= root.len() && path[..root.len()] == root[..]
 }
 
 #[derive(Clone)]
@@ -86,18 +60,18 @@ pub struct VhaState {
   current_hub: Mutex<Option<CurrentHub>>,
   system_messages: Mutex<Value>,
   additional_extensions: Mutex<Vec<String>>,
-  active_children: Mutex<HashMap<u64, Arc<Mutex<Child>>>>,
-  next_child_id: AtomicU64,
-  background_generation: AtomicU64,
   frontend_ready: AtomicBool,
   ready_to_quit: AtomicBool,
   /// Hub path requested before the frontend was listening (launch argv,
   /// macOS Opened event, single-instance second launch during startup).
   /// The frontend pulls it via the get_launch_file command at startup.
   launch_file: Mutex<Option<PathBuf>>,
-  /// Active per-source folder watchers (source index -> debouncer).
-  /// Dropping the debouncer stops watching that source.
-  watchers: Mutex<HashMap<u64, notify_debouncer_mini::Debouncer<notify::RecommendedWatcher>>>,
+  /// Child-process registry, folder watchers, and the background-work
+  /// generation (see `infra`). Shared 1:1 with the `JobCtx` handed to
+  /// background jobs, so a generation bump kills exactly the children
+  /// those jobs registered. Delegate through the accessors below or
+  /// reach the `Arc` via [`VhaState::infra`].
+  infra: Arc<crate::infra::Infra>,
 }
 
 impl VhaState {
@@ -106,6 +80,7 @@ impl VhaState {
       "Cannot determine the operating system configuration directory".to_string()
     })?;
 
+    // shortcut: crate embeds the repo-layout-relative i18n JSON, revisit when localization moves to shell/resource
     let english: Value = serde_json::from_str(include_str!("../../../i18n/en.json"))
       .map_err(|error| format!("Cannot load English system messages: {error}"))?;
     let system_messages = english
@@ -125,18 +100,21 @@ impl VhaState {
       current_hub: Mutex::new(None),
       system_messages: Mutex::new(system_messages),
       additional_extensions: Mutex::new(Vec::new()),
-      active_children: Mutex::new(HashMap::new()),
-      next_child_id: AtomicU64::new(0),
-      background_generation: AtomicU64::new(0),
       frontend_ready: AtomicBool::new(false),
       ready_to_quit: AtomicBool::new(false),
       launch_file: Mutex::new(None),
-      watchers: Mutex::new(HashMap::new()),
+      infra: Arc::new(crate::infra::Infra::new()),
     })
   }
 
   pub fn settings_file(&self) -> PathBuf {
     self.settings_file.clone()
+  }
+
+  /// The infrastructure struct this state shares with every `JobCtx`
+  /// built from it (child registry, watchers, background generation).
+  pub fn infra(&self) -> Arc<crate::infra::Infra> {
+    self.infra.clone()
   }
 
   /// The face settings of the open hub (Electron's GLOBALS.faceSettings):
@@ -401,66 +379,32 @@ impl VhaState {
     self.launch_file.lock().ok().and_then(|mut launch| launch.take())
   }
 
-  /**
-   * Start (or restart) continuous watching of one source folder. Filesystem
-   * events are debounced (2s quiet period); a settled change invokes
-   * `on_change` with the source index and the host decides what a change
-   * means (the Tauri shell rescans just this source through the media
-   * pipeline, mirroring the Electron chokidar behavior).
-   */
+  /// Delegate to [`crate::infra::Infra::start_watching`]; the hub's
+  /// asset folder (snapshotted here under the hub lock, released
+  /// before the call) is passed so hub-generated media inside a
+  /// watched source never triggers a rescan.
   pub fn start_watching(
     &self,
     on_change: Arc<dyn Fn(u64) + Send + Sync>,
     source_index: u64,
-    path: &Path,
+    path: &std::path::Path,
   ) -> Result<(), String> {
-    let source = source_index;
-    // The hub's generated media (thumbnails, filmstrips, clips,
-    // previews) lives under its asset folder. When that folder is inside
-    // a watched source, writing it must not trigger a rescan.
     let asset_folder = self
       .current_hub
       .lock()
       .ok()
       .and_then(|current| current.as_ref().map(|hub| hub.asset_folder.clone()));
-    let mut debouncer = notify_debouncer_mini::new_debouncer(
-      Duration::from_secs(2),
-      move |result: notify_debouncer_mini::DebounceEventResult| {
-        let Ok(events) = result else { return };
-        let source_changed = events.iter().any(|event| {
-          asset_folder
-            .as_deref()
-            .map(|folder| !path_is_within(&event.path, folder))
-            .unwrap_or(true)
-        });
-        if source_changed {
-          on_change(source);
-        }
-      },
-    )
-    .map_err(|error| error.to_string())?;
-    debouncer
-      .watcher()
-      .watch(path, notify::RecursiveMode::Recursive)
-      .map_err(|error| error.to_string())?;
     self
-      .watchers
-      .lock()
-      .map_err(|_| "Watcher state is unavailable".to_string())?
-      .insert(source_index, debouncer);
-    Ok(())
+      .infra
+      .start_watching(on_change, source_index, path, asset_folder)
   }
 
   pub fn stop_watching(&self, source_index: u64) {
-    if let Ok(mut watchers) = self.watchers.lock() {
-      watchers.remove(&source_index);
-    }
+    self.infra.stop_watching(source_index);
   }
 
   pub fn stop_all_watching(&self) {
-    if let Ok(mut watchers) = self.watchers.lock() {
-      watchers.clear();
-    }
+    self.infra.stop_all_watching();
   }
 
   pub fn add_known_path(&self, path: PathBuf) -> Result<(), String> {
@@ -509,54 +453,37 @@ impl VhaState {
     )
   }
 
-  pub fn register_child(&self, child: Arc<Mutex<Child>>) -> Result<u64, String> {
-    let child_id = self.next_child_id.fetch_add(1, Ordering::AcqRel) + 1;
-    self
-      .active_children
-      .lock()
-      .map_err(|_| "Active process state is unavailable".to_string())?
-      .insert(child_id, child);
-    Ok(child_id)
+  /// Delegate to [`crate::infra::Infra::register_child`]. Kept on
+  /// `VhaState` so existing callers/tests are unchanged; new code
+  /// should go through `JobCtx::infra` / [`VhaState::infra`].
+  pub fn register_child(
+    &self,
+    child: Arc<Mutex<std::process::Child>>,
+  ) -> Result<u64, String> {
+    self.infra.register_child(child)
   }
 
   pub fn unregister_child(&self, child_id: u64) {
-    if let Ok(mut children) = self.active_children.lock() {
-      children.remove(&child_id);
-    }
-  }
-
-  fn kill_active_children(&self) {
-    let children: Vec<Arc<Mutex<Child>>> = match self.active_children.lock() {
-      Ok(children) => children.values().cloned().collect(),
-      Err(_) => return,
-    };
-    for child in children {
-      if let Ok(mut child) = child.lock() {
-        let _ = child.kill();
-      }
-    }
+    self.infra.unregister_child(child_id);
   }
 
   /// Invalidate all previous scan/import jobs and return the new generation.
   pub fn begin_background_work(&self) -> u64 {
-    let generation = self.background_generation.fetch_add(1, Ordering::AcqRel) + 1;
-    self.kill_active_children();
-    generation
+    self.infra.begin_background_work()
   }
 
   pub fn cancel_background_work(&self) {
-    self.background_generation.fetch_add(1, Ordering::AcqRel);
-    self.kill_active_children();
+    self.infra.cancel_background_work();
   }
 
   pub fn background_work_is_current(&self, generation: u64) -> bool {
-    self.background_generation.load(Ordering::Acquire) == generation
+    self.infra.background_work_is_current(generation)
   }
 
   /// Snapshot of the current background generation (for long passes
   /// that want to notice cancel/hub-switch between items).
   pub fn background_generation(&self) -> u64 {
-    self.background_generation.load(Ordering::Acquire)
+    self.infra.background_generation()
   }
 
   pub fn mark_frontend_ready(&self) {
@@ -609,8 +536,8 @@ mod tests {
 
   #[test]
   fn settings_dir_portable_env_wins_over_config_dir() {
-    let portable = Path::new(r"C:\portable");
-    let config = Path::new(r"C:\Users\x\AppData\Roaming");
+    let portable = std::path::Path::new(r"C:\portable");
+    let config = std::path::Path::new(r"C:\Users\x\AppData\Roaming");
     assert_eq!(
       settings_dir(Some(portable), Some(config)),
       Some(PathBuf::from(r"C:\portable"))
@@ -619,7 +546,7 @@ mod tests {
 
   #[test]
   fn settings_dir_falls_back_to_config_dir_video_hub_app_2() {
-    let config = Path::new(r"C:\Users\x\AppData\Roaming");
+    let config = std::path::Path::new(r"C:\Users\x\AppData\Roaming");
     assert_eq!(
       settings_dir(None, Some(config)),
       Some(config.join("video-hub-app-2"))
@@ -629,22 +556,5 @@ mod tests {
   #[test]
   fn settings_dir_without_either_source_is_none() {
     assert_eq!(settings_dir(None, None), None);
-  }
-
-  #[test]
-  fn path_is_within_folds_case_and_resolves_dots() {
-    let root = Path::new("C:/Videos/Hub/vha-Demo");
-    assert!(path_is_within(root, root));
-    assert!(path_is_within(
-      Path::new("c:/videos/hub/VHA-demo/thumbnails/a.jpg"),
-      root
-    ));
-    assert!(path_is_within(
-      Path::new("C:/Videos/Hub/other/../vha-Demo/clips/b.mp4"),
-      root
-    ));
-    // A sibling folder that only shares the name prefix is outside.
-    assert!(!path_is_within(Path::new("C:/Videos/Hub/vha-Demo2/a.jpg"), root));
-    assert!(!path_is_within(Path::new("C:/Videos/Hub"), root));
   }
 }

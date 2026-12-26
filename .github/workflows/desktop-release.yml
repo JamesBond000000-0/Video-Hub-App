@@ -1,8 +1,9 @@
 name: Desktop Release (Windows NSIS)
 
 # Builds the Dioxus desktop app at apps/vha-desktop and publishes the NSIS
-# installer as a GitHub release. The older stacks keep their own workflows
-# (release-test.yml for Electron, tauri-release.yml for Tauri).
+# installer as a GitHub release. The legacy Electron/Tauri stacks were
+# deleted in Tasks 31-32; their workflows live in the archive ref
+# `archive-pre-evacuation-2026-12-25`.
 #
 # Trigger by pushing a `desktop-v*` tag, or run manually with workflow_dispatch
 # and provide the tag to create. The stylesheet is embedded in the binary
@@ -47,11 +48,11 @@ jobs:
 
       - name: Fetch ffmpeg/ffprobe sidecars
         shell: bash
-        run: bash src-tauri/fetch-ffmpeg.sh windows x86_64-pc-windows-msvc
+        run: bash apps/vha-desktop/packaging/fetch-ffmpeg.sh windows x86_64-pc-windows-msvc
 
       - name: Fetch ONNX Runtime
         shell: bash
-        run: bash src-tauri/fetch-ort.sh windows
+        run: bash apps/vha-desktop/packaging/fetch-ort.sh windows
 
       # build-payload.ps1 runs `cargo build --release` itself and copies the
       # exe, sidecars and ORT DLLs into apps/vha-desktop/dist/payload.

@@ -154,6 +154,7 @@ pub(crate) fn load_saved() -> Option<WindowStateData> {
 /// temp file in the same directory, then rename over the target.
 /// Parent directories are created as needed (first run may not have
 /// a settings directory yet).
+/// shortcut: this local tmp+rename dance duplicates the shared save path; revisit when the shared save (core/json_store) gains the needed options (pretty/backup variants).
 pub(crate) fn save(path: &Path, data: &WindowStateData) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     if !parent.as_os_str().is_empty() {
@@ -258,6 +259,7 @@ pub(crate) fn clamp_to_visible(
 /// capture scale to the target monitor's scale when both are
 /// known. Legacy sidecars (frame 0, outer = inner) reduce to the
 /// pre-fix derivation.
+/// shortcut: non-Windows uses the measured frame, Windows a style-derived value (menu height separate), revisit if measured geometry drifts on multi-monitor/mixed-DPI setups.
 pub(crate) fn builder_inner_size(data: &WindowStateData, monitors: &[MonitorRect]) -> (u32, u32) {
     // Target monitor: the one whose work area contains the
     // (already clamped) origin; else the first; else unknown.

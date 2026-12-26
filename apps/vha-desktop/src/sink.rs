@@ -7,7 +7,9 @@
 //! The unbounded channel preserves emission order and `send` never blocks,
 //! so core threads can never stall on the UI.
 
+use std::ffi::OsString;
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -37,9 +39,7 @@ impl ChannelSink {
 impl vha_core::EventSink for ChannelSink {
     fn emit(&self, channel: &str, args: Vec<Value>) {
         if let Err(error) = self.tx.send((channel.to_string(), args)) {
-            eprintln!(
-                "ChannelSink: receiver dropped, dropping event '{channel}': {error}"
-            );
+            eprintln!("ChannelSink: receiver dropped, dropping event '{channel}': {error}");
         }
     }
 }
@@ -52,6 +52,66 @@ pub struct NoopAssetAccess;
 impl vha_core::AssetAccess for NoopAssetAccess {
     fn allow_directory(&self, _dir: &Path) -> Result<(), String> {
         Ok(())
+    }
+}
+
+/// Desktop shell `Opener`: the OS actions core used to run itself
+/// (default-app hand-off, preferred-player spawn, trash move).
+/// Player/default-app spawns are detached like the old core code:
+/// the child is reaped on a background thread so playback never
+/// blocks the UI thread.
+pub struct ShellOpener;
+
+impl vha_core::Opener for ShellOpener {
+    fn open_with_default_app(&self, path: &Path) -> Result<(), String> {
+        open_with_default_app_command(path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn launch_player(&self, executable: &Path, args: &[OsString]) -> Result<(), String> {
+        let mut child = Command::new(executable)
+            .args(args)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        // Detached: reaping here would block the caller on playback.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
+    fn delete_to_trash(&self, path: &Path) -> Result<(), String> {
+        trash::delete(path).map_err(|error| error.to_string())
+    }
+}
+
+/// The command that hands `path` to the OS default application.
+/// Windows uses `explorer.exe` directly: through `cmd /c start` the
+/// path would be re-parsed by the shell, so `&` would split it into
+/// another command. As an argv entry it stays one argument.
+fn open_with_default_app_command(path: &Path) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        let mut command = Command::new("explorer.exe");
+        command.arg(path);
+        command
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new("open");
+        command.arg(path);
+        command
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        command
     }
 }
 

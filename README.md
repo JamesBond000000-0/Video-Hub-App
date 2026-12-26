@@ -4,6 +4,8 @@
 >
 > _Fork of Video Hub App 3 with local, on-device face recognition: videos are automatically grouped by the people appearing in them._
 
+> 旧ラインは退避 ref（`archive/pre-evacuation-2026-12-25` / タグ `archive-pre-evacuation-2026-12-25` @ `8d282a87`）に保存されています。現行のビルド/テスト手順は `docs/HANDOVER.md` を参照してください。
+
 ## このフォークで追加した機能（ブランチ `feature/face-recognition`）
 
 - **顔検出と顔サムネイル**: 動画から顔のある場面を自動で抽出し、顔サムネイルを生成します。検出は SCRFD、認識はモデルパックで ArcFace（InsightFace）または LVFace-T（ByteDance）を選択でき、推論はすべてローカルで動きます（CPU のほか、後述の GPU 実行プロバイダも選択可）

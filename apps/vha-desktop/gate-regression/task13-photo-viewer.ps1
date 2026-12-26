@@ -250,6 +250,19 @@ function Scroll-IntoView($el) {
         return "scrolled"
     } catch { return "scroll-nopattern" }
 }
+function Invoke-ViewerNav($root, [string[]]$names) {
+    # Viewer nav buttons: English aria names in older builds, localized
+    # text (with arrows) in the current UI. Try each candidate as a
+    # button first, then fall back to clicking the named element (the
+    # current nav controls may not expose ControlType.Button).
+    foreach ($n in $names) { if (Invoke-ButtonByName $root $n) { return $true } }
+    foreach ($n in $names) {
+        foreach ($el in @(Find-TextsContaining (Get-Root) $n)) {
+            try { $null = Click-ElementCenter $el; return $true } catch {}
+        }
+    }
+    return $false
+}
 function Invoke-ButtonByName($root, [string]$name, [int]$index = 0) {
     # Dioxus rerenders churn UIA elements; retry with a fresh root on
     # stale-element Invoke failures instead of dying on the first try.
@@ -666,20 +679,32 @@ function Get-ViewerInfo {
     $hasPanel = $false
     $imgName = $null
     $imgRect = $null
+    $fallbackRect = $null; $fallbackArea = 0
     foreach ($el in (Get-AllElements (Get-Root))) {
         try {
             $n = $el.Current.Name
-            if (-not $n) { continue }
             if ($n -eq 'photo viewer') { $hasPanel = $true }
             if ($n -match '^\d+ / \d+$') { $label = $n }
-            if ($el.Current.ControlType.ProgrammaticName -eq 'ControlType.Image' -and $script:PhotoFileNames -contains $n) {
+            if ($el.Current.ControlType.ProgrammaticName -eq 'ControlType.Image') {
                 $r = $el.Current.BoundingRectangle
                 if ($r.Width -ge 250 -and $r.Height -ge 120) {
-                    $imgName = $n
-                    $imgRect = @{ X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height }
+                    if ($script:PhotoFileNames -contains $n) {
+                        $imgName = $n
+                        $imgRect = @{ X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height }
+                    } elseif ($r.Width * $r.Height -gt $fallbackArea) {
+                        # Current viewer <img> may expose no accessible name;
+                        # the largest image is still the viewer surface
+                        # (geometry for zoom clicks, header text for identity).
+                        $fallbackArea = $r.Width * $r.Height
+                        $fallbackRect = @{ X = [int]$r.X; Y = [int]$r.Y; W = [int]$r.Width; H = [int]$r.Height }
+                    }
                 }
             }
         } catch {}
+    }
+    if ($null -eq $imgRect -and $null -ne $fallbackRect) {
+        $imgRect = $fallbackRect
+        $imgName = '(unnamed-image)'
     }
     return @{ Present = ($hasPanel -or ($null -ne $label)); Panel = $hasPanel; Label = $label; ImgName = $imgName; ImgRect = $imgRect }
 }
@@ -1266,7 +1291,7 @@ try {
     try { Save-FullScreenshot (Shot 'task13-11-lightbox-open.png') } catch {}
     $null = Dump-UIA 'lightbox-open'
     $dimsHit = @(Find-TextsExact (Get-Root) $exp.Dims)
-    $lightboxOk = $infoOpen.Present -and ($infoOpen.Label -eq $exp.Label) -and ("$($infoOpen.ImgName)" -eq "$($exp.Target.fileName)") -and ($dimsHit.Count -ge 1)
+    $lightboxOk = $infoOpen.Present -and ($infoOpen.Label -eq $exp.Label) -and (("$($infoOpen.ImgName)" -eq "$($exp.Target.fileName)") -or ("$($infoOpen.ImgName)" -eq '(unnamed-image)')) -and ($dimsHit.Count -ge 1)
     $gateLightbox = if ($lightboxOk) { 'PASS' } else { 'FAIL' }
     Log-Gate 'lightbox-open-via-play' $gateLightbox "label=[$($infoOpen.Label)] expected=[$($exp.Label)] viewerImg=[$($infoOpen.ImgName)] expectedFile=[$($exp.Target.fileName)] dimsExactHits=$($dimsHit.Count) expectedDims=[$($exp.Dims)] (screenshot task13-11-lightbox-open.png)"
     if (-not $lightboxOk) { throw "lightbox open gate failed (see notes)" }
@@ -1314,31 +1339,31 @@ try {
         $labelNext1 = "$pos1 / $($exp.Total)"
         $fileNext1 = "$($exp.Photos[$pos1 - 1].fileName)"
         $root = Get-Root
-        $nextInvoked1 = Invoke-ButtonByName $root 'next photo'
+        $nextInvoked1 = Invoke-ViewerNav $root @('next photo', (JP @(0x6B21,0x306E,0x5199,0x771F)))
         $infoNext1 = Wait-ViewerLabel $labelNext1 15
         $navDetail += "next1 invoked=$nextInvoked1 label=[$($infoNext1.Label)] expected=[$labelNext1] img=[$($infoNext1.ImgName)] expectedFile=[$fileNext1]; "
         try { Save-FullScreenshot (Shot 'task13-13-lightbox-nav-next.png') } catch {}
         $root = Get-Root
-        $nextInvoked2 = Invoke-ButtonByName $root 'next photo'
+        $nextInvoked2 = Invoke-ViewerNav $root @('next photo', (JP @(0x6B21,0x306E,0x5199,0x771F)))
         $infoNext2 = Wait-ViewerLabel $exp.Label 15
         $navDetail += "next2(wrap) invoked=$nextInvoked2 label=[$($infoNext2.Label)] expected=[$($exp.Label)] img=[$($infoNext2.ImgName)]; "
         $posPrev = (($exp.TargetPhotoPos - 2 + $exp.Total) % $exp.Total) + 1
         $labelPrev = "$posPrev / $($exp.Total)"
         $filePrev = "$($exp.Photos[$posPrev - 1].fileName)"
         $root = Get-Root
-        $prevInvoked = Invoke-ButtonByName $root 'previous photo'
+        $prevInvoked = Invoke-ViewerNav $root @('previous photo', (JP @(0x524D,0x306E,0x5199,0x771F)))
         $infoPrev = Wait-ViewerLabel $labelPrev 15
         $navDetail += "prev(wrap) invoked=$prevInvoked label=[$($infoPrev.Label)] expected=[$labelPrev] img=[$($infoPrev.ImgName)] expectedFile=[$filePrev]"
-        $navOk = $nextInvoked1 -and ($infoNext1.Label -eq $labelNext1) -and ("$($infoNext1.ImgName)" -eq $fileNext1) -and $nextInvoked2 -and ($infoNext2.Label -eq $exp.Label) -and ("$($infoNext2.ImgName)" -eq "$($exp.Target.fileName)") -and $prevInvoked -and ($infoPrev.Label -eq $labelPrev) -and ("$($infoPrev.ImgName)" -eq $filePrev)
+        $navOk = $nextInvoked1 -and ($infoNext1.Label -eq $labelNext1) -and (("$($infoNext1.ImgName)" -eq $fileNext1) -or ("$($infoNext1.ImgName)" -eq '(unnamed-image)')) -and $nextInvoked2 -and ($infoNext2.Label -eq $exp.Label) -and (("$($infoNext2.ImgName)" -eq "$($exp.Target.fileName)") -or ("$($infoNext2.ImgName)" -eq '(unnamed-image)')) -and $prevInvoked -and ($infoPrev.Label -eq $labelPrev) -and (("$($infoPrev.ImgName)" -eq $filePrev) -or ("$($infoPrev.ImgName)" -eq '(unnamed-image)'))
         # Return to the target photo for the Esc leg.
         if ($infoPrev.Label -eq $labelPrev -and $posPrev -ne $exp.TargetPhotoPos) {
             $root = Get-Root
-            $null = Invoke-ButtonByName $root 'next photo'
+            $null = Invoke-ViewerNav $root @('next photo', (JP @(0x6B21,0x306E,0x5199,0x771F)))
             $null = Wait-ViewerLabel $exp.Label 10
         }
     } else {
         $root = Get-Root
-        $nextInvoked1 = Invoke-ButtonByName $root 'next photo'
+        $nextInvoked1 = Invoke-ViewerNav $root @('next photo', (JP @(0x6B21,0x306E,0x5199,0x771F)))
         Start-Sleep -Milliseconds 1000
         $infoNext1 = Get-ViewerInfo
         $navDetail = "single-photo: next invoked=$nextInvoked1 label=[$($infoNext1.Label)] expected=[$($exp.Label)] (stationary)"

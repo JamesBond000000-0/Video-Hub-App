@@ -6,6 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::extended_properties::ExtendedPropertiesFile;
+use crate::helpers::string_field;
 
 /// CSV header row, in output order (without the BOM and line ending).
 const HEADER: &str = "fileName,partialPath,fullPath,title,kind,duration,sizeBytes,width,height,stars,timesPlayed,year,tags,notes,extendedProperties";
@@ -106,15 +107,6 @@ pub(crate) fn metadata_csv(
     csv
 }
 
-/// A string field, empty when missing or of another type.
-fn string_field(image: &Value, key: &str) -> String {
-    image
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// A numeric field as decimal text, 0 when missing or of another type
 /// (old hub entries lack several of these).
 fn number_field(image: &Value, key: &str) -> String {
@@ -141,24 +133,9 @@ fn year_field(image: &Value) -> String {
     }
 }
 
-/// Tags joined with `|`: plain strings as-is, objects by their `name`
-/// (or `tag`) field. Other entries are skipped.
+/// Tags joined with `|` (see [`crate::helpers::tag_names`]).
 fn tags_field(image: &Value) -> String {
-    let Some(tags) = image.get("tags").and_then(Value::as_array) else {
-        return String::new();
-    };
-    tags.iter()
-        .filter_map(|tag| match tag {
-            Value::String(text) => Some(text.clone()),
-            Value::Object(object) => object
-                .get("name")
-                .or_else(|| object.get("tag"))
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("|")
+    crate::helpers::tag_names(image).join("|")
 }
 
 #[cfg(test)]
