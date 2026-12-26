@@ -54,7 +54,8 @@ tag `archive-pre-evacuation-2026-12-25`, both at the pre-deletion commit):
   `cargo build/test --manifest-path apps/vha-desktop/Cargo.toml`
   → desktop tests measured 2026-12-26 (playlist header screen Task 4,
   official libtorch 2.7.0+cpu win-shared zip; tch 0.20 expects PyTorch
-  2.7.0): **426 passed / 0 failed / 4 ignored** (earlier record 419 passed /
+  2.7.0): **431 passed / 0 failed / 4 ignored** after the final fix wave
+  (Task 4 finish had 426 passed / 4 ignored; earlier record 419 passed /
   4 ignored). First compile surfaced 6 errors
   (persons_vm module path, an rsx trailing comma, `InitialState:Clone`,
   a `bool`-returning closure, persist `T:'static` bounds) — fixed in
