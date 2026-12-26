@@ -56,6 +56,7 @@ pub enum Screen {
     Settings,
     Persons,
     Statistics,
+    Playlists,
 }
 
 /// Payload of a `show-msg-dialog` core emission: `[title, content, details]`.
@@ -177,6 +178,23 @@ fn toggle_settings_transition(
             Screen::Settings,
             previous_after_entering_settings(other, previous),
         ),
+    }
+}
+
+/// Playlist screen handoff to the Home playlist popover: the chosen
+/// playlist becomes the open detail, the panel opens, and the screen
+/// switches Home. Pure so the transition is pinned by a test.
+fn playlist_popover_handoff(id: String) -> (Option<String>, bool, Screen) {
+    (Some(id), true, Screen::Home)
+}
+
+/// `aria-current` value for a header nav button: `"page"` on the
+/// current screen, `"false"` otherwise.
+fn aria_current(current: Screen, target: Screen) -> &'static str {
+    if current == target {
+        "page"
+    } else {
+        "false"
     }
 }
 
@@ -1057,6 +1075,9 @@ pub fn App() -> Element {
     // playlist shown in its detail view (None = the playlist list).
     let playlist_panel_open = use_signal(|| false);
     let open_playlist = use_signal(|| None::<String>);
+    // Playlist screen selection (separate from the popover detail id
+    // above so both entry points keep their own state).
+    let playlist_screen_selected = use_signal(|| None::<String>);
     let smart_bins = use_signal(|| initial.smart_bins.clone());
     let smart_bins_load_failed = use_signal(|| initial.smart_bins_load_failed);
     // Smart Bins panel visibility (toggled in home.rs).
@@ -2586,6 +2607,18 @@ pub fn App() -> Element {
         screen.set(Screen::Persons);
     });
 
+    // Playlist screen handoff to the existing Home popover: show the
+    // chosen playlist in its detail view, open the panel and go Home.
+    let on_open_playlist_popover = EventHandler::new(move |id: String| {
+        let mut panel_open = playlist_panel_open;
+        let mut detail = open_playlist;
+        let mut target_screen = screen;
+        let (detail_value, panel_open_value, target) = playlist_popover_handoff(id);
+        detail.set(detail_value);
+        panel_open.set(panel_open_value);
+        target_screen.set(target);
+    });
+
     // Settings back row: the same transition as the toggleSettings
     // shortcut (remembered previous screen, Home when none). The Esc
     // key in the root dispatcher uses the same transition.
@@ -2699,9 +2732,9 @@ pub fn App() -> Element {
     let progress_now = progress_text.read().clone();
     let status_now = status_note.read().clone();
     // The hub value is cloned only where the render consumes it: the
-    // Home and Persons screens, and the photo viewer overlay. Other
-    // screens take the Signal itself and read it in their own views.
-    let hub_now = if matches!(screen_now, Screen::Home | Screen::Persons)
+    // Home, Persons and Playlists screens, and the photo viewer overlay.
+    // Other screens take the Signal itself and read it in their own views.
+    let hub_now = if matches!(screen_now, Screen::Home | Screen::Persons | Screen::Playlists)
         || photo_viewer_open_now.is_some()
     {
         hub_object.read().clone()
@@ -3469,6 +3502,7 @@ pub fn App() -> Element {
                 }
                 button {
                     class: "btn btn-ghost",
+                    "aria-current": aria_current(*screen.read(), Screen::Settings),
                     onclick: move |_| {
                         // Entering Settings records the screen being
                         // left, so `toggleSettings` returns there.
@@ -3483,13 +3517,21 @@ pub fn App() -> Element {
                 }
                 button {
                     class: "btn btn-ghost",
+                    "aria-current": aria_current(*screen.read(), Screen::Persons),
                     onclick: move |_| screen.set(Screen::Persons),
                     {crate::i18n::t("header.persons")}
                 }
                 button {
                     class: "btn btn-ghost",
+                    "aria-current": aria_current(*screen.read(), Screen::Statistics),
                     onclick: move |_| screen.set(Screen::Statistics),
                     {crate::i18n::t("header.statistics")}
+                }
+                button {
+                    class: "btn btn-ghost",
+                    "aria-current": aria_current(*screen.read(), Screen::Playlists),
+                    onclick: move |_| screen.set(Screen::Playlists),
+                    {crate::i18n::t("header.playlists")}
                 }
             }
             if !progress_now.is_empty() || importing_now {
@@ -3538,7 +3580,7 @@ pub fn App() -> Element {
                 }
             }
             main {
-                class: if matches!(screen_now, Screen::Persons) { "main-fill" } else { "" },
+                class: if matches!(screen_now, Screen::Persons | Screen::Playlists) { "main-fill" } else { "" },
                 style: "display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 0; padding: 24px;",
                 match screen_now {
                     Screen::Home => rsx! {
@@ -3724,6 +3766,16 @@ pub fn App() -> Element {
                             hub_object,
                             hub_path,
                             screenshots_deleted,
+                        }
+                    },
+                    Screen::Playlists => rsx! {
+                        crate::playlists_screen::PlaylistsScreen {
+                            playlists,
+                            playlists_load_failed,
+                            selected: playlist_screen_selected,
+                            settings,
+                            hub: hub_now.clone().unwrap_or(Value::Null),
+                            on_open_popover: on_open_playlist_popover,
                         }
                     },
                     Screen::Settings => rsx! {
@@ -4132,6 +4184,32 @@ mod tests {
         assert_eq!(
             toggle_settings_transition(Screen::Settings, Some(Screen::Settings)),
             (Screen::Home, None)
+        );
+    }
+
+    #[test]
+    fn toggle_settings_from_playlists_returns_to_playlists() {
+        assert_eq!(
+            toggle_settings_transition(Screen::Playlists, None),
+            (Screen::Settings, Some(Screen::Playlists))
+        );
+        assert_eq!(
+            toggle_settings_transition(Screen::Settings, Some(Screen::Playlists)),
+            (Screen::Playlists, Some(Screen::Playlists))
+        );
+    }
+
+    #[test]
+    fn aria_current_marks_only_the_active_screen() {
+        assert_eq!(aria_current(Screen::Playlists, Screen::Playlists), "page");
+        assert_eq!(aria_current(Screen::Home, Screen::Playlists), "false");
+    }
+
+    #[test]
+    fn playlist_popover_handoff_opens_home_with_the_detail() {
+        assert_eq!(
+            playlist_popover_handoff("pl-1".to_string()),
+            (Some("pl-1".to_string()), true, Screen::Home)
         );
     }
 

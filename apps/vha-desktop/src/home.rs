@@ -59,7 +59,7 @@ mod lookup_panel;
 mod meta_editor;
 mod persist;
 mod popover_shell;
-mod playlists_panel;
+pub(crate) mod playlists_panel;
 mod semantic_ui;
 mod series_panel;
 mod smart_bins_panel;
@@ -818,7 +818,7 @@ async fn focused_row_origin() -> (f64, f64) {
 
 /// Clamped origin for an open: pointer client coordinates when
 /// given, else the focused row's origin (keyboard route).
-async fn clamped_menu_origin(pointer: Option<(f64, f64)>) -> (f64, f64) {
+pub(crate) async fn clamped_menu_origin(pointer: Option<(f64, f64)>) -> (f64, f64) {
     let (win_w, win_h) = viewport_size().await;
     let (x, y) = match pointer {
         Some(point) => point,

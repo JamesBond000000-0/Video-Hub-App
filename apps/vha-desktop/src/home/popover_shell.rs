@@ -31,13 +31,19 @@ pub(super) fn PopoverToggleButton(
     /// label while open); empty leaves the button unstyled.
     #[props(default)]
     button_style: String,
+    /// Stable DOM id so programmatic opens can measure the button's
+    /// rect; empty leaves the button without an id.
+    #[props(default)]
+    id: String,
 ) -> Element {
     let mut panel_open = panel_open;
     let mut anchor = anchor;
     let style_attr = (!button_style.is_empty()).then(|| button_style.clone());
+    let id_attr = (!id.is_empty()).then(|| id.clone());
     rsx! {
         button {
             class: "btn",
+            id: id_attr,
             style: style_attr,
             "aria-label": "{aria_label}",
             onclick: move |e: MouseEvent| {
