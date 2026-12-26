@@ -26,6 +26,7 @@ mod path_resolve;
 mod persons;
 mod photo_viewer;
 mod playlists;
+mod playlists_screen;
 mod protocol;
 mod query;
 mod series;
