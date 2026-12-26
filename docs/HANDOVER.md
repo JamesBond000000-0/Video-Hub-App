@@ -328,8 +328,16 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   repro (`gate-regression/task5b-cancel-open-crash.ps1`, WizardMidImport
   configuration) **SURVIVED** in both esc and confirm variants (clean
   exit 0, original hub SHA unchanged) — the AV residual did not
-  reproduce. Still unrun: dirty-close veto dialog journey
-  (`task7-close-trials.ps1`) and the broader gate-regression suite.
+  reproduce. Dirty-close trials (`task7-close-trials.ps1`, 2026-12-26):
+  Clean mode PASS (1 trial: clean close exits, hub untouched); X mode
+  blocked by script-vs-current-UI drift, not by an observed app failure
+  — Play under a broken save DOES surface the error dialog (screenshot
+  evidence), but the script's dialog wording needle and grid-tile UIA
+  detection no longer match the current UI, so the veto-close assertion
+  itself was not driven. The broader gate-regression suite
+  (`task8`–`task23`) was not run; its scripts predate several UI changes
+  and would need the same adaptation pass. Close-path logic remains
+  covered by the `close_state` unit tests.
 - Carried-minor dispositions (Task 33): `set_resource_dir_hint` deleted
   (zero callers; its once-set hint was never consumed); unconsumed
   desktop `with_context(opener)` provision dropped (no
