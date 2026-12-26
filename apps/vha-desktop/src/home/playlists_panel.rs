@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use dioxus::document;
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -326,6 +327,30 @@ pub(super) fn PlaylistPanel(
     // last load/save/play error or note and the clamped anchor point.
     let playlist_error = use_signal(String::new);
     let mut playlist_anchor = use_signal(|| (0.0f64, 0.0f64));
+    // A programmatic open (Playlist screen handoff) mounts the panel with a
+    // zero anchor; measure the toolbar toggle once and anchor under it.
+    let mut handoff_panel_open = playlist_panel_open;
+    let mut handoff_anchor = playlist_anchor;
+    let anchor_attempted = use_signal(|| false);
+    use_effect(move || {
+        if !*handoff_panel_open.read() {
+            if *anchor_attempted.peek() {
+                let mut attempted = anchor_attempted;
+                attempted.set(false);
+            }
+            return;
+        }
+        if *handoff_anchor.read() != (0.0, 0.0) || *anchor_attempted.peek() {
+            return;
+        }
+        let mut attempted = anchor_attempted;
+        attempted.set(true);
+        spawn(async move {
+            if let Some(anchor) = measured_toggle_anchor().await {
+                handoff_anchor.set(anchor);
+            }
+        });
+    });
     // Render cache for the detail rows' thumbnail data URLs, keyed by hash:
     // any PlaylistsFile mutation re-renders every visible row, but the file
     // read + base64 encode happen once per hash. No eviction in v1 - the
@@ -352,6 +377,7 @@ pub(super) fn PlaylistPanel(
         PopoverToggleButton {
             label: t("home.playlists.title"),
             aria_label: t("home.playlists.title"),
+            id: "playlist-panel-toggle".to_string(),
             anchor: playlist_anchor,
             panel_open: playlist_panel_open,
             on_close_toggle: Some(on_close_toggle),
@@ -403,6 +429,22 @@ pub(super) fn PlaylistPanel(
     }
 }
 
+/// Origin under the toolbar playlist toggle for a programmatic open:
+/// measures the button's rect in the webview, clamps it with the same
+/// helper as the click path and applies the same 24px nudge. `None`
+/// when the button or rect cannot be measured (the panel then stays at
+/// (0, 0) rather than retrying forever).
+async fn measured_toggle_anchor() -> Option<(f64, f64)> {
+    let script = "const el = document.getElementById('playlist-panel-toggle'); \
+                  if (!el) return null; \
+                  const r = el.getBoundingClientRect(); \
+                  return [r.left, r.bottom];";
+    let value = document::eval(script).await.ok()?;
+    let point = super::eval_pair(&value)?;
+    let (x, y) = super::clamped_menu_origin(Some(point)).await;
+    Some((x, y + 24.0))
+}
+
 /// One row context-menu request: the target playlist plus the clamped
 /// viewport origin (pointer coordinates, or the focused row's origin
 /// for the keyboard route).
@@ -412,6 +454,39 @@ pub struct PlaylistRowMenuRequest {
     pub name: String,
     pub x: f64,
     pub y: f64,
+}
+
+/// One action offered by the playlist row context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaylistRowMenuAction {
+    OpenInPopover,
+    Rename,
+    Delete,
+}
+
+/// What a row menu action does: hand the playlist to the Home popover,
+/// start inline rename with the current name, or open the delete
+/// confirmation. Pure so the menu wiring is testable without a DOM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PlaylistRowMenuEffect {
+    OpenPopover(String),
+    Rename { id: String, draft: String },
+    Delete(String),
+}
+
+fn row_menu_effect(
+    action: PlaylistRowMenuAction,
+    id: &str,
+    name: &str,
+) -> PlaylistRowMenuEffect {
+    match action {
+        PlaylistRowMenuAction::OpenInPopover => PlaylistRowMenuEffect::OpenPopover(id.to_string()),
+        PlaylistRowMenuAction::Rename => PlaylistRowMenuEffect::Rename {
+            id: id.to_string(),
+            draft: name.to_string(),
+        },
+        PlaylistRowMenuAction::Delete => PlaylistRowMenuEffect::Delete(id.to_string()),
+    }
 }
 
 /// Open a row's context menu at `pointer` (clamped into the viewport)
@@ -489,8 +564,11 @@ pub fn PlaylistList(
                 }
             }
         }
-        if !note_display.is_empty() {
-            p { class: "playlist-empty", "{note_display}" }
+        p {
+            class: "playlist-empty",
+            role: "status",
+            "aria-live": "polite",
+            "{note_display}"
         }
         div { class: "playlist-create",
             button {
@@ -525,32 +603,31 @@ pub fn PlaylistList(
         }
         if let Some(request) = menu_now {
             {
-                let request_id = request.id.clone();
-                let request_name = request.name.clone();
+                let mut action_menu = menu;
                 let mut rename_id = renaming_id;
                 let mut rename_text = rename_draft;
-                let on_rename = EventHandler::new(move |_: ()| {
-                    rename_id.set(Some(request_id.clone()));
-                    rename_text.set(request_name.clone());
-                });
                 let mut delete_id = confirming_id;
-                let delete_request_id = request.id.clone();
-                let on_delete = EventHandler::new(move |_: ()| {
-                    delete_id.set(Some(delete_request_id.clone()));
+                let on_action = EventHandler::new(move |effect: PlaylistRowMenuEffect| {
+                    action_menu.set(None);
+                    match effect {
+                        PlaylistRowMenuEffect::OpenPopover(id) => {
+                            if let Some(handler) = on_open_popover {
+                                handler.call(id);
+                            }
+                        }
+                        PlaylistRowMenuEffect::Rename { id, draft } => {
+                            rename_id.set(Some(id));
+                            rename_text.set(draft);
+                        }
+                        PlaylistRowMenuEffect::Delete(id) => delete_id.set(Some(id)),
+                    }
                 });
                 let mut close_menu = menu;
                 let on_close = EventHandler::new(move |_: ()| close_menu.set(None));
-                let forward_open = EventHandler::new(move |id: String| {
-                    if let Some(handler) = on_open_popover {
-                        handler.call(id);
-                    }
-                });
                 rsx! {
                     PlaylistRowContextMenu {
                         request,
-                        on_open_popover: forward_open,
-                        on_rename,
-                        on_delete,
+                        on_action,
                         on_close,
                     }
                 }
@@ -680,6 +757,15 @@ fn PlaylistRow(
     let key_menu = menu;
     let key_menu_id = id.clone();
     let key_menu_name = name.clone();
+    let mut key_close_menu = menu;
+    let menu_btn_menu = menu;
+    let menu_btn_id = id.clone();
+    let menu_btn_name = name.clone();
+    let count_key = if item_count == 1 {
+        "home.playlists.itemCountOne"
+    } else {
+        "home.playlists.itemCount"
+    };
 
     rsx! {
         div {
@@ -697,6 +783,26 @@ fn PlaylistRow(
                     ctx_menu_name.clone(),
                     pointer,
                 );
+            },
+            onkeydown: move |e: KeyboardEvent| {
+                if menu_enabled {
+                    let is_menu_key = e.key() == Key::ContextMenu
+                        || (e.key() == Key::F10 && e.modifiers().contains(Modifiers::SHIFT));
+                    if is_menu_key {
+                        e.prevent_default();
+                        request_row_menu(
+                            key_menu,
+                            key_menu_id.clone(),
+                            key_menu_name.clone(),
+                            None,
+                        );
+                        return;
+                    }
+                }
+                if e.key() == Key::Escape && key_close_menu.read().is_some() {
+                    e.stop_propagation();
+                    key_close_menu.set(None);
+                }
             },
             button {
                 class: "btn btn-icon playlist-pin",
@@ -773,30 +879,15 @@ fn PlaylistRow(
                     r#type: "button",
                     class: "btn playlist-name",
                     style: "justify-content: flex-start; text-align: left;",
+                    title: "{name}",
                     "aria-pressed": if selected_now { "true" } else { "false" },
                     onclick: move |e: MouseEvent| {
                         e.stop_propagation();
                         select_name.set(Some(select_name_id.clone()));
                     },
-                    onkeydown: move |e: KeyboardEvent| {
-                        if !menu_enabled {
-                            return;
-                        }
-                        let is_menu_key = e.key() == Key::ContextMenu
-                            || (e.key() == Key::F10 && e.modifiers().contains(Modifiers::SHIFT));
-                        if is_menu_key {
-                            e.prevent_default();
-                            request_row_menu(
-                                key_menu,
-                                key_menu_id.clone(),
-                                key_menu_name.clone(),
-                                None,
-                            );
-                        }
-                    },
                     "{name}"
                 }
-                span { class: "meta", {t_args("home.playlists.itemCount", &[("count", &item_count.to_string())])} }
+                span { class: "meta", {t_args(count_key, &[("count", &item_count.to_string())])} }
                 button {
                     class: "btn btn-icon",
                     title: t("common.rename"),
@@ -818,33 +909,58 @@ fn PlaylistRow(
                     },
                     "🗑"
                 }
+                if menu_enabled {
+                    button {
+                        class: "btn btn-icon",
+                        title: t("home.playlists.rowMenuAria"),
+                        "aria-label": t("home.playlists.rowMenuAria"),
+                        onclick: move |e: MouseEvent| {
+                            e.stop_propagation();
+                            let point = (e.client_coordinates().x, e.client_coordinates().y);
+                            let pointer = if point.0 == 0.0 && point.1 == 0.0 {
+                                None
+                            } else {
+                                Some(point)
+                            };
+                            request_row_menu(
+                                menu_btn_menu,
+                                menu_btn_id.clone(),
+                                menu_btn_name.clone(),
+                                pointer,
+                            );
+                        },
+                        "⋯"
+                    }
+                }
             }
         }
     }
 }
 
-/// Context menu for a playlist row: `ポップオーバーで開く`, rename and
-/// delete. The fixed backdrop (click or right-click) and Esc close it;
-/// only the first item hands the playlist to `on_open_popover`. Every
-/// item also calls `on_close` so the menu never stays over its action.
+/// Context menu for a playlist row: open in Home playlist panel, rename
+/// and delete. The fixed backdrop (click or right-click) and Esc close
+/// it; item clicks report the mapped effect through `on_action` (the
+/// parent closes the menu). The focus trap focuses the first item on
+/// open, keeps Tab inside and restores focus to the trigger on unmount.
 #[component]
 fn PlaylistRowContextMenu(
     request: PlaylistRowMenuRequest,
-    on_open_popover: EventHandler<String>,
-    on_rename: EventHandler<()>,
-    on_delete: EventHandler<()>,
+    on_action: EventHandler<PlaylistRowMenuEffect>,
     on_close: EventHandler<()>,
 ) -> Element {
     let backdrop_close = on_close;
     let backdrop_right = on_close;
     let esc_close = on_close;
-    let open_close = on_close;
-    let rename_close = on_close;
-    let delete_close = on_close;
-    let open_popover = on_open_popover;
-    let rename = on_rename;
-    let delete = on_delete;
-    let open_id = request.id.clone();
+    let open_action = on_action;
+    let rename_action = on_action;
+    let delete_action = on_action;
+    let open_effect = row_menu_effect(
+        PlaylistRowMenuAction::OpenInPopover,
+        &request.id,
+        &request.name,
+    );
+    let rename_effect = row_menu_effect(PlaylistRowMenuAction::Rename, &request.id, &request.name);
+    let delete_effect = row_menu_effect(PlaylistRowMenuAction::Delete, &request.id, &request.name);
     rsx! {
         div {
             style: "position: fixed; inset: 0; z-index: 59;",
@@ -855,39 +971,31 @@ fn PlaylistRowContextMenu(
             },
         }
         div {
+            id: "playlist-row-menu",
             class: "context-menu",
             style: format!("left: {}px; top: {}px;", request.x, request.y),
             role: "group",
             tabindex: "0",
-            autofocus: true,
             onkeydown: move |e: KeyboardEvent| {
                 if e.key() == Key::Escape {
                     e.stop_propagation();
                     esc_close.call(());
                 }
             },
+            crate::focus_trap::FocusTrap { selector: "#playlist-row-menu".to_string() }
             button {
                 class: "context-menu-item",
-                onclick: move |_| {
-                    open_close.call(());
-                    open_popover.call(open_id.clone());
-                },
+                onclick: move |_| open_action.call(open_effect.clone()),
                 {t("home.playlists.openInPopover")}
             }
             button {
                 class: "context-menu-item",
-                onclick: move |_| {
-                    rename_close.call(());
-                    rename.call(());
-                },
+                onclick: move |_| rename_action.call(rename_effect.clone()),
                 {t("common.rename")}
             }
             button {
                 class: "context-menu-item is-danger",
-                onclick: move |_| {
-                    delete_close.call(());
-                    delete.call(());
-                },
+                onclick: move |_| delete_action.call(delete_effect.clone()),
                 {t("common.delete")}
             }
         }
@@ -962,7 +1070,7 @@ pub fn PlaylistDetail(
                     {t("common.backToListShort")}
                 }
             }
-            span { class: "playlist-detail-name", "{name}" }
+            span { class: "playlist-detail-name", title: "{name}", "{name}" }
             button {
                 class: "btn btn-icon",
                 title: t("common.play"),
@@ -980,8 +1088,11 @@ pub fn PlaylistDetail(
                 "▶"
             }
         }
-        if !note.is_empty() {
-            p { class: "playlist-note", "{note}" }
+        p {
+            class: "playlist-note",
+            role: "status",
+            "aria-live": "polite",
+            "{note}"
         }
         if playlist_now.is_some() {
             div {
@@ -1231,17 +1342,24 @@ mod tests {
     /// Signals, and `Signal::new` panics outside a Dioxus runtime, so
     /// the signals must come from `use_signal` during a render.
     #[component]
-    fn PlaylistListHarness(playlists: PlaylistsFile, selected: Option<String>) -> Element {
+    fn PlaylistListHarness(
+        playlists: PlaylistsFile,
+        selected: Option<String>,
+        #[props(default)]
+        menu_enabled: bool,
+    ) -> Element {
         let playlists = use_signal(|| playlists);
         let load_failed = use_signal(|| false);
         let error_note = use_signal(String::new);
         let selected = use_signal(|| selected);
+        let on_open_popover = menu_enabled.then(|| EventHandler::new(|_: String| {}));
         rsx! {
             PlaylistList {
                 playlists,
                 playlists_load_failed: load_failed,
                 error_note,
                 selected,
+                on_open_popover,
             }
         }
     }
@@ -1281,9 +1399,7 @@ mod tests {
                     x: 10.0,
                     y: 10.0,
                 },
-                on_open_popover: EventHandler::new(|_: String| {}),
-                on_rename: EventHandler::new(|_: ()| {}),
-                on_delete: EventHandler::new(|_: ()| {}),
+                on_action: EventHandler::new(|_: PlaylistRowMenuEffect| {}),
                 on_close: EventHandler::new(|_: ()| {}),
             }
         }
@@ -1314,8 +1430,25 @@ mod tests {
         // The name is a button and announces the selected state.
         let alpha_tag = opening_tag_with(&html, "Alpha");
         assert!(alpha_tag.contains(r#"aria-pressed="true""#), "{alpha_tag}");
+        assert!(alpha_tag.contains(r#"title="Alpha""#), "{alpha_tag}");
         let beta_tag = opening_tag_with(&html, "Beta");
         assert!(beta_tag.contains(r#"aria-pressed="false""#), "{beta_tag}");
+        // The status note is a stable live region even while empty.
+        assert!(html.contains(r#"role="status""#), "{html}");
+        // Home popover rows (no on_open_popover) have no visible menu trigger.
+        assert!(!html.contains(&t("home.playlists.rowMenuAria")), "{html}");
+    }
+
+    #[test]
+    fn playlist_row_menu_trigger_appears_only_when_menu_is_enabled() {
+        let html = dioxus_ssr::render_element(rsx! {
+            PlaylistListHarness {
+                playlists: test_playlists_file(),
+                selected: None,
+                menu_enabled: true,
+            }
+        });
+        assert!(html.contains(&t("home.playlists.rowMenuAria")), "{html}");
     }
 
     #[test]
@@ -1331,6 +1464,15 @@ mod tests {
         });
         assert!(shown.contains("Alpha"), "{shown}");
         assert!(shown.contains(&t("common.backToList")), "{shown}");
+        // Both crossing cases need both the flag and the handler.
+        let no_handler = dioxus_ssr::render_element(rsx! {
+            PlaylistDetailHarness { show_back: true, with_back: false }
+        });
+        assert!(!no_handler.contains(&t("common.backToList")), "{no_handler}");
+        let no_flag = dioxus_ssr::render_element(rsx! {
+            PlaylistDetailHarness { show_back: false, with_back: true }
+        });
+        assert!(!no_flag.contains(&t("common.backToList")), "{no_flag}");
     }
 
     #[test]
@@ -1338,6 +1480,7 @@ mod tests {
         let html = dioxus_ssr::render_element(rsx! {
             PlaylistRowContextMenuHarness {}
         });
+        assert!(html.contains(r#"id="playlist-row-menu""#), "{html}");
         assert!(html.contains(&t("home.playlists.openInPopover")), "{html}");
         assert!(html.contains(&t("common.rename")), "{html}");
         assert!(html.contains(&t("common.delete")), "{html}");
@@ -1345,6 +1488,25 @@ mod tests {
         assert!(
             delete_tag.contains("context-menu-item is-danger"),
             "{delete_tag}"
+        );
+    }
+
+    #[test]
+    fn playlist_row_menu_effect_maps_the_three_actions() {
+        assert_eq!(
+            row_menu_effect(PlaylistRowMenuAction::OpenInPopover, "a", "Alpha"),
+            PlaylistRowMenuEffect::OpenPopover("a".to_string())
+        );
+        assert_eq!(
+            row_menu_effect(PlaylistRowMenuAction::Rename, "a", "Alpha"),
+            PlaylistRowMenuEffect::Rename {
+                id: "a".to_string(),
+                draft: "Alpha".to_string()
+            }
+        );
+        assert_eq!(
+            row_menu_effect(PlaylistRowMenuAction::Delete, "a", "Alpha"),
+            PlaylistRowMenuEffect::Delete("a".to_string())
         );
     }
 

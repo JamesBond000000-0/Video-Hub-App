@@ -21,8 +21,10 @@ pub fn PlaylistsScreen(
     hub: Value,
     on_open_popover: EventHandler<String>,
 ) -> Element {
-    let error_note = use_signal(String::new);
+    let list_error_note = use_signal(String::new);
+    let detail_error_note = use_signal(String::new);
     let thumb_cache = use_signal(std::collections::HashMap::<String, String>::new);
+    let empty = playlists.read().playlists.is_empty();
     let detail_id = {
         let file = playlists.read();
         selected
@@ -35,11 +37,11 @@ pub fn PlaylistsScreen(
     rsx! {
         div { class: "playlists-screen",
             div { class: "playlists-screen-list",
-                div { class: "playlist-header", {t("home.playlists.title")} }
+                h2 { style: "margin: 0 0 var(--sp-2);", {t("home.playlists.title")} }
                 PlaylistList {
                     playlists,
                     playlists_load_failed,
-                    error_note,
+                    error_note: list_error_note,
                     selected,
                     on_open_popover: Some(forward_open),
                 }
@@ -51,12 +53,14 @@ pub fn PlaylistsScreen(
                         playlist_id: id,
                         playlists,
                         playlists_load_failed,
-                        error_note,
+                        error_note: detail_error_note,
                         show_back: false,
                         settings,
                         thumb_cache,
                         hub,
                     }
+                } else if empty {
+                    p { class: "playlist-empty", {t("home.playlists.empty")} }
                 } else {
                     p { class: "playlist-empty", {t("home.playlists.selectHint")} }
                 }
@@ -93,8 +97,17 @@ mod tests {
     }
 
     #[component]
-    fn PlaylistsScreenHarness(selected: Option<String>) -> Element {
-        let playlists = use_signal(test_playlists_file);
+    fn PlaylistsScreenHarness(selected: Option<String>, #[props(default)] empty: bool) -> Element {
+        let playlists = use_signal(|| {
+            if empty {
+                PlaylistsFile {
+                    version: 1,
+                    playlists: vec![],
+                }
+            } else {
+                test_playlists_file()
+            }
+        });
         let load_failed = use_signal(|| false);
         let selected = use_signal(|| selected);
         let settings = use_signal(|| Value::Null);
@@ -137,6 +150,17 @@ mod tests {
             PlaylistsScreenHarness { selected: Some("gone".to_string()) }
         });
         assert!(html.contains(&t("home.playlists.selectHint")), "{html}");
+        assert!(!html.contains("playlist-detail-header"), "{html}");
+    }
+
+    #[test]
+    fn playlists_screen_prompts_to_create_when_there_are_no_playlists() {
+        let html = dioxus_ssr::render_element(rsx! {
+            PlaylistsScreenHarness { selected: None, empty: true }
+        });
+        assert!(html.contains("<h2"), "{html}");
+        assert!(html.contains(&t("home.playlists.empty")), "{html}");
+        assert!(!html.contains(&t("home.playlists.selectHint")), "{html}");
         assert!(!html.contains("playlist-detail-header"), "{html}");
     }
 }

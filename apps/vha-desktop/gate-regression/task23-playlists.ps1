@@ -714,9 +714,9 @@ function Get-ToolbarPlaylistButton {
     # Home now carries two exact プレイリスト buttons: the header screen
     # nav and the toolbar popover toggle below it. The popover is opened by
     # the bottommost match.
-    $matches = @(Find-ButtonsByNameExact (Get-Root) $BtnPlaylists)
-    if ($matches.Count -eq 0) { return $null }
-    return @($matches | Sort-Object { $_.Current.BoundingRectangle.Y } -Descending)[0]
+    $found = @(Find-ButtonsByNameExact (Get-Root) $BtnPlaylists)
+    if ($found.Count -eq 0) { return $null }
+    return @($found | Sort-Object { $_.Current.BoundingRectangle.Y } -Descending)[0]
 }
 function Open-Panel {
     # Click the Home toolbar playlist button (the header screen button has

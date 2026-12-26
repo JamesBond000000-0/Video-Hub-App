@@ -181,6 +181,13 @@ fn toggle_settings_transition(
     }
 }
 
+/// Playlist screen handoff to the Home playlist popover: the chosen
+/// playlist becomes the open detail, the panel opens, and the screen
+/// switches Home. Pure so the transition is pinned by a test.
+fn playlist_popover_handoff(id: String) -> (Option<String>, bool, Screen) {
+    (Some(id), true, Screen::Home)
+}
+
 /// `aria-current` value for a header nav button: `"page"` on the
 /// current screen, `"false"` otherwise.
 fn aria_current(current: Screen, target: Screen) -> &'static str {
@@ -2606,9 +2613,10 @@ pub fn App() -> Element {
         let mut panel_open = playlist_panel_open;
         let mut detail = open_playlist;
         let mut target_screen = screen;
-        detail.set(Some(id));
-        panel_open.set(true);
-        target_screen.set(Screen::Home);
+        let (detail_value, panel_open_value, target) = playlist_popover_handoff(id);
+        detail.set(detail_value);
+        panel_open.set(panel_open_value);
+        target_screen.set(target);
     });
 
     // Settings back row: the same transition as the toggleSettings
@@ -4195,6 +4203,14 @@ mod tests {
     fn aria_current_marks_only_the_active_screen() {
         assert_eq!(aria_current(Screen::Playlists, Screen::Playlists), "page");
         assert_eq!(aria_current(Screen::Home, Screen::Playlists), "false");
+    }
+
+    #[test]
+    fn playlist_popover_handoff_opens_home_with_the_detail() {
+        assert_eq!(
+            playlist_popover_handoff("pl-1".to_string()),
+            (Some("pl-1".to_string()), true, Screen::Home)
+        );
     }
 
     #[test]

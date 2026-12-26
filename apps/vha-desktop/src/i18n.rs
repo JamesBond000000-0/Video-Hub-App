@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn embedded_dictionaries_parse_and_cover_the_header_keys() {
         let embedded = Catalogs::embedded();
-        let header_keys = [
+        let required_keys = [
             "header.openHub",
             "header.newHub",
             "header.settings",
@@ -204,7 +204,7 @@ mod tests {
             "home.playlists.openInPopover",
             "home.playlists.selectHint",
         ];
-        for key in header_keys {
+        for key in required_keys {
             assert!(embedded.ja.contains_key(key), "ja.json is missing {key}");
             assert!(embedded.en.contains_key(key), "en.json is missing {key}");
         }
@@ -239,6 +239,11 @@ mod tests {
         assert_eq!(lookup(&embedded, "ja", "header.persons"), "人物");
         assert_eq!(lookup(&embedded, "ja", "header.statistics"), "統計");
         assert_eq!(lookup(&embedded, "ja", "header.playlists"), "プレイリスト");
+    }
+
+    #[test]
+    fn embedded_english_header_matches_the_current_ui_text() {
+        let embedded = Catalogs::embedded();
         assert_eq!(lookup(&embedded, "en", "header.playlists"), "Playlists");
     }
 }

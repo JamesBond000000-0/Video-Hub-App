@@ -416,9 +416,13 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   (`home/playlists_panel.rs`). Row name is a selectable `button.btn.playlist-name`
   with `aria-pressed`; selected row also gets `is-selected` (background +
   bold name). Row right-click / ContextMenu / Shift+F10 opens a 3-item
-  menu (`ポップオーバーで開く`, `名前を変更`, `削除`); only the first hands
-  off to the Home popover; Esc/backdrop closes it. Data model/store and
-  `playlists.json` are unchanged.
+  menu (`ホームのプレイリストで開く`, `名前を変更`, `削除`); only the first hands
+  off to the Home popover (programmatically opened panels measure the
+  toolbar toggle via `#playlist-panel-toggle` and clamp with the shared
+  helper); Esc/backdrop closes it, a visible `⋯` row button opens the same
+  menu, and `FocusTrap` (`#playlist-row-menu`) focuses the first item and
+  restores focus on close. Data model/store and `playlists.json` are
+  unchanged.
 - CSS (`apps/vha-desktop/assets/app.css`): `.playlists-screen` two-column
   grid (`minmax(220px, 320px) minmax(0, 1fr)`), panels share surface/border
   chrome, `@media (max-width: 640px)` stacks to one column (list capped at
@@ -434,7 +438,15 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   header button and new screen were added; a real GUI pass of it (plus the
   new screen journey: open without hub, rename/delete/reorder, right-click →
   popover handoff, Home popover still works) remains to be done.
-- Measured tests on 2026-12-26 (Task 4, LIBTORCH set to official 2.7.0+cpu):
-  desktop `cargo test --manifest-path apps/vha-desktop/Cargo.toml`
-  **426 passed / 0 failed / 4 ignored**; core `cargo test -p vha-core`
+- Final fix wave (same day): Playlist screen title is an `h2`, empty-list
+  right pane shows `home.playlists.empty`, list/detail have separate error
+  notes and stable `role="status"` live regions, row/detail names carry
+  `title` for truncated names, singular `home.playlists.itemCountOne`
+  added, row `⋯` has `home.playlists.rowMenuAria`, and CSS gained
+  `aria-current="page"` styling, inward context-menu focus ring and
+  hover-only hover rules.
+- Measured tests on 2026-12-26 after the fix wave (Task 4, LIBTORCH set to
+  official 2.7.0+cpu): desktop
+  `cargo test --manifest-path apps/vha-desktop/Cargo.toml`
+  **431 passed / 0 failed / 4 ignored**; core `cargo test -p vha-core`
   **347 passed / 0 failed / 5 ignored** (doc-tests 0).

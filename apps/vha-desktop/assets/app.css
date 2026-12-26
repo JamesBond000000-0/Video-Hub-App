@@ -232,6 +232,7 @@ h3 { font-size: var(--fs-lg); }
 }
 .btn-ghost:hover { background: var(--surface-2); }
 .btn-ghost:active { background: var(--border); }
+.btn-ghost[aria-current="page"] { background: var(--surface-2); font-weight: 600; }
 
 .btn-danger {
   background: var(--danger);
@@ -916,7 +917,10 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   text-align: left;
   cursor: pointer;
 }
-.context-menu-item:hover { background: var(--surface-2); }
+@media (hover: hover) {
+  .context-menu-item:hover { background: var(--surface-2); }
+}
+.context-menu-item:focus-visible { outline-offset: -2px; }
 .context-menu-item[disabled] { opacity: 0.5; cursor: default; }
 
 /* Destructive entry (delete): danger color. */
@@ -1020,7 +1024,9 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-sm);
 }
-.playlist-row:hover { background: var(--surface-2); }
+@media (hover: hover) {
+  .playlist-row:hover { background: var(--surface-2); }
+}
 
 /* Pinned rows sort first (home.rs) and show the pin in the accent;
    the unpinned pin stays a quiet affordance. */
@@ -1048,7 +1054,8 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.playlist-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.playlist-name:hover,
+.playlist-name:active { background: transparent; }
 
 /* Empty list and the load/save note: quiet italic text. */
 .playlist-empty {
@@ -1093,7 +1100,9 @@ main:has(.home-fill) > div { flex: 1 1 auto; min-height: 0; display: flex; flex-
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-sm);
 }
-.playlist-item-row:hover { background: var(--surface-2); }
+@media (hover: hover) {
+  .playlist-item-row:hover { background: var(--surface-2); }
+}
 
 /* Launch button filling the row's free space. It carries the row's own look
    (no second button chrome) and only shows the shared focus ring. */
