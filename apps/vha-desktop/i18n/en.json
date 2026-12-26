@@ -4,6 +4,7 @@
   "header.settings": "Settings",
   "header.persons": "Persons",
   "header.statistics": "Statistics",
+  "header.playlists": "Playlists",
   "statistics.screenshotsDeleted": "Deleted screenshots",
   "statistics.thumbsFixed": "{n} per video",
   "statistics.thumbsInterval": "1 every {n} min",

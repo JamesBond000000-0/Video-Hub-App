@@ -4,6 +4,7 @@
   "header.settings": "設定",
   "header.persons": "人物",
   "header.statistics": "統計",
+  "header.playlists": "プレイリスト",
   "statistics.screenshotsDeleted": "削除されたスクリーンショット",
   "statistics.thumbsFixed": "1本あたり {n}",
   "statistics.thumbsInterval": "{n} 分ごとに1枚",

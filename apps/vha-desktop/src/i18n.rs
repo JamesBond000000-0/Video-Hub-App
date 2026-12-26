@@ -200,6 +200,9 @@ mod tests {
             "header.settings",
             "header.persons",
             "header.statistics",
+            "header.playlists",
+            "home.playlists.openInPopover",
+            "home.playlists.selectHint",
         ];
         for key in header_keys {
             assert!(embedded.ja.contains_key(key), "ja.json is missing {key}");
@@ -235,5 +238,7 @@ mod tests {
         assert_eq!(lookup(&embedded, "ja", "header.settings"), "設定");
         assert_eq!(lookup(&embedded, "ja", "header.persons"), "人物");
         assert_eq!(lookup(&embedded, "ja", "header.statistics"), "統計");
+        assert_eq!(lookup(&embedded, "ja", "header.playlists"), "プレイリスト");
+        assert_eq!(lookup(&embedded, "en", "header.playlists"), "Playlists");
     }
 }
