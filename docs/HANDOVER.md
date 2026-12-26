@@ -336,11 +336,19 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   PASS ×2. `task9-scan-debounce.ps1` PASS (on-disk `.vha2` holds both
   images while the app is still alive, before any close) and
   `task8-e2e-smoke.ps1` PASS (open→create→import→settings persist→
-  reopen→broken-save veto→fix→exit). Still unrun: `task10`–`task23`
-  individual-screen journeys; they need the same adaptation pass
-  (locale seed, tile detection, needle updates) before their results
-  mean anything. AGENTS.md now carries the recurrence-prevention rules
-  for gate-script drift.
+  reopen→broken-save veto→fix→exit). Adaptation pass continued
+  2026-12-26: `task10-persons.ps1` PASS (full journey incl. optional
+  scan; one exact→contains finder fix); `task11-tags.ps1` core journey
+  and gates a/b/c/d/e PASS (robustness fixes committed; remaining
+  variance is automation flake in typing/tile steps, not observed app
+  failures); `task12-statistics.ps1` exit 0 with one gate FAIL
+  (folder count reads 0 immediately after wizard import but 1 after
+  reopen — possible statistics timing quirk, recorded not fixed);
+  `task13-photo-viewer.ps1` passes through lightbox open/zoom (viewer
+  image has no UIA name now; fallback added), clips-hover and
+  nav-wrap gates are flaky across runs. Still unrun: `task14`–`task23`
+  individual-screen journeys. AGENTS.md carries the recurrence-
+  prevention rules for gate-script drift.
 - Carried-minor dispositions (Task 33): `set_resource_dir_hint` deleted
   (zero callers; its once-set hint was never consumed); unconsumed
   desktop `with_context(opener)` provision dropped (no
