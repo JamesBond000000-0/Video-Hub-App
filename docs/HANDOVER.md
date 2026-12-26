@@ -435,10 +435,22 @@ entry conditions 1–11 + Phase 1B/2 completion records;
   match by `BoundingRectangle.Y`), used by `Open-Panel` and the
   `Close-Panel` fallback so the header screen button added on Home does not
   hijack the popover lookup. Script parses (`Parser::ParseFile` OK).
-  **Unrun in GUI**: `task23-playlists.ps1` was not re-executed after the
-  header button and new screen were added; a real GUI pass of it (plus the
-  new screen journey: open without hub, rename/delete/reorder, right-click →
-  popover handoff, Home popover still works) remains to be done.
+  **GUI run 2026-12-26 (debug exe rebuilt with LIBTORCH; PATH includes
+  `libtorch\lib`)**: `task23-playlists.ps1` launches, wizard-import PASSES,
+  then fails gate `menu-playlist-section`: the screenshot shows the app's
+  tile context menu open, but the UIA tree dump contains no menu buttons, so
+  the script's UIA lookup cannot see the webview-rendered menu (gate
+  automation drift; the script was never run since the UI redesign). Not
+  fixed here. A manual GUI pass on a temp portable fixture (no hub) verified:
+  header `プレイリスト` opens the screen, rows show pin/count/rename/delete/`⋯`,
+  selecting a row shows detail, `⋯` and right-click both open the 3-item row
+  menu at the pointer, Esc closes it and restores focus to `⋯`, choosing
+  `ホームのプレイリストで開く` lands on Home with the popover anchored under the
+  toolbar toggle showing that playlist's detail, the Home popover reopen and
+  detail view still work, and a 600px-wide window stacks to one column.
+  Still unverified in GUI: rename/delete/reorder through the new screen,
+  live keyboard ContextMenu/Shift+F10, and the popover Esc path (pre-existing
+  focus-dependent behavior).
 - Final fix wave (same day): Playlist screen title is an `h2`, empty-list
   right pane shows `home.playlists.empty`, list/detail have separate error
   notes and stable `role="status"` live regions, row/detail names carry
